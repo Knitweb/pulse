@@ -55,6 +55,18 @@ def select_committee(
     takes no dependency on vank/registry itself, staying on the pulse side of the existing
     dependency direction (vank depends on pulse, not the reverse). When ``require_subject`` is
     True, only addresses present in ``subject_of`` are eligible; the mapping must be provided.
+
+    This is deliberately a *cheaper, coarser* check than ``knitweb.personhood.gate``'s
+    ``PersonhoodTicket``/``AnchorIndex`` machinery, not a competing implementation of it.
+    ``personhood.gate`` authorises one specific action by one specific person at the moment of
+    that action — a fresh presentation, a scope nullifier, an epoch-pinned non-revocation check —
+    because the thing it protects (e.g. a ballot) is single-use and high-stakes. Committee
+    selection instead needs to filter a whole *pool* of candidates before any of them are acting,
+    so re-verifying a live ticket per candidate on every draw isn't the right shape for this job;
+    an at-rest "has this address ever been linked to a person" lookup is. Note that this module
+    does **not** itself verify that a ``subject_of`` digest still corresponds to a live, unrevoked
+    ``personhood.gate`` anchor — that cross-check, if it turns out to matter, is the caller's
+    responsibility today, not something ``select_committee`` enforces.
     """
     if not isinstance(seed, (bytes, bytearray)):
         raise TypeError("seed must be bytes")
