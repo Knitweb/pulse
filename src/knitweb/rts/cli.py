@@ -106,14 +106,36 @@ async def _run_join(peer_addr: str, ticks: int, tick_seconds: float, render: boo
     return await _run_loop(peer, "blue-1", "red-1", ticks, tick_seconds, render)
 
 
-async def _run_loop(peer: RtsPeer, own_unit: str, rival_unit: str,
-                     ticks: int, tick_seconds: float, render: bool) -> GameState:
-    state = _initial_state()
-    # Opening move: PoUW-verified path halfway toward the rival's starting cell.
+def opening_orders(state: GameState, own_unit: str, rival_unit: str) -> list[Order]:
+    """PoUW-verified opening move: path halfway toward the rival's starting cell.
+
+    Exposed (not underscored) because ``knitweb.rts.webserver`` reuses it to
+    drive the same simulation for a browser view, rather than duplicating it.
+    """
     own_start = state.units[own_unit].position
     rival_start = state.units[rival_unit].position
     midpoint = ((own_start[0] + rival_start[0]) // 2, (own_start[1] + rival_start[1]) // 2)
-    local_orders = [_pouw_verified_advance_order(own_unit, own_start, midpoint, 0)]
+    return [_pouw_verified_advance_order(own_unit, own_start, midpoint, 0)]
+
+
+def next_local_orders(state: GameState, own_unit: str, rival_unit: str, next_tick: int) -> list[Order]:
+    """One side's decision for ``next_tick``, given the just-synced ``state``.
+
+    Also reused by ``knitweb.rts.webserver`` -- see :func:`opening_orders`.
+    """
+    own = state.units.get(own_unit)
+    rival = state.units.get(rival_unit)
+    if own is None or rival is None:
+        return []  # one side is dead: nothing left to order
+    if own.path:
+        return []  # still walking the current order; nothing new to issue
+    return [_chase_order(own_unit, own.position, rival_unit, rival.position, next_tick)]
+
+
+async def _run_loop(peer: RtsPeer, own_unit: str, rival_unit: str,
+                     ticks: int, tick_seconds: float, render: bool) -> GameState:
+    state = _initial_state()
+    local_orders = opening_orders(state, own_unit, rival_unit)
 
     for tick in range(ticks):
         orders = await peer.exchange_tick(tick, local_orders)
@@ -123,14 +145,7 @@ async def _run_loop(peer: RtsPeer, own_unit: str, rival_unit: str,
             print()
         if not state.units:
             break
-        own = state.units.get(own_unit)
-        rival = state.units.get(rival_unit)
-        if own is None or rival is None:
-            local_orders = []  # one side is dead: nothing left to order
-        elif own.path:
-            local_orders = []  # still walking the current order; nothing new to issue
-        else:
-            local_orders = [_chase_order(own_unit, own.position, rival_unit, rival.position, tick + 1)]
+        local_orders = next_local_orders(state, own_unit, rival_unit, tick + 1)
         await asyncio.sleep(tick_seconds)
 
     await peer.close()
