@@ -45,9 +45,11 @@ class AccountNode:
         vank's ``WorldRegistry`` (e.g. ``Registration.subject``), never raw PII. This
         module takes no dependency on vank; it only stores the digest so callers (e.g.
         ``pouw.committee.select_committee``'s ``subject_of`` mapping) can gate on it.
-        Rebinding is allowed (e.g. re-registering after a proof refresh); it is not
-        reversible to "no identity" once bound, since a wallet either is or isn't
-        Sybil-resistant for a given verifier pool at selection time.
+        Rebinding is allowed (e.g. re-registering after a proof refresh). This method
+        never clears a binding back to "no identity" — callers who need that should not
+        rely on this as a hard invariant, since ``bound_subject`` is a plain public
+        attribute and can still be set directly by anything with a reference to this
+        node; it is a convention this method upholds, not an enforced guarantee.
         """
         if not isinstance(subject, str) or not subject:
             raise ValueError("subject must be a non-empty str digest")
