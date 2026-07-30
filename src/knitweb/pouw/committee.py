@@ -37,6 +37,8 @@ def select_committee(
     k: int,
     *,
     exclude: Optional[str] = None,
+    subject_of: Optional[dict] = None,
+    require_subject: bool = False,
 ) -> List[str]:
     """Deterministically draw ``min(k, |pool|)`` distinct verifiers for a job.
 
@@ -45,6 +47,14 @@ def select_committee(
     depends only on the *set* and the seed, never on input order. ``exclude`` (typically the
     worker) is removed from the pool — you cannot sit on your own jury. The return is the committee
     in deterministic **selection order** (draw order), so callers may assign priority by position.
+
+    ``subject_of`` / ``require_subject`` gate the pool to addresses backed by a real person,
+    for job classes where one-address-per-verifier would otherwise be Sybilable. ``subject_of``
+    is a plain ``{address: subject_digest}`` mapping the caller builds (e.g. from
+    ``AccountNode.bound_subject`` values cross-checked against a ``WorldRegistry``) — this module
+    takes no dependency on vank/registry itself, staying on the pulse side of the existing
+    dependency direction (vank depends on pulse, not the reverse). When ``require_subject`` is
+    True, only addresses present in ``subject_of`` are eligible; the mapping must be provided.
     """
     if not isinstance(seed, (bytes, bytearray)):
         raise TypeError("seed must be bytes")
@@ -57,6 +67,11 @@ def select_committee(
     for p in eligible:
         if not isinstance(p, str) or not p:
             raise TypeError("every eligible verifier must be a non-empty str")
+    if require_subject and subject_of is None:
+        raise ValueError("require_subject=True needs a subject_of mapping")
+
+    if require_subject:
+        eligible = [p for p in eligible if subject_of.get(p)]
 
     pool = sorted(set(eligible) - ({exclude} if exclude is not None else set()))
     want = min(k, len(pool))
