@@ -14,6 +14,21 @@ reference-only and is not the runtime path for the protocol, CLI, or Molgang
 integration. Owner direction is tracked in
 [`docs/OWNER_DIRECTION.md`](docs/OWNER_DIRECTION.md).
 
+## Why now
+
+Every crypto network still asks you to trust something -- a centralized
+exchange, an anonymous validator set, a foundation multisig -- and
+proof-of-work burns real energy proving nothing useful. Pulse's answer is to
+make the useful work itself the proof: commit, sample, verify, then settle or
+slash, at the protocol layer rather than bolted on after. `PLS` settles
+verified compute; `PAR` mints only against a verified real-world observation.
+The same commit/verify primitive that settles `PLS` payments is carrier-
+agnostic -- it has been reused, unmodified, to let an independent reviewer
+verify an autonomous coding agent's own output before merge (see
+`knitweb.rts.pouw_pathfind` for the worked example). As agent-to-agent
+commerce grows, that is the missing settlement property: proof that the
+counterparty actually did the work, not an assertion that they did.
+
 ## What makes it unique — and sound
 
 - **Resource coordination, not consensus-only.** Pulse activity accounting is tied
