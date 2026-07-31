@@ -98,3 +98,48 @@ def test_eligible_entries_must_be_nonempty_str():
         select_committee(SEED, ["ok", ""], 1)
     with pytest.raises(TypeError):
         select_committee(SEED, ["ok", 123], 1)
+
+
+# ── 5. Personhood gating (subject_of / require_subject) ──────────────────────
+
+def test_default_behavior_is_unchanged_without_subject_of():
+    a = select_committee(SEED, POOL, 5)
+    b = select_committee(SEED, POOL, 5, subject_of=None, require_subject=False)
+    assert a == b
+
+
+def test_require_subject_needs_a_mapping():
+    with pytest.raises(ValueError):
+        select_committee(SEED, POOL, 5, require_subject=True)
+
+
+def test_require_subject_excludes_unregistered_addresses():
+    registered = {p: f"digest:{p}" for p in POOL[:6]}  # only 6 of 20 have a subject
+    c = select_committee(SEED, POOL, 10, subject_of=registered, require_subject=True)
+    assert set(c) <= set(registered)
+    assert len(c) == 6  # clamped: only 6 eligible even though k=10
+
+
+def test_subject_of_without_require_subject_does_not_filter():
+    registered = {p: f"digest:{p}" for p in POOL[:3]}
+    a = select_committee(SEED, POOL, 5)
+    b = select_committee(SEED, POOL, 5, subject_of=registered, require_subject=False)
+    assert a == b  # subject_of is inert unless require_subject=True
+
+
+def test_empty_string_subject_does_not_count_as_registered():
+    registered = {POOL[0]: "", POOL[1]: "digest:real"}
+    c = select_committee(SEED, POOL, 5, subject_of=registered, require_subject=True)
+    assert POOL[0] not in c   # falsy subject value = not actually registered
+    assert c == [POOL[1]]     # only one genuinely-registered candidate
+
+
+def test_require_subject_composes_with_exclude():
+    registered = {p: f"digest:{p}" for p in POOL[:4]}
+    worker = POOL[0]
+    c = select_committee(
+        SEED, POOL, 10, exclude=worker, subject_of=registered, require_subject=True
+    )
+    assert worker not in c
+    assert set(c) <= set(registered) - {worker}
+    assert len(c) == 3  # 4 registered minus the excluded worker

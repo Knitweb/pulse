@@ -25,6 +25,7 @@ class AccountNode:
         pub: str | None = None,
         genesis_balances: dict[str, int] | None = None,
         network: int = MAINNET,
+        bound_subject: str | None = None,
     ) -> None:
         if priv is None or pub is None:
             priv, pub = crypto.generate_keypair()
@@ -33,6 +34,26 @@ class AccountNode:
         self.network = network
         self.address = crypto.address(pub)
         self.braid = Braid(genesis_fiber(pub, genesis_balances))
+        self.bound_subject: str | None = None
+        if bound_subject is not None:
+            self.bind_subject(bound_subject)
+
+    def bind_subject(self, subject: str) -> None:
+        """Link this wallet to a personhood attestation's subject digest.
+
+        ``subject`` is opaque here — a content-addressed digest from a registry such as
+        vank's ``WorldRegistry`` (e.g. ``Registration.subject``), never raw PII. This
+        module takes no dependency on vank; it only stores the digest so callers (e.g.
+        ``pouw.committee.select_committee``'s ``subject_of`` mapping) can gate on it.
+        Rebinding is allowed (e.g. re-registering after a proof refresh). This method
+        never clears a binding back to "no identity" — callers who need that should not
+        rely on this as a hard invariant, since ``bound_subject`` is a plain public
+        attribute and can still be set directly by anything with a reference to this
+        node; it is a convention this method upholds, not an enforced guarantee.
+        """
+        if not isinstance(subject, str) or not subject:
+            raise ValueError("subject must be a non-empty str digest")
+        self.bound_subject = subject
 
     @classmethod
     def from_seed(
