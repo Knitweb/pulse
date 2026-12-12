@@ -18,11 +18,18 @@ def test_valine():
     ]
     assert snap == web_snapshot(w)
     a, b = [w.weave(dict(kind="smile-candidate", smiles=x)) for x in ("C", "CC")]
+    trusted = []
     for stance in ("supports", "opposes"):
-        w.weave(
-            dict(kind="smile-claim", spectrum=s, candidate=a, source=p, stance=stance)
+        trusted.append(
+            w.weave(
+                dict(
+                    kind="smile-claim", spectrum=s, candidate=a, source=p, stance=stance
+                )
+            )
         )
     snap = web_snapshot(w)
+    assert not lens("find_contradictions", snap, dict(node=a))["evidence"]
+    lens = SMILELens(trusted)
     assert (
         lens("explain_relation", snap, dict(node=a, target=b))["status"]
         == "disconnected"
@@ -32,3 +39,14 @@ def test_valine():
     )["comparison"]
     assert x["conflict"] and y["uncertainty"] == "unknown"
     assert lens("find_contradictions", snap, dict(node=a))["evidence"] == [x]
+    snap["records"][trusted[0]]["stance"] = "opposes"
+    assert not lens("find_contradictions", snap, dict(node=a))["evidence"]
+    assert lens("bad", snap, {})["status"] == "unsupported"
+    assert (
+        SMILELens(max_nodes=1)("trace_fragment", snap, dict(node=s))["status"]
+        == "graph-limit"
+    )
+    bad = w.weave(dict(kind="smile-claim", candidate=[]))
+    assert SMILELens([bad])("trace_fragment", web_snapshot(w), dict(node=s))[
+        "ambiguous"
+    ]

@@ -1,6 +1,7 @@
 """Opt-in, read-only explanations over a Pulse Web snapshot."""
 from collections import deque
 from threading import Lock
+from knitweb.core.canonical import cid
 
 FOCUS = {
     "trace_fragment": {
@@ -23,7 +24,9 @@ FOCUS = {
 class SMILELens:
     """Cache one adjacency index by trusted gateway state root."""
 
-    def __init__(self):
+    def __init__(self, trusted_claims=(), max_nodes=160000, max_edges=1100000):
+        self.trusted_claims = frozenset(trusted_claims)
+        self.limits = max_nodes, max_edges
         self.cache = None
         self.lock = Lock()
 
@@ -31,14 +34,12 @@ class SMILELens:
         root = snapshot["state_root"]
         with self.lock:
             if self.cache and self.cache[0] == root:
-                return self.cache[1:]
+                return self.cache[1]
+            self.cache = None
             adj = {k: [] for k in snapshot["records"]}
-            claims = {}
+
             for n in snapshot["jsonld"]["@graph"]:
                 a = n["id"]
-                r = n["record"]
-                if r.get("kind") == "smile-claim":
-                    claims.setdefault((r["spectrum"], r["candidate"]), []).append(a)
                 for e in n["edges"]:
                     b = e["dst"]
                     edge = (a, e["rel"], b)
@@ -46,15 +47,39 @@ class SMILELens:
                     adj[b].append((a, edge))
             for links in adj.values():
                 links.sort()
-            self.cache = root, adj, claims
-            return adj, claims
+            self.cache = root, adj
+            return adj
 
     def __call__(self, query, snapshot, params):
         records = snapshot["records"]
         result = {"state_root": snapshot["state_root"], "status": "ok"}
         if params.get("lens", "smile") != "smile":
             return dict(result, status="unsupported")
-        adj, claims = self.index(snapshot)
+        if query not in FOCUS and query not in (
+            "compare_candidates",
+            "explain_relation",
+        ):
+            return dict(result, status="unsupported")
+        if len(records) > self.limits[0] or snapshot["edge_count"] > self.limits[1]:
+            return dict(result, status="graph-limit")
+        adj = self.index(snapshot)
+        claims = {}
+        for key in self.trusted_claims.intersection(records):
+            r = records[key]
+            if r.get("kind") != "smile-claim":
+                continue
+            s, c, src = (r.get(k) for k in ("spectrum", "candidate", "source"))
+            if not all(isinstance(k, str) and k in records for k in (s, c, src)):
+                continue
+            if (
+                records[s].get("kind") != "casmi-spectrum"
+                or records[c].get("kind") != "smile-candidate"
+            ):
+                continue
+            if r.get("stance") not in ("supports", "opposes"):
+                continue
+            if all(cid(records[k]) == k for k in (key, s, c, src)):
+                claims.setdefault((s, c), []).append(key)
 
         def known(k):
             return isinstance(k, str) and k in records

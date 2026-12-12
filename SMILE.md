@@ -10,3 +10,8 @@ For compare_candidates pass spectrum, candidate_a and candidate_b CIDs.
 Only explicit smile-claim records (spectrum, candidate, source, stance supports/opposes)
 contribute. Use trusted, validated ChemField inputs. Claims are assertions with
 uncalibrated uncertainty. No automatic ranking. Cache covers adjacency only.
+
+Pass trusted_claims as an explicit allowlist of independently verified claim CIDs
+to SMILELens. By default no claims contribute. The Lens rechecks content addresses
+on every query. Context may contain untrusted records. Host limits default to
+160000 nodes and 1100000 edges and apply after gateway snapshot creation.
