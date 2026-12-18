@@ -57,6 +57,10 @@ DEBIT_KIND = "knit-debit"
 ISSUANCE_CREDIT_KIND = "issuance-credit"
 
 
+def _is_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 class FinalityError(ValueError):
     """A received Knit cannot (yet) be confirmed, or a witness refuses to attest it."""
 
@@ -319,7 +323,20 @@ class DebitWitness:
             "genesis": [[pub, blob.normalize(bal)] for pub, bal in sorted((self.genesis or {}).items())],
             "funded": self.funded,
             "frozen": sorted(self.frozen),
+            **self._adopted_work(),
         }
+
+    def _adopted_work(self) -> dict:
+        """Issued work digests this view holds without a credit of its own (fast sync, #460).
+
+        A witness that adopted a snapshot knows which work was issued, but did not sign those
+        credits, so they are not in ``issued``. The key is absent when there are none, so a
+        view that never adopted a snapshot keeps its record bytes.
+        """
+        own = {att_cid for att_cid in self._issued}
+        extra = [[digest, cid] for digest, cid in sorted(self._issued_work.items())
+                 if cid not in own]
+        return {"issued_work": extra} if extra else {}
 
     @classmethod
     def from_record(cls, priv: str, record: dict) -> "DebitWitness":
@@ -364,7 +381,84 @@ class DebitWitness:
         if not all(isinstance(pub, str) for pub in frozen):
             raise ValueError("frozen keys must be strings")
         witness.frozen = set(frozen)
+        for entry in record.get("issued_work") or []:   # adopted from a snapshot (#460)
+            if not (isinstance(entry, list) and len(entry) == 2
+                    and all(isinstance(v, str) and v for v in entry)):
+                raise ValueError("an adopted work entry is a [digest, issuance] pair")
+            witness._issued_work.setdefault(entry[0], entry[1])
         return witness
+
+    # -- snapshot (fast sync, #460) ---------------------------------------------------------
+
+    def state_items(self) -> list[dict]:
+        """The agreed part of this view as snapshot items (``fabric.state_snapshot``).
+
+        Balances, nonces, supply counters, frozen keys and the issued work digests. Left out are
+        this witness's own signatures (``debits``, ``issued``): another witness cannot sign for
+        this key, and a restored view keeps its own.
+        """
+        items: list[dict] = []
+        for pub in sorted(set(self._balances) | set(self._nonces)):
+            balances, nonce = blob.normalize(self._balances.get(pub, {})), self._nonces.get(pub, 0)
+            if balances or nonce:
+                items.append({"kind": "snap-account", "pub": pub, "balances": balances,
+                              "nonce": nonce})
+        items.append({"kind": "snap-supply", "minted": self.minted, "funded": self.funded})
+        items += [{"kind": "snap-frozen", "pub": pub} for pub in sorted(self.frozen)]
+        items += [{"kind": "snap-issued", "digest": digest, "issuance": cid}
+                  for digest, cid in sorted(self._issued_work.items())]
+        return items
+
+    def adopt_items(self, items, *, check_only: bool = False) -> bool:
+        """Replace this view by the snapshot ``items``; False (nothing changed) if this view is ahead.
+
+        The view is ahead when it attested a sender nonce, or issued a piece of work, that the
+        snapshot does not show. Adopting would then move it backwards, so it keeps its own state
+        (the caller still anchors its checkpoints). Its own signed attestations are kept either
+        way, so a restored witness never attests a second Knit for a nonce it signed.
+        With ``check_only`` it only reports whether the snapshot can be adopted.
+        Raises ``ValueError`` for a malformed snapshot; nothing changes then.
+        """
+        balances: dict[str, dict[str, int]] = {}
+        nonces: dict[str, int] = {}
+        frozen: set[str] = set()
+        work: dict[str, str] = {}
+        supply = None
+        for item in items:
+            kind = item.get("kind") if isinstance(item, dict) else None
+            if kind == "snap-account":
+                pub, bal, nonce = item.get("pub"), item.get("balances"), item.get("nonce")
+                if (not isinstance(pub, str) or not isinstance(bal, dict) or pub in balances
+                        or not _is_int(nonce) or nonce < 0):
+                    raise ValueError("malformed snapshot account")
+                balances[pub] = blob.normalize(bal)
+                if nonce:
+                    nonces[pub] = nonce
+            elif kind == "snap-supply":
+                supply = (item.get("minted"), item.get("funded"))
+            elif kind == "snap-frozen" and isinstance(item.get("pub"), str):
+                frozen.add(item["pub"])
+            elif kind == "snap-issued":
+                digest, cid = item.get("digest"), item.get("issuance")
+                if not (isinstance(digest, str) and digest and isinstance(cid, str) and cid) \
+                        or digest in work:
+                    raise ValueError("malformed snapshot issued work")
+                work[digest] = cid
+        if supply is None or not all(_is_int(v) and v >= 0 for v in supply) \
+                or supply[1] < supply[0]:
+            raise ValueError("malformed snapshot supply")
+        ahead = any(nonces.get(from_pub, 0) <= nonce
+                    for (from_pub, _network, nonce) in self._attested) \
+            or any(work.get(digest) != cid for digest, cid in self._issued_work.items()) \
+            or any(pub not in frozen for pub in self.frozen)
+        if ahead:
+            return False
+        if check_only:
+            return True
+        self._balances, self._nonces = balances, nonces
+        self.frozen, self.minted, self.funded = frozen, supply[0], supply[1]
+        self._issued_work = work
+        return True
 
     def attest_debit(self, knit: Knit) -> DebitAttestation:
         """Check ``knit`` against this witness's view and sign its debit. Raises on refusal.

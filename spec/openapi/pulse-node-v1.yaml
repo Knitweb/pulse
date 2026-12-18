@@ -26,6 +26,8 @@ info:
     (`docs/LIGHT_CLIENT.md`, #455) and query receipts (`docs/PLS_ECONOMICS.md` section 11, #457).
     Both are library-only today. Checkpoint traffic is covered: `checkpoint-sync`, `claim-request`,
     `slashing-evidence`, and checkpoint votes, which travel inside an `attestation` request.
+    So is fast sync (`docs/FAST_SYNC.md`, #460): `snapshot-request`, and the snapshot
+    attestations that travel inside an `attestation` request.
 
     CORS: the PHP relay answers `OPTIONS` with `204` and sends
     `Access-Control-Allow-Origin: *`; preflight is not listed per path.
@@ -573,6 +575,7 @@ components:
         - {$ref: "#/components/schemas/SlashingEvidenceRequest"}
         - {$ref: "#/components/schemas/RecordStateRequest"}
         - {$ref: "#/components/schemas/CheckpointSync"}
+        - {$ref: "#/components/schemas/SnapshotRequest"}
         - {$ref: "#/components/schemas/ClaimRequest"}
         - {$ref: "#/components/schemas/PeerExchange"}
       discriminator:
@@ -591,6 +594,7 @@ components:
           slashing-evidence: "#/components/schemas/SlashingEvidenceRequest"
           record-state: "#/components/schemas/RecordStateRequest"
           checkpoint-sync: "#/components/schemas/CheckpointSync"
+          snapshot-request: "#/components/schemas/SnapshotRequest"
           claim-request: "#/components/schemas/ClaimRequest"
           peer-exchange: "#/components/schemas/PeerExchange"
     WireResponse:
@@ -606,6 +610,8 @@ components:
         - {$ref: "#/components/schemas/SlashingAck"}
         - {$ref: "#/components/schemas/RecordStateReply"}
         - {$ref: "#/components/schemas/CheckpointChain"}
+        - {$ref: "#/components/schemas/SnapshotOffer"}
+        - {$ref: "#/components/schemas/SnapshotChunk"}
         - {$ref: "#/components/schemas/ClaimList"}
         - {$ref: "#/components/schemas/ClaimCredit"}
         - {$ref: "#/components/schemas/PeerExchange"}
@@ -623,6 +629,8 @@ components:
           slashing-ack: "#/components/schemas/SlashingAck"
           record-state: "#/components/schemas/RecordStateReply"
           checkpoint-chain: "#/components/schemas/CheckpointChain"
+          snapshot-offer: "#/components/schemas/SnapshotOffer"
+          snapshot-chunk: "#/components/schemas/SnapshotChunk"
           claim-list: "#/components/schemas/ClaimList"
           claim-credit: "#/components/schemas/ClaimCredit"
           peer-exchange: "#/components/schemas/PeerExchange"
@@ -819,7 +827,8 @@ components:
       description: |
         Any signed attestation. The handler routes on `attestation.record.kind`: a witness debit,
         an issuance credit, a lock release, a checkpoint vote (`checkpoint-vote`), a cooperative
-        verification record, a beacon, or a PLS work attestation. A work attestation may carry
+        verification record, a beacon, a snapshot attestation (`snapshot-attestation`, #460), or a
+        PLS work attestation. A work attestation may carry
         `profile`, `delegation`, `anchor`, `bonds` and `pay_to`.
       type: object
       required: [kind, attestation]
@@ -893,6 +902,44 @@ components:
         votes: {type: array, items: {$ref: "#/components/schemas/AttestationRecord"}}
         evidence: {type: array, items: {type: object, additionalProperties: true}}
         more: {type: boolean, description: True when the reply stopped at a size cap; ask again.}
+    SnapshotRequest:
+      description: |
+        Fast sync (`docs/FAST_SYNC.md`, #460). With `want: offer` the peer answers with its newest
+        snapshot of a finalised checkpoint (`snapshot-offer`); with `want: chunk` with one chunk of
+        the snapshot whose manifest has the CID `manifest` (`snapshot-chunk`). A node that does not
+        serve snapshots answers `unknown-subject`, and a snapshot of a checkpoint that is not
+        finalised is never offered or served.
+      type: object
+      required: [kind, network, want]
+      properties:
+        kind: {const: snapshot-request}
+        network: {type: integer, description: The web id of the gadget.}
+        want: {enum: [offer, chunk]}
+        manifest: {type: string, description: "The manifest CID from the offer. Needed for `chunk`."}
+        index: {type: integer, minimum: 0, description: "The chunk index. Needed for `chunk`."}
+    SnapshotOffer:
+      description: |
+        The newest snapshot a node can offer. The requester trusts nothing in it: it checks `link`
+        against the witness-set id of its own configuration, `manifest` against the checkpoint that
+        link finalises, and `certificate` (or the checkpoint's `state`) against the root.
+      type: object
+      required: [kind, manifest, link, certificate]
+      properties:
+        kind: {const: snapshot-offer}
+        manifest: {type: object, additionalProperties: true, description: "`snapshot-manifest`: web id, epoch, checkpoint CID, state record, `chunk_leaves` and the tree nodes above the chunks."}
+        link: {type: object, additionalProperties: true, description: "`finality-link`: the quorum link from the checkpoint to its child."}
+        certificate:
+          type: array
+          description: Sorted `[public key, signature]` pairs of a quorum over the snapshot attestation. Empty when the checkpoint commits to the state itself.
+          items: {type: array, items: {type: string}, minItems: 2, maxItems: 2}
+    SnapshotChunk:
+      type: object
+      required: [kind, manifest, index, items]
+      properties:
+        kind: {const: snapshot-chunk}
+        manifest: {type: string, description: The manifest CID.}
+        index: {type: integer, minimum: 0}
+        items: {type: array, items: {type: object, additionalProperties: true}}
     ClaimRequest:
       description: |
         A witness asks a peer for issuance credits. With `pub` the answer is a `claim-list`; with
@@ -951,5 +998,6 @@ x-pulse-wire:
     slashing-evidence: {request: SlashingEvidenceRequest, replies: [slashing-ack]}
     record-state: {request: RecordStateRequest, replies: [record-state]}
     checkpoint-sync: {request: CheckpointSync, replies: [checkpoint-chain]}
+    snapshot-request: {request: SnapshotRequest, replies: [snapshot-offer, snapshot-chunk]}
     claim-request: {request: ClaimRequest, replies: [claim-list, claim-credit]}
     peer-exchange: {request: PeerExchange, replies: [peer-exchange]}

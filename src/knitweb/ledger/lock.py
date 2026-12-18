@@ -326,7 +326,9 @@ class LockBook:
         if lock is None:
             raise FinalityError("no such lock in this view")
         if st == "released":
-            return self._releases[lock_cid]
+            # A lock released before a snapshot was adopted (#460) has no release of this
+            # witness's own yet: sign it now, the view already credited it.
+            return self._releases.get(lock_cid) or self._sign_release(lock)
         if st != "locked":
             raise FinalityError("the lock was burned")
         if lock.owner in slashed or lock.owner in self.witness.frozen:
@@ -337,10 +339,13 @@ class LockBook:
         self.witness.unlock(lock.owner, NATIVE, lock.amount)
         self.state[lock_cid] = "released"
         self.locked -= lock.amount
+        return self._sign_release(lock)
+
+    def _sign_release(self, lock: Lock) -> DebitAttestation:
         record = release_record(lock, self.witness.address)
         att = DebitAttestation(record, self.witness.pub,
                                crypto.sign(self.witness.priv, canonical.encode(record)))
-        self._releases[lock_cid] = att
+        self._releases[lock.cid] = att
         return att
 
     def burn_key(self, pub: str) -> int:
@@ -390,6 +395,65 @@ class LockBook:
         self.burned_locks += amount
         self.locked -= amount
         return amount
+
+    # snapshot (fast sync, #460)
+
+    def state_items(self) -> list[dict]:
+        """The agreed part of the book as snapshot items: signed locks with their state, the
+        burned total and the exposures. Release signatures are this witness's own: not included."""
+        items = [{"kind": "snap-lock", "lock": lock.to_wire(), "state": self.state[cid]}
+                 for cid, lock in sorted(self.locks.items())]
+        items.append({"kind": "snap-burned", "amount": self.burned_locks})
+        items += [{"kind": "snap-exposure", "record": rec}
+                  for _, rec in sorted(self.exposures.items())]
+        return items
+
+    def adopt_items(self, items, *, check_only: bool = False) -> bool:
+        """Replace the book by snapshot ``items``; False (nothing changed) if this book is ahead.
+
+        Every lock and exposure is checked again (owner signature, ``d·G == pub``). The book is
+        ahead when it holds a lock the snapshot lacks, or one further along (released or burned
+        where the snapshot still has it locked). Its own release signatures are kept for locks
+        that stay released. Raises ``ValueError`` for a malformed snapshot; nothing changes then.
+        """
+        locks: dict[str, Lock] = {}
+        state: dict[str, str] = {}
+        burned, exposures = None, {}
+        for item in items:
+            kind = item.get("kind") if isinstance(item, dict) else None
+            if kind == "snap-lock":
+                lock, st = Lock.from_wire(item.get("lock")), item.get("state")
+                if not lock.verify() or st not in ("locked", "released", "burned") \
+                        or lock.network != self.witness.network or lock.cid in locks:
+                    raise ValueError("a snapshot lock does not verify")
+                locks[lock.cid], state[lock.cid] = lock, st
+            elif kind == "snap-burned":
+                burned = item.get("amount")
+            elif kind == "snap-exposure":
+                pub = verify_exposure(item.get("record"))
+                if pub is None or pub in exposures:
+                    raise ValueError("a snapshot exposure does not verify")
+                exposures[pub] = item["record"]
+        if not _int(burned) or burned < 0:
+            raise ValueError("a snapshot lock book needs its burned total")
+        rank = {"locked": 0, "released": 1, "burned": 1}
+        ahead = any(cid not in locks or rank[st] > rank[state[cid]]
+                    for cid, st in self.state.items()) \
+            or any(pub not in exposures for pub in self.exposures)
+        if ahead:
+            return False
+        if check_only:
+            return True
+        self.locks, self.state, self.exposures, self.burned_locks = locks, state, exposures, burned
+        self._by_owner = {}
+        self.locked = 0
+        for cid, lock in sorted(locks.items()):
+            self._by_owner.setdefault(lock.owner, []).append(cid)
+            if state[cid] == "locked":
+                self.locked += lock.amount
+        self._releases = {cid: att for cid, att in self._releases.items()
+                          if state.get(cid) == "released"}
+        return True
 
     # persistence
 

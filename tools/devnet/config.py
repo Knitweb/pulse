@@ -25,6 +25,7 @@ class DevnetConfig:
     coop_committee: int = 4
     checkpoints: bool = False
     epoch_ms: int = 1000
+    snapshot_every: int = 0
     plugins: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
@@ -43,6 +44,8 @@ class DevnetConfig:
                              "dial_timeout_s and coop_epoch_s must be positive")
         if self.epoch_ms < 100:
             raise ValueError("epoch_ms must be at least 100")
+        if self.snapshot_every < 0 or (self.snapshot_every and not self.checkpoints):
+            raise ValueError("snapshot_every must be >= 0 and needs checkpoints")
 
     @property
     def names(self) -> list[str]:

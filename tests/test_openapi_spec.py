@@ -274,7 +274,8 @@ def test_wire_constants_match_the_wire_module(spec):
 def test_reply_kinds_appear_in_the_code(spec):
     text = "".join(
         (ROOT / rel).read_text(encoding="utf-8")
-        for rel in ("src/knitweb/p2p/node.py", "src/knitweb/p2p/catchup.py", "src/knitweb/p2p/discovery.py")
+        for rel in ("src/knitweb/p2p/node.py", "src/knitweb/p2p/catchup.py", "src/knitweb/p2p/discovery.py",
+                    "src/knitweb/p2p/fastsync.py", "src/knitweb/fabric/state_snapshot.py")
     )
     for kind in spec["components"]["schemas"]["WireResponse"]["discriminator"]["mapping"]:
         assert f'"{kind}"' in text or f"'{kind}'" in text, f"reply kind {kind!r} is not in the code"

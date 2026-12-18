@@ -46,19 +46,26 @@ from .checkpoint import Checkpoint, CheckpointError, FinalityGadget, vote_record
 from .feed import FeedHead
 
 __all__ = [
+    "LINK_KIND",
+    "LINK_REASONS",
+    "LinkResult",
     "PROOF_KIND",
     "STATE_KIND",
     "REASONS",
     "ProofError",
     "ProofResult",
     "StateTree",
+    "export_link",
     "export_proof",
     "proof_size",
     "set_id",
+    "verify_link",
     "verify_proof",
 ]
 
 PROOF_KIND = "finality-proof"
+LINK_KIND = "finality-link"   # the quorum link alone, no item (fast sync, #460)
+LINK_FIELDS = frozenset({"kind", "network", "witnesses", "quorum", "checkpoint", "child", "votes"})
 STATE_KIND = "checkpoint-state"
 WITNESS_SET_KIND = "witness-set"   # the record FinalityPolicy.set_id hashes
 PROOF_FIELDS = frozenset({"kind", "network", "witnesses", "quorum", "checkpoint", "child",
@@ -182,6 +189,17 @@ class StateTree:
         """The CID to use as ``Checkpoint.state``."""
         return canonical.cid(self.record)
 
+    def layer(self, level: int) -> list[str]:
+        """The node hashes of one tree level, hex, leaf level 0; the root level for a higher one.
+
+        Level ``k`` holds one node per aligned run of ``2**k`` leaves (the last run may be
+        shorter), each computed with the duplicate-last rule of the whole tree. A snapshot
+        manifest is such a layer (``fabric.state_snapshot``).
+        """
+        if not self._levels[0]:
+            return []
+        return [node.hex() for node in self._levels[min(level, len(self._levels) - 1)]]
+
     def prove(self, item) -> tuple[int, list[str]]:
         """``(index, path)`` of ``item``: one sibling hash per level, leaf level first."""
         index = self._index.get(_leaf(item))
@@ -210,6 +228,39 @@ def _quorum_link(gadget: FinalityGadget, cp: Checkpoint):
     raise ProofError("no quorum link from the checkpoint to a direct child")
 
 
+def _link_parts(gadget: FinalityGadget, cp: Checkpoint):
+    """``(policy, child, votes)`` of the quorum link that finalises ``cp``, or :class:`ProofError`."""
+    policy, child, keys = _quorum_link(gadget, cp)
+    if cp.witnesses is not None or child.witnesses is not None:
+        raise ProofError("the checkpoint changes the witness set: prove a later one")
+    if 3 * policy.required <= 2 * len(policy.witnesses):
+        raise ProofError("the quorum is not above 2/3 of the witness set")
+    votes = []
+    for key in keys:
+        for vote in gadget.votes[key].values():
+            record = vote.record
+            if record["source"]["cid"] == cp.cid and record["target"]["cid"] == child.cid:
+                votes.append([key, vote.sig])
+                break
+    return policy, child, votes
+
+
+def export_link(gadget: FinalityGadget, checkpoint: Union[Checkpoint, str]) -> dict:
+    """The proof that ``checkpoint`` is finalised, without an item (fast sync, #460).
+
+    The same quorum link as :func:`export_proof`: a quorum of the set in force signed the vote
+    from the checkpoint to its direct child. Refused for the same four cases that need no item.
+    """
+    cid = checkpoint if isinstance(checkpoint, str) else checkpoint.cid
+    cp = gadget.checkpoints.get(cid)
+    if cp is None or cid not in gadget.finalised:
+        raise ProofError("not a finalised checkpoint")
+    policy, child, votes = _link_parts(gadget, cp)
+    return {"kind": LINK_KIND, "network": gadget.network, "witnesses": sorted(policy.witnesses),
+            "quorum": policy.required, "checkpoint": cp.to_record(), "child": child.to_record(),
+            "votes": votes}
+
+
 def export_proof(
     gadget: FinalityGadget, checkpoint: Union[Checkpoint, str], tree: StateTree, item
 ) -> dict:
@@ -226,18 +277,7 @@ def export_proof(
         raise ProofError("not a finalised checkpoint")
     if cp.state != tree.cid:
         raise ProofError("the tree is not the checkpoint's state")
-    policy, child, keys = _quorum_link(gadget, cp)
-    if cp.witnesses is not None or child.witnesses is not None:
-        raise ProofError("the checkpoint changes the witness set: prove a later one")
-    if 3 * policy.required <= 2 * len(policy.witnesses):
-        raise ProofError("the quorum is not above 2/3 of the witness set")
-    votes = []
-    for key in keys:
-        for vote in gadget.votes[key].values():
-            record = vote.record
-            if record["source"]["cid"] == cp.cid and record["target"]["cid"] == child.cid:
-                votes.append([key, vote.sig])
-                break
+    policy, child, votes = _link_parts(gadget, cp)
     index, path = tree.prove(item)
     return {
         "kind": PROOF_KIND,
@@ -368,3 +408,81 @@ def verify_proof(
         return _verify(proof, trusted_set, network, min_epoch)
     except Exception:   # a verifier fails closed
         return ProofResult(False, "malformed")
+
+
+# -- the link alone (fast sync, #460) ---------------------------------------------------------
+
+LINK_REASONS = ("malformed", "wrong-network", "untrusted-set", "weak-quorum", "set-change",
+                "not-a-child", "stale", "bad-vote", "too-few-votes", "bad-signature")
+
+
+@dataclass(frozen=True)
+class LinkResult:
+    """The verdict on a finality link. ``ok``: ``checkpoint`` is final, under the pinned set."""
+
+    ok: bool
+    reason: str
+    checkpoint: Optional[Checkpoint] = None
+    witnesses: tuple[str, ...] = ()
+    quorum: int = 0
+
+
+def _verify_link(link, trusted_set: str, network: int, min_epoch: int) -> LinkResult:
+    def fail(reason: str) -> LinkResult:
+        return LinkResult(False, reason)
+
+    if not isinstance(link, dict) or set(link) != LINK_FIELDS or link["kind"] != LINK_KIND:
+        return fail("malformed")
+    witnesses, quorum = link["witnesses"], link["quorum"]
+    if not _is_int(link["network"]) or not isinstance(witnesses, list) or not _is_int(quorum):
+        return fail("malformed")
+    if not witnesses or witnesses != sorted(set(witnesses)) or not 1 <= quorum <= len(witnesses):
+        return fail("malformed")
+    for key in witnesses:
+        if not isinstance(key, str):
+            return fail("malformed")
+        crypto.address(key)   # raises on a key that is not in canonical notation
+    cp, child = _checkpoint(link["checkpoint"]), _checkpoint(link["child"])
+    if cp is None or child is None or not isinstance(link["votes"], list):
+        return fail("malformed")
+    if link["network"] != network:
+        return fail("wrong-network")
+    if set_id(network, witnesses, quorum) != trusted_set:
+        return fail("untrusted-set")
+    if 3 * quorum <= 2 * len(witnesses):
+        return fail("weak-quorum")
+    if cp.witnesses is not None or child.witnesses is not None:
+        return fail("set-change")
+    if child.parent != cp.cid or child.epoch != cp.epoch + 1:
+        return fail("not-a-child")
+    if cp.epoch < min_epoch:
+        return fail("stale")
+    votes, members, previous = link["votes"], set(witnesses), None
+    for vote in votes:
+        if not (isinstance(vote, list) and len(vote) == 2 and all(isinstance(v, str) for v in vote)):
+            return fail("bad-vote")
+        if vote[0] not in members or (previous is not None and vote[0] <= previous):
+            return fail("bad-vote")
+        previous = vote[0]
+    if len(votes) < quorum:
+        return fail("too-few-votes")
+    for pub, sig in votes:
+        message = canonical.encode(vote_record(cp, child, crypto.address(pub), network))
+        if not crypto.verify(pub, message, sig):
+            return fail("bad-signature")
+    return LinkResult(True, "ok", cp, tuple(witnesses), quorum)
+
+
+def verify_link(
+    link, *, trusted_set: str, network: int = MAINNET, min_epoch: int = 0
+) -> LinkResult:
+    """Check that the checkpoint in ``link`` is final under the pinned witness-set id.
+
+    The checks of :func:`verify_proof` that do not involve an item, in the same order; the
+    reason codes are a subset of :data:`REASONS`. Never raises. On ``ok`` the result carries the
+    checkpoint and the witness set and quorum that signed it.
+    """
+    try:
+        return _verify_link(link, trusted_set, network, min_epoch)
+    except Exception:   # a verifier fails closed
+        return LinkResult(False, "malformed")

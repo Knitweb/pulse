@@ -55,6 +55,7 @@ coop_committee = 4         # nodes whose secrets make the beacon (#440; all if f
 dial_timeout_s = 2         # connect and reply deadline of each fabric dial (#405)
 checkpoints = false        # finality gadget; the node wallet keys are the witness set (#447)
 epoch_ms = 1000            # checkpoint epoch length
+snapshot_every = 0         # cut a state snapshot every N epochs (needs checkpoints; 0: off, #460)
 plugins = []               # modules each node imports first (see "Adding a check")
 ```
 
@@ -62,7 +63,9 @@ With `checkpoints = true` each node runs the finality gadget and votes with its 
 the chaos proxy. The node wallet keys are then the witness set, so the harness-held witness keys,
 `pay` and `attest` do not apply. Each node's `status` carries a `checkpoints` section: the last
 finalised and justified epochs, per witness key the highest epoch a link with its vote justified
-(`voted`), and the keys with evidence.
+(`voted`), and the keys with evidence. With `snapshot_every = N` the daemons also cut and serve state
+snapshots (`docs/FAST_SYNC.md`): their witness views start from the payers' genesis, so the nodes can
+attest the same debits, and the status has a `snapshots` section (epochs held and offered).
 
 ## Chaos controls
 
@@ -127,6 +130,7 @@ Every scenario is a pytest test marked `devnet` in `tests/devnet/`.
 | `test_acknowledged_state_survives_a_crash` | nightly (#404, fixed) | A crash right after `knit-finalized` and after an escrowed job, inside the autosave window; then a second knit for the same sender nonce |
 | `test_a_silent_peer_does_not_stall_the_reachable_side` | nightly (#405, fixed) | A blackhole partition of one node while another restarts and a third weaves; then the heal |
 | `test_coop_cuts_ecdsa_checks_per_node` | nightly (#430) | No fault. The same workload (10 nodes, 500 records, one forged) runs with `coop` off and on. It reports the ECDSA verifications and ECDH multiplications per node (status fields `ecdsa` and `ecdh`) and asserts that every record is everywhere and the forged one nowhere (`docs/COOPERATIVE_VERIFICATION.md`) |
+| `test_a_late_node_fast_syncs_to_the_same_view_with_fewer_bytes` | nightly (#460) | No fault. Transfers every daemon attests, a snapshot of a finalised checkpoint, then a fresh node joins by replay and by fast sync: the same view, fewer bytes. `python -m tools.snapshot_bench` prints the timing table |
 
 The chaos tests are skipped unless `PULSE_DEVNET_CHAOS=1`. The `devnet-chaos` workflow sets it. It runs nightly, by hand (`workflow_dispatch`), and on pull requests that change the devnet itself. `PULSE_DEVNET_SEED` fixes the fault schedule and `PULSE_DEVNET_ROUNDS` scales the partition and loss rounds.
 

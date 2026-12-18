@@ -326,6 +326,22 @@ def load_lock_book(path: str, witness):
         raise StoreError(f"invalid lock book: {exc}") from exc
 
 
+def save_snapshot_record(path: str, record: dict) -> None:
+    """Persist one state snapshot (``fabric.state_snapshot.Snapshot.to_record``), atomically."""
+    _write_atomic(path, record)
+
+
+def load_snapshot_record(path: str) -> dict:
+    """The record :func:`save_snapshot_record` wrote. Raises :class:`StoreError` if unreadable."""
+    try:
+        rec = _read(path)
+    except (OSError, ValueError) as exc:
+        raise StoreError(f"cannot read snapshot {path}: {exc}") from exc
+    if not isinstance(rec, dict):
+        raise StoreError("not a snapshot file")
+    return rec
+
+
 def save_bond_state(path: str, record: dict) -> None:
     """Persist a daemon's attester bonds: the proofs it knows and its own locks (#439)."""
     _write_atomic(path, {"kind": "bond-state", "v": _VERSION, "state": record})

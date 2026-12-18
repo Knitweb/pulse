@@ -15,4 +15,5 @@ coop_epoch_s = 5           # its epoch (wall clock): shares and batches go out, 
 coop_committee = 4         # nodes whose secrets make the beacon (#440; all if fewer); 0: none
 checkpoints = false        # finality gadget: the node wallet keys are the witness set
 epoch_ms = 1000            # checkpoint epoch length with checkpoints on
+snapshot_every = 0         # cut a state snapshot every N epochs (needs checkpoints; 0: off, #460)
 plugins = []               # modules each node imports first (tools/devnet/providers.py)

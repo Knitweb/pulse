@@ -499,7 +499,8 @@ it live (`p2p/catchup.py`).
   (#447): the gadget is not saved, so one peer must answer the first sync. With no peer
   reachable it stays an observer until one is, and its slashing protection keeps it from
   signing slashable votes meanwhile. The replay checks one quorum of signatures per epoch;
-  a snapshot that skips old epochs belongs to the fast-sync item of #400.
+  `--fast-sync` skips the old epochs by restoring a state snapshot of a finalised checkpoint and
+  anchoring the gadget there (`FinalityGadget.anchor`, [`FAST_SYNC.md`](FAST_SYNC.md), #460).
 - After a restart, evidence and declared sets come back with the first sync, and at most 64
   pieces of evidence travel per reply. Until that sync `account.finality` is the configured
   `--witness` set, including keys that were removed before the restart.

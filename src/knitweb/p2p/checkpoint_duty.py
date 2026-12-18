@@ -71,6 +71,7 @@ class CheckpointDuty:
         state: Optional[Callable[[int], str]] = None,
         persist: Optional[Callable[[tuple[int, int]], None]] = None,
         send_timeout_s: float = 2.0,
+        fast_sync: bool = False,
     ) -> None:
         if p2p.gadget is None:
             raise ValueError("the node has no finality gadget")
@@ -86,6 +87,11 @@ class CheckpointDuty:
         self._votes: list[Attestation] = []    # own votes whose target is not finalised yet
         self._acked: dict[str, set[str]] = {}  # peer uri -> vote record CIDs it acknowledged
         self._started = False                  # the first epoch after a start catches up
+        # Fast sync (#460, ``--fast-sync``): a fresh gadget first restores a finalised state
+        # snapshot from the peers, a few tries, before it catches up above it.
+        self.fast_sync = fast_sync
+        self.fast_sync_tries = 3
+        self.fast_sync_result = None
 
     def epoch_at(self, now_ms: int) -> int:
         return (now_ms - self.genesis_ms) // self.epoch_ms
@@ -139,12 +145,28 @@ class CheckpointDuty:
                 if await self._send(self.p2p.send_attestation(peer, vote, checkpoints=chain)):
                     acked.add(key)
 
+    def snapshot_step(self, now_ms: int):
+        """Cut this epoch's state snapshot, if ``--snapshot-every`` says so (#460).
+
+        Done first in the tick, before any network step, so that witnesses cut their views at
+        the same boundary. The checkpoint of the epoch is the one a vote would target.
+        """
+        keeper, epoch = self.p2p.snapshots, self.epoch_at(now_ms)
+        if keeper is None or not keeper.due(epoch) or self.p2p.debit_witness is None:
+            return None
+        return keeper.capture(self.p2p, epoch, self.target(epoch))
+
     async def tick(self, now_ms: int) -> Optional[Attestation]:
         """One epoch's step at ``now_ms``. Returns this daemon's vote, if it cast one."""
+        self.snapshot_step(now_ms)
         await self.share_verification(now_ms)
         await self.gossip_evidence()
         vote = self._vote(now_ms)
         await self.push_votes()
+        keeper = self.p2p.snapshots
+        if keeper is not None:
+            await keeper.push(self.p2p, self.send_timeout_s)
+            keeper.prune(self.p2p.gadget)
         return vote
 
     async def share_verification(self, now_ms: int) -> None:
@@ -194,6 +216,14 @@ class CheckpointDuty:
         from a justified source instead of staying an observer.
         """
         gadget = self.p2p.gadget
+        if self.fast_sync and self.fast_sync_tries > 0 and gadget.last_finalised.epoch == 0:
+            self.fast_sync_tries -= 1
+            result = await self.p2p.fast_sync_checkpoints(timeout_s=self.send_timeout_s)
+            if result.ok:
+                self.fast_sync_tries = 0
+                self.fast_sync_result = result
+                print(f"  fast sync: snapshot of epoch {result.epoch}, {result.chunks} chunk(s), "
+                      f"{result.bytes_in} bytes in {result.seconds:.2f} s")
         first, self._started = not self._started, True
         behind = self.p2p.sync_hint > gadget.last_justified.epoch
         if not behind and not (first and self.epoch_at(now_ms) > gadget.last_justified.epoch + 1):

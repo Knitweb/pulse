@@ -253,6 +253,9 @@ class FinalityGadget:
         # Keys of the initial set and of every declared set; votes from other keys are refused.
         self.known_keys: set[str] = set(self.initial.witnesses)
         self.declared: dict[str, FinalityPolicy] = {}   # checkpoint cid -> the set it declares
+        # A finalised checkpoint adopted without its ancestors (fast sync, :meth:`anchor`): its
+        # cid and the witness set in force at it. Parent walks stop there.
+        self._anchor: Optional[tuple[str, FinalityPolicy]] = None
 
     # -- checkpoints ------------------------------------------------------------------------
 
@@ -272,13 +275,40 @@ class FinalityGadget:
             self.known_keys.update(checkpoint.witnesses)
         return True
 
+    def anchor(self, checkpoint: Checkpoint, policy: FinalityPolicy) -> bool:
+        """Start from ``checkpoint``, finalised elsewhere, without its ancestors (fast sync, #460).
+
+        The caller has checked that ``checkpoint`` is finalised under ``policy``, the witness
+        set in force at it (``fabric.finality_proof.verify_link``): a quorum signed the link
+        to its direct child. Nothing is checked here. The checkpoint becomes justified and
+        finalised, the base of every later checkpoint, and ``policy`` is the set in force at it.
+        Its ancestors, and the votes that justified them, stay unknown: a vote whose source is
+        below it is refused as an unknown checkpoint.
+
+        Returns False and changes nothing when the checkpoint is not above this gadget's last
+        finalised one, or when it declares a witness set (a set change is proved by a later
+        checkpoint). Anchoring twice moves the base up.
+        """
+        if checkpoint.epoch <= self.last_finalised.epoch or checkpoint.witnesses is not None:
+            return False
+        if checkpoint.cid in self.checkpoints:
+            return False   # the chain is known: it finalises through its votes
+        self.checkpoints[checkpoint.cid] = checkpoint
+        self.justified.add(checkpoint.cid)
+        self.finalised.add(checkpoint.cid)
+        self.known_keys.update(policy.witnesses)
+        self._anchor = (checkpoint.cid, policy)
+        return True
+
     def is_ancestor(self, ancestor: str, cid: str) -> bool:
         """True iff checkpoint ``ancestor`` is ``cid`` or lies on its parent chain."""
         a, cp = self.checkpoints.get(ancestor), self.checkpoints.get(cid)
         if a is None or cp is None:
             return False
         while cp.epoch > a.epoch:
-            cp = self.checkpoints[cp.parent]
+            cp = self.checkpoints.get(cp.parent)   # None below an anchor (fast sync)
+            if cp is None:
+                return False
         return cp.cid == ancestor
 
     def path(self, target: Checkpoint, since: Checkpoint) -> list[Checkpoint]:
@@ -304,6 +334,8 @@ class FinalityGadget:
         while True:
             if cp.cid in self.declared:
                 return self.declared[cp.cid]
+            if self._anchor is not None and cp.cid == self._anchor[0]:
+                return self._anchor[1]
             if cp.parent is None:
                 return self.initial
             cp = self.checkpoints[cp.parent]
