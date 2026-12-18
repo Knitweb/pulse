@@ -645,7 +645,8 @@ components:
           type: string
           description: |
             A short machine code such as `bad-request`, `unknown-kind`, `unknown-subject`,
-            `not-a-witness`, `refused`, `banned` or `persist-failed`. New codes may appear in v1.
+            `not-a-witness`, `refused`, `banned`, `persist-failed` or, from the activation epoch of
+            protocol v2, `high-s-signature` (a new signature must be low-s, KIP-0002). New codes may appear in v1.
         message: {type: string}
     FeedHeadRecord:
       type: object

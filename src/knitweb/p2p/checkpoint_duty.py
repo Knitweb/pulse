@@ -26,6 +26,7 @@ import time
 from typing import Callable, Optional
 
 from ..core import canonical
+from ..core.activation import near_warning, warning_level
 from ..fabric.attest import Attestation
 from ..fabric.checkpoint import Checkpoint, CheckpointError, CheckpointWitness
 from .transport import PeerAddress
@@ -92,6 +93,10 @@ class CheckpointDuty:
         self.fast_sync = fast_sync
         self.fast_sync_tries = 3
         self.fast_sync_result = None
+        # Protocol v2 notices (KIP-0002): the warning level last given per feature, and the
+        # features already announced as active, so each notice is printed once.
+        self._warned: dict[str, int] = {}
+        self._announced: set[str] = set()
 
     def epoch_at(self, now_ms: int) -> int:
         return (now_ms - self.genesis_ms) // self.epoch_ms
@@ -156,8 +161,37 @@ class CheckpointDuty:
             return None
         return keeper.capture(self.p2p, epoch, self.target(epoch))
 
+    def activation_notices(self) -> list[str]:
+        """The notices due about an activation epoch (KIP-0002), each given once.
+
+        A loud warning when the epoch comes within a week, again at each threshold of
+        ``core.activation.WARN_AT_MS``, and a line when the feature turns active. The epoch that
+        counts is the last *finalised* one, as for the rule itself.
+        """
+        act = getattr(self.p2p, "activation", None)
+        if act is None or not act.configured:
+            return []
+        final, notices = self.p2p.gadget.last_finalised.epoch, []
+        for feature, epoch in sorted(act.epochs.items()):
+            if epoch is None:
+                continue
+            if final >= epoch:
+                if feature not in self._announced:
+                    self._announced.add(feature)
+                    notices.append(f"{feature} is active from finalised epoch {epoch}: new "
+                                   "signatures must be low-s, and released rewards are credited "
+                                   "only through the witnesses")
+                continue
+            level = warning_level((epoch - final) * self.epoch_ms)
+            if level is not None and self._warned.get(feature) != level:
+                self._warned[feature] = level
+                notices.append(near_warning(feature, epoch, final, self.epoch_ms))
+        return notices
+
     async def tick(self, now_ms: int) -> Optional[Attestation]:
         """One epoch's step at ``now_ms``. Returns this daemon's vote, if it cast one."""
+        for notice in self.activation_notices():
+            print(f"  {notice}")
         self.snapshot_step(now_ms)
         await self.share_verification(now_ms)
         await self.gossip_evidence()

@@ -12,7 +12,7 @@ area below is present, and that every KIP is listed with its real status.
 | Area | Spec document | KIP | Code | Vectors | Status |
 | --- | --- | --- | --- | --- | --- |
 | Encoding and CIDs | `docs/kip/KIP-0001-canonical-encoding-and-cids.md` | `docs/kip/KIP-0001-canonical-encoding-and-cids.md` | `src/knitweb/core/canonical.py` | `spec/vectors/v1/canonical.json`, `spec/vectors/v1/cid.json`, `spec/vectors/v2/limits.json` | Executable |
-| Signatures and keys | `docs/kip/KIP-0002-low-s-signature-activation.md` | `docs/kip/KIP-0002-low-s-signature-activation.md` | `src/knitweb/core/crypto.py` | `spec/vectors/v1/signatures.json`, `spec/vectors/v1/keys.json` | Executable. High-s verdicts are `accept-for-now`: the activation point is an open owner decision |
+| Signatures and keys | `docs/kip/KIP-0002-low-s-signature-activation.md` | `docs/kip/KIP-0002-low-s-signature-activation.md` | `src/knitweb/core/crypto.py`, `src/knitweb/core/activation.py` | `spec/vectors/v1/signatures.json`, `spec/vectors/v1/keys.json`, `spec/vectors/v4/ingest.json` | Executable. `verify` accepts both spellings as history (the high-s verdicts of `v1` stay `accept-for-now`). From the activation epoch of protocol v2 a new high-s signature is refused at ingest (`v4`). KIP-0002 is Accepted, and no release sets an epoch yet |
 | Records | `docs/LIGHTNODE.md` for node records. None yet for signed content records | none | `src/knitweb/fabric/attest.py`, `src/knitweb/fabric/items.py` | `spec/vectors/v1/signed_records.json`, `spec/vectors/v1/node_records.json` | Executable, with no spec document for signed content records |
 | Attestations | `docs/COOPERATIVE_VERIFICATION.md` | none | `src/knitweb/fabric/attest.py`, `src/knitweb/fabric/coop.py` | `spec/vectors/v1/attestations.json` | Partly executable. The envelope has vectors. Cooperative verification states are pinned by Python tests only |
 | Finality | `docs/FINALITY.md` | none | `src/knitweb/fabric/checkpoint.py`, `src/knitweb/fabric/equivocation.py`, `src/knitweb/ledger/finality.py` | `spec/vectors/v1/vote_slashing.json` | Partly executable. Slashing evidence has vectors. The gadget is pinned by Python tests and the devnet |
@@ -33,12 +33,13 @@ area. *Specified*: a document and code, with Python tests and no vectors.
 | --- | --- | --- |
 | `docs/kip/KIP-0000-process.md` | The KIP process | Draft |
 | `docs/kip/KIP-0001-canonical-encoding-and-cids.md` | Canonical encoding and CIDs | Draft |
-| `docs/kip/KIP-0002-low-s-signature-activation.md` | Low-s signatures and their activation | Draft |
+| `docs/kip/KIP-0002-low-s-signature-activation.md` | Low-s signatures and their activation | Accepted |
 | `docs/kip/KIP-0003-query-receipts-and-fees.md` | Query receipts and query fees | Draft |
 
 ## Vector sets
 
 `spec/vectors/README.md` describes the format and the rule that a released version never changes.
 Released: `v1` (encoding, CIDs, keys, signatures, records, attestations, checkpoint votes, vote
-slashing), `v2` (decode limits), `v3` (light-client finality proofs). The list is
+slashing), `v2` (decode limits), `v3` (light-client finality proofs), `v4` (the ingest rule of
+protocol v2: high-s refused for a new signature from the activation epoch, KIP-0002). The list is
 `spec/vectors/RELEASED`.

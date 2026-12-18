@@ -491,6 +491,31 @@ it live (`p2p/catchup.py`).
   set. `tests/devnet/test_devnet_catch_up.py` kills a node, lets the others finalise three
   epochs, restarts it, and checks that the others count its votes again.
 
+### Protocol v2 activation (KIP-0002)
+
+Two rules start together at one **finalised epoch** `E`, taken from the `activation` table of the
+release (`core/activation.py`, `RELEASE_ACTIVATION`) or from `--activation protocol_v2=E` on a
+devnet or testnet. The default is no epoch, and then nothing changes. A node treats the rules as
+active once its **last finalised checkpoint** has epoch `E` or more, so the lag of finality, not the
+clock, decides when a node switches on.
+
+- **Low-s at ingest.** A new signature that a message introduces must be low-s: an `attestation`
+  push, a Knit proposal (`from_sig`) or finalisation (`to_sig`), a release claim, a lock request. The
+  error is `high-s-signature`. Replay (`checkpoint-chain`), fetched credits, snapshots, evidence, bond
+  proofs and everything stored keep both forms.
+- **Witnessed issuance.** `Treasury.witnessed_when` turns on: a released reward waits for a witness
+  quorum whether or not `--witness-peer` is set, and only bonded attesters count toward k.
+- **Constraints.** An epoch needs `--checkpoints` (a node without them refuses to start), and
+  `--released-ms` (the release time): the epoch must lie at least a week of epochs after it. A node
+  warns at start and once at 7 days, 3 days, 1 day, 6 hours and 1 hour before `E`, and prints a line
+  when the rules turn active. A node that is neither a witness nor has `--witness-peer` warns that
+  its released rewards stop being credited at `E`.
+
+| Flag | Environment variable | Default | Effect |
+|---|---|---|---|
+| `--activation protocol_v2=E` (repeatable) | `PULSE_ACTIVATION` (comma-separated) | none (inactive) | The finalised epoch at which protocol v2 switches on; `protocol_v2=none` clears an entry of the release. Needs `--checkpoints`. |
+| `--released-ms MS` | `PULSE_RELEASED_MS` | none | Unix ms of the release that sets the epoch; the one-week margin is checked against it. |
+
 ## Limits
 
 - The gadget does not choose an epoch's `state`. Witnesses must agree on it, for example the

@@ -24,7 +24,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519
 from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 
-from knitweb.core import canonical, crypto
+from knitweb.core import activation, canonical, crypto
 from knitweb.fabric.attest import Attestation, check_record
 from knitweb.fabric.checkpoint import Checkpoint
 from knitweb.fabric.equivocation import VoteSlashing, slashable_offence, verify_vote_slashing, vote_epochs
@@ -51,7 +51,7 @@ CASES = list(_EFFECTIVE.values())
 OPS = {
     "encode", "encode_reject", "decode_reject", "decode_accept", "cid_of_bytes", "address", "verify", "canonical_signature",
     "node_record", "check_record", "attestation", "cid_of_record", "vote_epochs", "slashable_offence",
-    "vote_slashing", "finality_proof",
+    "vote_slashing", "finality_proof", "ingest_signature",
 }
 
 
@@ -225,6 +225,17 @@ def run_finality_proof(case):
         assert (result.epoch, result.cid, result.kind) == (case["epoch"], case["cid"], case["kind"])
 
 
+def run_ingest_signature(case):
+    """The ingest rule of protocol v2 (``v4``, KIP-0002): refuse a new high-s signature from the
+    activation epoch on; judge history by ``crypto.verify`` alone."""
+    verdict = activation.signature_accepted(
+        case["pub"], bytes.fromhex(case["msg"]), case["sig"], context=case["context"],
+        finalised_epoch=case["finalised_epoch"], activation_epoch=case["activation_epoch"])
+    assert verdict is accepted(case)
+    if case["context"] == "historical":   # history never depends on the epochs
+        assert crypto.verify(case["pub"], bytes.fromhex(case["msg"]), case["sig"]) is accepted(case)
+
+
 RUNNERS = {name[4:]: fn for name, fn in globals().items() if name.startswith("run_") and callable(fn)}
 
 
@@ -284,6 +295,7 @@ def test_case_counts_by_op():
     # every layer is covered: a regression to one empty suite must not pass silently
     assert all(counts[op] >= 5 for op in OPS if op not in {"cid_of_record", "decode_accept"}), counts
     assert counts["decode_accept"] >= 4
+    assert counts["ingest_signature"] >= 20
     assert counts["decode_reject"] >= 50 and counts["encode_reject"] >= 15
 
 
@@ -301,3 +313,25 @@ def test_generator_reproduces_the_released_files_byte_for_byte(version):
     gen = _generator()
     for name, data in gen.render_version(version).items():
         assert (VECTORS / version / name).read_bytes() == data, name
+
+
+def test_v4_does_not_override_a_v1_case_and_leaves_the_historical_rule_alone():
+    # A later version replaces an earlier case with the same id. v4 uses an op and ids of its own,
+    # so every v1 high-s verdict is still "accept-for-now" and verify still accepts both spellings.
+    v1_ids = {case["id"] for docs in [SETS["v1"]] for doc in docs.values() for case in doc["cases"]}
+    v4_ids = {case["id"] for doc in SETS["v4"].values() for case in doc["cases"]}
+    assert not v1_ids & v4_ids
+    assert {case["op"] for doc in SETS["v4"].values() for case in doc["cases"]} == {"ingest_signature"}
+    assert {c["expect"] for doc in SETS["v4"].values() for c in doc["cases"]} == {"accept", "reject"}
+    high_s = [c for v, c in CASES if c["id"].startswith("signatures/verify/high-s")]
+    assert high_s and all(c["expect"] == "accept-for-now" for c in high_s)
+
+
+def test_v4_covers_the_epoch_boundary_both_contexts_and_the_live_head():
+    cases = {c["id"].split("/")[-1]: c for doc in SETS["v4"].values() for c in doc["cases"]}
+    assert cases["high-s-one-epoch-before-activation"]["expect"] == "accept"
+    assert cases["high-s-at-activation"]["expect"] == "reject"       # the activation epoch itself counts
+    assert cases["high-s-historical-after-activation"]["expect"] == "accept"
+    assert cases["high-s-no-activation"]["activation_epoch"] is None
+    assert cases["live-feed-head-historical-after-activation"]["expect"] == "accept"
+    assert {c["context"] for c in cases.values()} == {"ingest", "historical"}

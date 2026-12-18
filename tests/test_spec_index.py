@@ -201,11 +201,10 @@ def test_kips_follow_the_process():
     assert kip_problems(kips()) == []
 
 
-def test_the_seed_kips_are_drafts_and_the_open_decisions_are_marked():
+def test_the_unreviewed_seed_kips_are_drafts_and_the_open_burn_share_is_marked():
     found = kips()
     by_number = {int(meta["kip"]): (meta, text) for meta, text in found.values()}
-    assert {n: m["status"] for n, (m, _) in by_number.items()} == {0: "Draft", 1: "Draft", 2: "Draft", 3: "Draft"}
-    assert "**OPEN**" in by_number[2][1]            # the activation point of low-s
+    assert {n: m["status"] for n, (m, _) in by_number.items() if n in (0, 1, 3)} == {0: "Draft", 1: "Draft", 3: "Draft"}
     assert "OPEN" in by_number[3][1]                # the burn share
     assert by_number[3][0]["vectors"] == "none"     # receipts have no vectors yet
 
@@ -226,9 +225,9 @@ def test_a_missing_area_is_reported():
 
 
 def test_a_kip_with_the_wrong_status_in_the_index_is_reported():
-    text = INDEX.read_text(encoding="utf-8").replace("| Low-s signatures and their activation | Draft |",
-                                                    "| Low-s signatures and their activation | Final |")
-    assert any("KIP-0002" in p for p in proposal_problems(text, kips()))
+    text = INDEX.read_text(encoding="utf-8").replace("| Query receipts and query fees | Draft |",
+                                                    "| Query receipts and query fees | Final |")
+    assert any("KIP-0003" in p for p in proposal_problems(text, kips()))
 
 
 def test_a_final_kip_without_released_vectors_is_reported():

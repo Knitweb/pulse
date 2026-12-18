@@ -5,7 +5,10 @@ same bytes, CIDs, signatures and verdicts. Part of the protocol-maturity roadmap
 
 ```
 spec/vectors/
-  RELEASED            one released version per line (v1, v2, v3)
+  RELEASED            one released version per line (v1, v2, v3, v4)
+  v4/
+    manifest.json
+    ingest.json       the ingest rule of protocol v2: high-s refused for a new signature (KIP-0002)
   v3/
     manifest.json
     finality_proofs.json  light-client finality proofs (docs/LIGHT_CLIENT.md, #453)
@@ -40,9 +43,13 @@ signatures, so regenerating gives the same bytes.
   case with the same `id` in a later version replaces the earlier one (both runners in this
   repository do exactly that), so `v1` stays as it was and the new verdict wins.
 * A verdict that the protocol has not decided yet is `accept-for-now`. The high-s form of an ECDSA
-  signature is the one such case in `v1` (#434): `verify` accepts it today, refusing it is a protocol
-  decision. If that decision is taken, `v2` carries the same cases with `expect: "reject"`, and `v1`
-  stays as it was.
+  signature is the one such case in `v1` (#434). It was decided in KIP-0002, and the decision is
+  **not** a new verdict of `verify`: `verify` keeps accepting both spellings for history (replay,
+  snapshots, finality proofs, stored records), so the `v1` cases stay as they are. What is refused is
+  a *new* high-s signature at ingest from the activation epoch of protocol v2, which is a different
+  question and has its own op, `ingest_signature`, in `v4`, with new ids. Carrying the `v1` cases in a
+  later version with `expect: "reject"` would not work: a later case with the same `id` replaces the
+  earlier one, so it would turn the historical rule into a refusal.
 * Enforced in CI: `python tools/gen_conformance_vectors.py --immutable-since origin/main` fails a
   pull request that changes, deletes or adds a file in a version released on its base branch, or
   drops a version from `RELEASED`. `tests/test_conformance_vectors.py` checks the files against the
@@ -99,6 +106,7 @@ The files are written with `ensure_ascii`, so every non-ASCII character is a `\u
 | `slashable_offence` | `a`, `b`, `offence` | the offence two signed records prove, else `null` |
 | `vote_slashing` | `record`, `cid` | verify a `vote-slashing` record from its own bytes (no re-execution available) |
 | `finality_proof` | `proof`, `trusted_set`, `network`, `min_epoch`, `reason`; on accept also `epoch`, `cid`, `kind` | `verify_proof(proof, trusted_set=..., network=..., min_epoch=...)` (`v3`). The verdict and the reason code must both match. On accept, the item is final as of `epoch`, with CID `cid` and kind `record` or `feed-head` |
+| `ingest_signature` | `pub`, `msg`, `sig`, `finalised_epoch`, `activation_epoch` (an integer, or `null`: none), `context` (`ingest` or `historical`) | the signature is accepted iff it verifies and, when `context` is `ingest` and `finalised_epoch >= activation_epoch`, it is not high-s. In the `historical` context it is `verify` alone, at any epoch (`v4`) |
 
 The reference for every verdict is `knitweb.core.canonical`, `knitweb.core.crypto`,
 `knitweb.fabric.attest` and `knitweb.fabric.equivocation` at the commit that released the version.
@@ -121,8 +129,8 @@ still fail closed: the bytes are refused, never half-decoded. Reject cases are a
 
 | client | runner | cases run |
 | --- | --- | --- |
-| pulse Python (`knitweb.core`, `knitweb.fabric`) | `tests/test_conformance_vectors.py` | all of `v1`, `v2` and `v3` |
-| `web/lightnode.js` | `tests/js/conformance.test.mjs` (`node --test`) | all of `v1`, `v2` and `v3`; the accept path of 4 `map-key-non-text` cases is skipped and listed |
+| pulse Python (`knitweb.core`, `knitweb.fabric`) | `tests/test_conformance_vectors.py` | all of `v1`, `v2`, `v3` and `v4` |
+| `web/lightnode.js` | `tests/js/conformance.test.mjs` (`node --test`) | all of `v1`, `v2`, `v3` and `v4`; the accept path of 4 `map-key-non-text` cases is skipped and listed |
 | ledgerfield/ledgerfield | its `tests/p2p/test_pulse_conformance.py`, fed by a CI step that fetches this set | canonical, `cid_of_bytes`, and the Ed25519 `node_record` cases (ledgerfield has no secp256k1) |
 | Knitweb/bt | none | see below |
 
@@ -147,6 +155,17 @@ each side signs its own encoding. No byte-for-byte vector can be shared between 
 encodings, so bt does not run these vectors and forcing it would only produce a second, different
 set. What the two have in common is the `did:key` of an Ed25519 key (bt `descriptor.did_key`,
 ledgerfield `records.did_key`, `nodeIdFor` in `web/lightnode.js`); a later version may pin it.
+
+## What `v4` adds
+
+`v4` holds one suite, `ingest.json`, with 26 cases of the op `ingest_signature`: the ingest rule of
+protocol v2 (KIP-0002). A node refuses a high-s signature that a message newly introduces once its
+last finalised checkpoint has epoch `activation_epoch` or more, and accepts it before that epoch and
+always as history. The cases cover the boundary (one epoch before, at, and after the activation
+epoch, epoch 0, the largest safe integer), no activation epoch, both contexts, signatures that do not
+verify, notation, and the live FinField ops-feed head, which is high-s, valid as history and refused
+if it were ingested as new. The generator makes them with `Key.sign_high`, so the output is
+deterministic. `signatures/verify/high-s-*` in `v1` is untouched.
 
 ## What `v3` adds
 

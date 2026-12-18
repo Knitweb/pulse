@@ -38,7 +38,10 @@ __all__ = [
     "sign",
     "verify",
     "canonical_signature",
+    "signature_identity",
     "is_low_s",
+    "is_high_s",
+    "verify_ingest",
     "sha256",
     "sha256_hex",
     "merkle_root",
@@ -60,7 +63,9 @@ _CURVE = ec.SECP256K1()
 # Order of the secp256k1 group. ``(r, s)`` and ``(r, n - s)`` are both valid signatures of one
 # message, so a signature has a second spelling a third party can produce without the key. The
 # *low-s* form (``s <= n // 2``) is the one this module signs with and ``canonical_signature``
-# returns; ``verify`` still accepts both until the protocol decides to refuse the high form.
+# returns; ``verify`` accepts both, always: historical verification never changes. Refusing the
+# high form is an *ingest* policy that starts at an activation epoch (``verify_ingest``,
+# ``knitweb.core.activation``, KIP-0002).
 _ORDER = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
 _HALF_ORDER = _ORDER // 2
 
@@ -215,6 +220,27 @@ def is_low_s(signature_hex: str) -> bool:
         return False
 
 
+def is_high_s(signature_hex: str) -> bool:
+    """True iff ``signature_hex`` is a well-formed DER signature in the high-s spelling.
+
+    Anything that is not well-formed is *not* high-s: it fails ``verify`` for its own reason.
+    """
+    try:
+        return canonical_signature(signature_hex) != signature_hex
+    except ValueError:
+        return False
+
+
+def signature_identity(signature_hex: str) -> str:
+    """The identity of a signature for dedup: its low-s spelling, so ``(r, s)`` and ``(r, n - s)``
+    are one signature at all times. A string that is not a well-formed signature is its own
+    identity (it never verifies, so it cannot be confused with a real one)."""
+    try:
+        return canonical_signature(signature_hex)
+    except ValueError:
+        return signature_hex
+
+
 def sign(priv_hex: "str | Signer", message: bytes) -> str:
     """Sign ``message`` with ECDSA(secp256k1, SHA-256). Returns DER signature hex, low-s form.
 
@@ -333,6 +359,19 @@ def verify(pub_hex: str, message: bytes, signature_hex: str) -> bool:
         return False
     _remember_verified(key)
     return True
+
+
+def verify_ingest(pub_hex: str, message: bytes, signature_hex: str, *, require_low_s: bool) -> bool:
+    """The ingest rule for a *new* signature: valid, and low-s when ``require_low_s``.
+
+    ``require_low_s`` is true from the activation epoch of protocol v2 (``knitweb.core.activation``).
+    :func:`verify` is not changed and stays the rule for historical material (replay, snapshots,
+    finality proofs, stored records). The low-s test runs before the verified-signature cache is
+    consulted, so a high-s signature that a historical check cached cannot pass here.
+    """
+    if require_low_s and is_high_s(signature_hex):
+        return False
+    return verify(pub_hex, message, signature_hex)
 
 
 _ecdh_stats = {"count": 0}

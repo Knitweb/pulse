@@ -495,7 +495,10 @@ class Treasury:
         self._escrowed: dict[str, _EscrowedReward] = {}  # issuance CID -> escrowed reward
         # Released rewards are credited only once the witnesses confirm them (#410). ``total_
         # pending`` keeps counting them until then: they are not spendable.
-        self.witnessed = bool(witnessed)
+        self._witnessed = bool(witnessed)
+        # Protocol v2 (KIP-0002): ``witnessed_when()`` is true from the activation epoch, and a
+        # released reward then waits for the witnesses whatever ``witnessed`` says. ``None``: off.
+        self.witnessed_when: Callable[[], bool] | None = None
         self._awaiting: dict[str, _AwaitingWitness] = {}
         # ``bonded(attester_pub)``: when set, only bonded attesters count toward k. The daemon
         # sets it under witnessed issuance, from the bond proofs it knows (#439).
@@ -513,6 +516,16 @@ class Treasury:
         self.issuances: list[Issuance] = []
         self._rewarded_digests: set[str] = set()  # work already rewarded (anti-replay)
         self._epoch_minted: dict[int, int] = {}    # epoch -> PLS-wei minted that epoch
+
+    @property
+    def witnessed(self) -> bool:
+        """True iff a released reward waits for the witnesses: configured, or active since the
+        activation epoch of protocol v2 (``witnessed_when``)."""
+        return self._witnessed or (self.witnessed_when is not None and bool(self.witnessed_when()))
+
+    @witnessed.setter
+    def witnessed(self, value: bool) -> None:
+        self._witnessed = bool(value)
 
     def epoch_minted(self, epoch: int) -> int:
         """PLS-wei minted in ``epoch`` so far (0 if none / not epoch-bound)."""
