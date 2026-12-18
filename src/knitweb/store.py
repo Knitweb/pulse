@@ -295,14 +295,50 @@ def load_witness_memory(path: str) -> tuple[int, int] | None:
     return source, target
 
 
-def save_debit_witness(witness, path: str) -> None:
+def save_debit_witness(witness, path: str, lock_book=None) -> None:
     """Persist a daemon's :class:`~knitweb.ledger.finality.DebitWitness` view (no private key).
 
     Written before any attestation it signs leaves the daemon, so a restarted witness never
-    attests a second Knit for a sender nonce or credits one piece of work twice (#410).
+    attests a second Knit for a sender nonce or credits one piece of work twice (#410). The
+    witness's :class:`~knitweb.ledger.lock.LockBook` goes in the same file, so the view and its
+    locks are always saved together (#439).
     """
-    _write_atomic(path, {"kind": "debit-witness-snapshot", "v": _VERSION,
-                         "view": witness.to_record()})
+    rec = {"kind": "debit-witness-snapshot", "v": _VERSION, "view": witness.to_record()}
+    if lock_book is not None:
+        rec["locks"] = lock_book.to_record()
+    _write_atomic(path, rec)
+
+
+def load_lock_book(path: str, witness):
+    """The persisted lock book of ``witness`` (its restored view), or ``None`` when none."""
+    from .ledger.lock import LockBook
+
+    if not os.path.exists(path):
+        return None
+    rec = _read(path)
+    if not isinstance(rec, dict) or rec.get("kind") != "debit-witness-snapshot":
+        raise StoreError("not a debit witness snapshot")
+    if rec.get("locks") is None:
+        return None
+    try:
+        return LockBook.from_record(witness, rec["locks"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise StoreError(f"invalid lock book: {exc}") from exc
+
+
+def save_bond_state(path: str, record: dict) -> None:
+    """Persist a daemon's attester bonds: the proofs it knows and its own locks (#439)."""
+    _write_atomic(path, {"kind": "bond-state", "v": _VERSION, "state": record})
+
+
+def load_bond_state(path: str) -> "dict | None":
+    """The record :func:`save_bond_state` wrote, or ``None`` when there is no file."""
+    if not os.path.exists(path):
+        return None
+    rec = _read(path)
+    if not isinstance(rec, dict) or rec.get("kind") != "bond-state":
+        raise StoreError("not a bond state snapshot")
+    return rec.get("state")
 
 
 def load_debit_witness(path: str, priv: str):

@@ -46,7 +46,7 @@ export const JOBS = Object.freeze({
 
 const subtle = globalThis.crypto.subtle;
 const te = new TextEncoder();
-const td = new TextDecoder('utf-8', { fatal: true });
+const td = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });   // ignoreBOM: keep a leading U+FEFF, as canonical.py does
 
 /* ------------------------------------------------------------------ bytes */
 
@@ -77,7 +77,28 @@ const b64 = bytes => { let s = ''; for (const x of bytes) s += String.fromCharCo
  * JS numbers must be safe integers; use BigInt for the 64-bit range. */
 
 export class CanonicalError extends Error {}
+// Decode limits, the same numbers and boundaries as canonical.py. They refuse input only (encode and
+// every value within them are unchanged): nesting depth, bytes in one string, items in one array or
+// map, and objects in one buffer. spec/vectors/v2 pins each boundary.
 const MAX_DEPTH = 64;
+const MAX_STRING_LEN = 1_048_576;
+const MAX_ARRAY_LEN = 4_000_000;
+const MAX_ITEMS = 1_048_576;
+// TextEncoder writes a lone surrogate as U+FFFD, so two different strings would share one encoding
+// (and one CID). canonical.py refuses them: so do we.
+const SURROGATE = /[\ud800-\udfff]/;
+function wellFormed(s) {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 0xdc00 && c <= 0xdfff) return false;
+    if (c >= 0xd800 && c <= 0xdbff) {
+      const d = s.charCodeAt(i + 1);
+      if (!(d >= 0xdc00 && d <= 0xdfff)) return false;
+      i++;
+    }
+  }
+  return true;
+}
 const U64 = 1n << 64n;
 
 function cborHead(major, n) {
@@ -108,7 +129,10 @@ function enc(v, depth) {
     const m = -1n - v; if (m >= U64) throw new CanonicalError('integer too large for CBOR');
     return cborHead(1, m);
   }
-  if (typeof v === 'string') { const b = te.encode(v); return concat([cborHead(3, b.length), b]); }
+  if (typeof v === 'string') {
+    if (SURROGATE.test(v) && !wellFormed(v)) throw new CanonicalError('text string is not valid Unicode (lone surrogate)');
+    const b = te.encode(v); return concat([cborHead(3, b.length), b]);
+  }
   if (v instanceof Uint8Array) return concat([cborHead(2, v.length), v]);
   if (Array.isArray(v)) return concat([cborHead(4, v.length), ...v.map(x => enc(x, depth + 1))]);
   if (typeof v === 'object') {
@@ -126,7 +150,7 @@ function enc(v, depth) {
 export const encode = v => enc(v, 0);
 
 /* Strict decoder: rejects non-minimal heads, unsorted/duplicate keys,
- * indefinite lengths, unknown simple values and trailing bytes. */
+ * indefinite lengths, unknown simple values, trailing bytes and input past the limits above. */
 export function decode(buf) {
   const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
   let pos = 0;
@@ -144,7 +168,9 @@ export function decode(buf) {
     if (typeof n === 'bigint' && n <= BigInt(Number.MAX_SAFE_INTEGER)) n = Number(n);
     return n;
   };
+  let count = 0;
   const item = depth => {
+    if (++count > MAX_ITEMS) throw new CanonicalError('input decodes more than MAX_ITEMS objects');
     if (depth > MAX_DEPTH) throw new CanonicalError('input nests deeper than MAX_DEPTH');
     if (pos >= buf.length) throw new CanonicalError('unexpected end of input');
     const ib = buf[pos++], major = ib >> 5, minor = ib & 31;
@@ -157,10 +183,13 @@ export function decode(buf) {
     if (major === 1) return typeof n === 'bigint' ? -1n - n : (n + 1 > Number.MAX_SAFE_INTEGER ? -1n - BigInt(n) : -1 - n);
     if (typeof n === 'bigint') throw new CanonicalError('length too large');
     if (major === 2 || major === 3) {
+      if (n > MAX_STRING_LEN) throw new CanonicalError('string longer than MAX_STRING_LEN');
       if (pos + n > buf.length) throw new CanonicalError('truncated string');
       const s = buf.slice(pos, pos + n); pos += n;
-      return major === 2 ? s : td.decode(s);
+      if (major === 2) return s;
+      try { return td.decode(s); } catch { throw new CanonicalError('text string is not valid UTF-8'); }
     }
+    if ((major === 4 || major === 5) && n > MAX_ARRAY_LEN) throw new CanonicalError('container longer than MAX_ARRAY_LEN');
     if (major === 4) { const out = []; for (let i = 0; i < n; i++) out.push(item(depth + 1)); return out; }
     if (major === 5) {
       const out = {}; let prev = null;
@@ -168,7 +197,9 @@ export function decode(buf) {
         const k0 = pos, k = item(depth + 1), kb = buf.subarray(k0, pos);
         if (typeof k !== 'string') throw new CanonicalError('only text map keys are supported in JS');
         if (prev && cmpBytes(kb, prev) <= 0) throw new CanonicalError(cmpBytes(kb, prev) === 0 ? 'duplicate map key' : 'map keys not in canonical order');
-        prev = kb; out[k] = item(depth + 1);
+        prev = kb;
+        // defineProperty, not out[k] = ...: a "__proto__" key must stay a key (assignment would set the prototype or be dropped)
+        Object.defineProperty(out, k, { value: item(depth + 1), enumerable: true, writable: true, configurable: true });
       }
       return out;
     }
@@ -343,6 +374,122 @@ export async function secp256k1Verify(pubHex, msg, sigHex) {
 }
 /** A signed feed head {feed, root, length, fork, sig} (knitweb.fabric.feed.FeedHead.verify). */
 export const feedHeadSignable = h => encode({ ns: FEED_NS, feed: h.feed, root: h.root, length: h.length, fork: h.fork });
+
+/* ------------------------------ signatures, records and votes (verify only)
+ * Twins of knitweb.core.crypto (address, canonical_signature, is_low_s),
+ * knitweb.fabric.attest (verify_record, check_record) and
+ * knitweb.fabric.equivocation (vote_epochs, debit_slot, slashable_offence,
+ * verify_vote_slashing). spec/vectors/ pins every one of them against Python.
+ * Nothing here signs. Evidence that needs re-execution (false work, false
+ * attestation) is never verified here: verifyVoteSlashing returns false. */
+
+const HALF_N = N >> 1n;
+const derInt = x => {
+  let h = x.toString(16); if (h.length % 2) h = '0' + h;
+  let b = unhex(h); if (b[0] & 0x80) b = concat([Uint8Array.of(0), b]);
+  return concat([Uint8Array.of(2, b.length), b]);
+};
+const derSig = (r, s) => { const body = concat([derInt(r), derInt(s)]); return concat([Uint8Array.of(0x30, body.length), body]); };
+
+export const isCanonicalPubHex = s => typeof s === 'string' && PUBKEY_HEX.test(s);
+/** crypto.address: "pls1" + base32(scheme 0 || sha256(sha256(pub))[:20]). Throws on a non-canonical key. */
+export async function address(pubHex) {
+  if (!isCanonicalPubHex(pubHex)) throw new Error('public key must be lowercase hex of a 33-byte compressed point');
+  const fp = (await sha256(await sha256(unhex(pubHex)))).subarray(0, 20);
+  return 'pls1' + base32(concat([Uint8Array.of(0), fp]));
+}
+/** crypto.canonical_signature: the low-s spelling of a DER signature; throws on anything else. */
+export function canonicalSignature(sigHex) {
+  if (typeof sigHex !== 'string' || !SIG_HEX.test(sigHex)) throw new Error('signature must be lowercase hex');
+  const rs = parseDer(unhex(sigHex));
+  if (!rs) throw new Error('signature is not minimal DER');
+  const [r, s] = rs;
+  if (r < 1n || r >= N || s < 1n || s >= N) throw new Error('signature scalars out of range');
+  return s > HALF_N ? hex(derSig(r, N - s)) : sigHex;
+}
+/** crypto.is_low_s */
+export function isLowS(sigHex) {
+  try { return canonicalSignature(sigHex) === sigHex; } catch { return false; }
+}
+
+const isRecord = v => v !== null && typeof v === 'object' && !Array.isArray(v) && !(v instanceof Uint8Array) && !(v instanceof Map);
+const isInt = v => typeof v === 'bigint' || Number.isInteger(v);
+const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k) ? o[k] : undefined;
+
+/** attest.verify_record: the author field is the address of `authorPub` and `sig` verifies. Never throws. */
+export async function verifyRecord(record, authorPub, sig, authorField = 'author') {
+  if (!isRecord(record)) return false;
+  let expected, message;
+  try { expected = await address(authorPub); message = encode(record); } catch { return false; }
+  if (own(record, authorField) !== expected) return false;
+  return secp256k1Verify(authorPub, message, sig);
+}
+/** attest.check_record: {ok, reason}, the same reasons in the same order. Never throws. */
+export async function checkRecord(record, expectedCid, authorPub, sig, authorField = 'author') {
+  if (!isRecord(record)) return { ok: false, reason: 'record-not-a-dict' };
+  let message;
+  try { message = encode(record); } catch { return { ok: false, reason: 'non-canonical-record' }; }
+  if (cidFromDigest(await sha256(message)) !== expectedCid) return { ok: false, reason: 'cid-mismatch' };
+  let expected;
+  try { expected = await address(authorPub); } catch { return { ok: false, reason: 'bad-author-pub' }; }
+  if (own(record, authorField) !== expected) return { ok: false, reason: 'author-mismatch' };
+  if (!await secp256k1Verify(authorPub, message, sig)) return { ok: false, reason: 'bad-signature' };
+  return { ok: true, reason: 'ok' };
+}
+
+export const VOTE_KIND = 'checkpoint-vote';
+export const DEBIT_KIND = 'knit-debit';
+export const DOUBLE_VOTE = 'double-vote';
+export const SURROUND_VOTE = 'surround-vote';
+export const DOUBLE_DEBIT = 'double-debit';
+const sameKeys = (o, keys) => { const k = Object.keys(o); return k.length === keys.length && keys.every(x => k.includes(x)); };
+const endpoint = (record, key) => {
+  const end = own(record, key);
+  if (!isRecord(end) || !sameKeys(end, ['epoch', 'cid'])) return null;
+  if (!isInt(end.epoch) || end.epoch < 0 || typeof end.cid !== 'string' || !end.cid) return null;
+  return BigInt(end.epoch);
+};
+/** equivocation.vote_epochs: [source_epoch, target_epoch] of a well-formed checkpoint-vote, else null. */
+export function voteEpochs(record) {
+  if (!isRecord(record) || record.kind !== VOTE_KIND) return null;
+  if (!sameKeys(record, ['kind', 'network', 'source', 'target', 'witness'])) return null;
+  if (!isInt(record.network) || typeof record.witness !== 'string') return null;
+  const s = endpoint(record, 'source'), t = endpoint(record, 'target');
+  return s === null || t === null ? null : [s, t];
+}
+/** equivocation.debit_slot: [from, network, from_nonce] of a well-formed knit-debit, else null. */
+export function debitSlot(record) {
+  if (!isRecord(record) || record.kind !== DEBIT_KIND) return null;
+  if (!sameKeys(record, ['kind', 'knit', 'from', 'network', 'from_nonce', 'witness'])) return null;
+  const { from, network, from_nonce: nonce, knit, witness } = record;
+  if (typeof from !== 'string' || !isInt(network) || !isInt(nonce) || nonce < 0) return null;
+  if (typeof knit !== 'string' || typeof witness !== 'string') return null;
+  return [from, BigInt(network), BigInt(nonce)];
+}
+/** equivocation.slashable_offence: the offence two signed witness records prove, or null. */
+export function slashableOffence(a, b) {
+  const sa = debitSlot(a), sb = debitSlot(b);
+  if (sa !== null && sb !== null) {
+    const same = sa.every((x, i) => x === sb[i]) && a.witness === b.witness;
+    return same && a.knit !== b.knit ? DOUBLE_DEBIT : null;
+  }
+  const ea = voteEpochs(a), eb = voteEpochs(b);
+  if (ea === null || eb === null) return null;
+  if (a.witness !== b.witness || BigInt(a.network) !== BigInt(b.network)) return null;
+  if (hex(encode(a)) === hex(encode(b))) return null;
+  const [s1, t1] = ea, [s2, t2] = eb;
+  if (t1 === t2) return DOUBLE_VOTE;
+  return (s1 < s2 && t2 < t1) || (s2 < s1 && t1 < t2) ? SURROUND_VOTE : null;
+}
+/** equivocation.verify_vote_slashing on the `vote-slashing` record: both signatures verify against
+ * author_pub (author field "witness") and the records prove the named offence. */
+export async function verifyVoteSlashing(ev) {
+  if (!isRecord(ev) || ![DOUBLE_VOTE, SURROUND_VOTE, DOUBLE_DEBIT].includes(ev.offence)) return false;
+  const { vote_a: a, vote_b: b, author_pub: pub } = ev;
+  if (!isRecord(a) || !isRecord(b)) return false;
+  if (!(await verifyRecord(a.record, pub, a.sig, 'witness') && await verifyRecord(b.record, pub, b.sig, 'witness'))) return false;
+  return slashableOffence(a.record, b.record) === ev.offence;
+}
 
 /* --------------------------------------- worker job handler (shared code) */
 

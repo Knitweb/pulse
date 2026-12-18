@@ -82,7 +82,8 @@ Because the reward is a fraction of the escrow, a PLS web that starts with zero 
 - **Release, by rule only.** A witness releases a lock once a checkpoint at or after epoch `until` is finalised, and only if the owner's key has no slashing evidence and is not exposed (`LockBook.release`). It credits the amount back in its view and signs a `lock-release` record. The owner's braid credits it at a quorum of those, once per lock (`confirm_release`).
 - **Burn on a slash.** `LockBook.on_slash` is a `FinalityGadget` `on_slash` hook: it burns every lock of the offending key. A witness that missed the hook still burns at release, because release checks `gadget.evidence`.
 - **Burn on exposure.** See §6.
-- **Supply.** `LockBook.supply()` reports the view's supply. Every operation keeps `genesis + funded = circulating + locked + burned`, which is checked after every step of random runs (`tests/property/test_lock_burn_bond.py`). Burned PLS is never credited again.
+- **Supply.** `LockBook.supply()` reports the view's supply: genesis, minted, funded, circulating, locked and burned. Every operation keeps `genesis + minted + funded = circulating + locked + burned`. In a daemon nothing else funds a view, so `funded` is 0 and `genesis + minted = circulating + locked + burned`. This is checked after every step of random runs across issuance, transfers, locks, releases, slashes and exposures (`tests/property/test_bonded_attesters.py`, #439). Burned PLS is never credited again.
+- **In `pulse node` (#439).** A witness daemon serves locks and releases, a daemon locks and renews its own bond with `--lock-bond`, and exposure records are served. It is described in `docs/FINALITY.md`, "Locks and attester bonds in the daemon".
 
 The lock books live at every witness, and a release needs a quorum of them. A lock is therefore held by the web's witness set, not by the owner or by any one witness.
 
@@ -157,7 +158,7 @@ It credits each issuance once, and each job digest once across the web. A self-c
 
 - **Earn:** nothing.
 - **Cost:** one full recompilation of the job per attestation.
-- **Risk:** nothing. There is no bond. A node that colludes can also sign the record without re-executing: `release` checks the signature and the fields, not the work. *Since #412 (R4b)*, an attester is registered for slashing only with a bond in a lock (`LockBook.register_attester`). `false-work` evidence burns that bond.
+- **Risk:** nothing. There is no bond. A node that colludes can also sign the record without re-executing: `release` checks the signature and the fields, not the work. *Since #412 (R4b)*, an attester is registered for slashing only with a bond in a lock (`LockBook.register_attester`). `false-work` evidence burns that bond. *Since #439*, under witnessed issuance only attestations by bonded keys count toward k: an attester without a bond has nothing to burn.
 - **Who they are:** the worker chooses them. Any foreign-owner attestation counts, and an owner is any `did:key` that signed a delegation. `pouw.committee.select_committee` (which accepts a personhood filter, `require_subject`) and the k-of-n verdicts in `pouw/quorum.py` are used by the marketplace, not by the release path.
 
 **Marketplace verifiers** (`pouw/marketplace.py`). `VerifierRewardLedger` credits 2% of the spider's mint to the committee. This is accounting only: nothing transfers it. It is also not deducted from the spider's mint, so paying it out would be extra issuance that `total_minted` does not count.
@@ -186,6 +187,7 @@ It credits each issuance once, and each job digest once across the web. A self-c
 
 - The record is `exposure_record(priv)`: `{kind: "key-exposure", pub, priv, reporter}`. Its check is `d·G == pub` (`verify_exposure`).
 - `LockBook.expose(record)` burns every lock of the key and freezes the key in the witness's view. A frozen key gets no debit attested any more, so the drain race ends at each witness that has seen the record. What the view holds for the key counts as burned.
+- `pulse node` serves exposure records (`key-exposure`, `report_exposure`, #439). A daemon bars the key's bond, and a witness daemon burns its locks and freezes it.
 
 These points are still open, and are owner decisions:
 
@@ -193,7 +195,6 @@ These points are still open, and are owner decisions:
 - a successor key against griefing;
 - whether to refuse incoming transfers to a frozen key (today they are accepted and count as burned);
 - the quantum carve-out;
-- serving exposure records from `pulse node`.
 
 **Limit of the rule.** It only bites keys that hold value. Attester keys held nothing before R4b; since #412 a registered attester holds a bond, which an exposure burns.
 
@@ -205,8 +206,8 @@ These points are still open, and are owner decisions:
 | collateral slashing (`pouw/dispute.py`) | none: it is a counter, and no PLS moves | accounting only |
 | crowdfunding fee (`campaign.settlement_fee`) | none: an opt-in transfer to the campaign's `fee_payee` | implemented, per campaign |
 | verifier kickback (`VerifierRewardLedger`) | none today: it is never transferred | accounting only |
-| burn on exposure | burns the exposed balance and its locks | in the witness view (`LockBook.expose`, #412); not yet served by `pulse node` |
-| burn on a slash | burns the offender's locks, such as an attester bond | in the witness view (`LockBook.on_slash`, #412); not yet served by `pulse node` |
+| burn on exposure | burns the exposed balance and its locks | in the witness view (`LockBook.expose`, #412); served by `pulse node` (`key-exposure`, #439) |
+| burn on a slash | burns the offender's locks for every slashable offence, such as an attester bond for `false-work` | in the witness view (`LockBook.on_slash`, #412); in the daemon's gadget (#439) |
 | transfer or attestation fees | n/a | do not exist |
 
 Circulating supply therefore only grows. Spam is limited only by p2p rate limits (`ServeBudget`, reputation, policing), not by a price.
@@ -431,15 +432,14 @@ These are proposed follow-up changes and are not implemented here. Each keeps th
    - Pulse also needs to ship the witness role itself. Today a daemon never acts as a witness (G6).
    - Without R2, released PLS cannot reach finality at all, and a double spend between receivers with disjoint sets needs 0 corrupt witnesses.
    - With one set (n=7, q=5) a double spend needs 3, and credit that does not exist needs 5.
-   - **Done, opt-in (`--witness-peer`), in #410.** It is described under "Witnessed issuance" in `docs/FINALITY.md`.
+   - **Done, opt-in (`--witness-peer`, which needs `--checkpoints` since #439), in #410.** It is described under "Witnessed issuance" in `docs/FINALITY.md`.
      - The witness daemons check a worker-signed release claim. The claim carries the issuance, the settlement Knit, the k attestations with their signed units, and the owner records. The witnesses re-execute nothing.
      - They credit each issuance once, and each job digest once.
      - The reward becomes spendable at a quorum of `issuance-credit` records.
      - Measured on the real witnesses (n=7, q=5): a double spend needs 3 corrupt witnesses instead of 0, and so does issuing one piece of work twice.
+     - The lock and the bond are done in #436, and served by `pulse node` in #439. Witnessed issuance now needs `--checkpoints`, so the genesis checkpoint enforces one set per web whenever it is on.
      - Still open:
-       - the bond, and a lock that no single party can spend (R4b);
        - a units claim that is false while the digest is right is not yet `false-work` evidence;
-       - one set per web is enforced only under `--checkpoints`;
        - a witness that missed a claim catches up only while the worker's daemon runs;
        - with zero witnessed supply nothing can mint (G9).
 3. **R3: bind owners to personhood and let a committee choose attesters.** Done, opt-in, in #411 (§4.1). This addresses G3.
@@ -463,10 +463,16 @@ These are proposed follow-up changes and are not implemented here. Each keeps th
      - `false-work` evidence (#426) reaches `on_slash`, and `LockBook.on_slash` burns the bond.
      - An expired bond with no evidence is released.
      - The table in §8.2 sizes the bond.
+     - **In `pulse node` since #439.**
+       - Under witnessed issuance only bonded attesters count toward k, at the worker and at the witnesses. The proofs travel with the attestations and the claim.
+       - Daemons lock (`--lock-bond`), renew and release bonds; witness daemons serve locks, releases and exposures and persist their lock books.
+       - The gadget re-executes `false-work` evidence and registers the bonded attester, so the bond burns.
+       - Any slashable offence burns the offender's locks, not only `false-work`. That is the coordinator's decision within the owner's approval of R4.
+       - Witnessed issuance needs `--checkpoints`.
      - Still open:
-       - serving locks, releases and exposure records from `pulse node`, which needs the witness role of R2 (#410);
-       - the bond size and duration, which are owner decisions;
-       - the attester's units claim, which is not yet slashable.
+       - the bond size (default `--attester-bond 1`) and duration (`--bond-epochs 100`), which are owner decisions;
+       - the attester's units claim, which is not yet slashable;
+       - attester bootstrap: an attester needs PLS before it can bond, and a bond before it earns fees.
    - Measured with no altruism: honest rewards released go from 0.0% to 100.0% with 5% re-execution and a 10% fee at k=1.
    - Full re-execution cannot be funded from the mint.
    - **Sizing rule.** A paid attester covers its cost when `fee_bps >= k * reexec_bps * compute_cost / (rate * price)`. For k=3, 5% re-execution and 800/500 this gives 24%, hence the 25% below.

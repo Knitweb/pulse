@@ -1,0 +1,12 @@
+{
+ "version": 2,
+ "generator": "tools/gen_conformance_vectors.py",
+ "capabilities": {},
+ "total": 12,
+ "files": {
+  "limits.json": {
+   "cases": 12,
+   "sha256": "841391af1ab2a743adebd5f12cc5aab17e19b473fc22b07902327e61743e6188"
+  }
+ }
+}
