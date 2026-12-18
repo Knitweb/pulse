@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Browser-lightnode · Knitweb</title>
+  <meta name="description" content="Elke browser kan een lichte Knitweb-node zijn: alleen controlewerk, max 5 % rekenkracht als je niets doet.">
+  <link rel="stylesheet" href="styles.css">
+  <style>
+    main { max-width: 980px; margin: 0 auto; padding: 28px clamp(18px, 4vw, 54px) 90px; }
+    h1 { margin: 0 0 6px; font-size: clamp(28px, 4vw, 40px); }
+    .lead { color: var(--muted); max-width: 680px; margin: 0 0 22px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; }
+    .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; }
+    .card h2 { margin: 0 0 8px; font-size: 15px; color: var(--muted); font-weight: 650; }
+    .big { font-size: 20px; font-weight: 700; margin: 0 0 6px; }
+    .muted { color: var(--muted); font-size: 13px; }
+    code { font: 12px ui-monospace, Menlo, monospace; color: var(--accent); word-break: break-all; }
+    ul.log { list-style: none; margin: 0; padding: 0; font-size: 13px; }
+    ul.log li { padding: 5px 0; border-bottom: 1px solid var(--line); }
+    .ok { color: var(--accent); } .bad { color: #ff8a80; }
+    label { display: flex; gap: 8px; align-items: center; margin: 6px 0; cursor: pointer; }
+    iframe { width: 100%; height: 150px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); }
+    body.embed nav#kw-nav, body.embed .hide-embed { display: none; }
+    body.embed main { padding: 8px; }
+  </style>
+</head>
+<body>
+<main>
+  <div class="hide-embed">
+    <h1>Browser-lightnode</h1>
+    <p class="lead">Deze browser helpt mee als Knitweb-node: alleen controlewerk (CID's, Merkle-roots en
+      handtekeningen narekenen), max 5 % rekenkracht en alleen als je niets doet. Eén node per
+      browserprofiel — open je meer tabs, dan rekent er één en kijken de andere mee.</p>
+  </div>
+
+  <div class="grid" id="panel">
+    <section class="card">
+      <h2>Status</h2>
+      <p class="big" id="state">…</p>
+      <p id="profile"></p>
+      <p class="muted" id="role"></p>
+      <label><input type="checkbox" id="participate"> Meedoen als node</label>
+      <label><input type="checkbox" id="share"> Profiel delen met het netwerk</label>
+    </section>
+    <section class="card hide-embed">
+      <h2>Grenzen</h2>
+      <p class="muted" id="limits"></p>
+      <p class="muted">Relay: <code id="relay"></code><br>Feed: <code id="feed"></code></p>
+      <p class="muted">Node-id: <code id="nodeid">—</code><br>Profiel-CID: <code id="cid">—</code></p>
+    </section>
+    <section class="card hide-embed">
+      <h2>Laatste controles</h2>
+      <ul class="log" id="results"><li class="muted">nog niets — wacht op een rustig moment</li></ul>
+    </section>
+    <section class="card hide-embed">
+      <h2>Verstuurd naar de relay</h2>
+      <ul class="log" id="outbox"><li class="muted">nog niets</li></ul>
+    </section>
+  </div>
+
+  <section class="card hide-embed" id="selftest" hidden style="margin-top:14px">
+    <h2>Zelftest: twee tabs, één node</h2>
+    <div class="grid"><iframe id="t1" title="tab 1"></iframe><iframe id="t2" title="tab 2"></iframe></div>
+    <p class="muted" id="selfresult"></p>
+  </section>
+</main>
+<script src="nav.js" defer></script>
+<script type="module">
+  import { LightNode, mountBadge, badgeText, DEFAULT_RELAY, DEFAULT_FEED, MAX_THREADS, PAUSE_TEXT } from './lightnode.js';
+
+  const q = new URLSearchParams(location.search);
+  const embed = q.has('embed'), selftest = q.has('selftest');
+  if (embed) document.body.classList.add('embed');
+  const relayUrl = q.has('relay') ? q.get('relay') || null : DEFAULT_RELAY;
+  const feedUrl = q.get('feed') || DEFAULT_FEED;
+  const $ = id => document.getElementById(id);
+
+  if (selftest) {
+    // Two same-origin frames share Web Locks + BroadcastChannel like two tabs.
+    $('panel').style.display = 'none'; $('selftest').hidden = false;
+    const p = new URLSearchParams(q); p.delete('selftest'); p.set('embed', '1');
+    $('t1').src = 'lightnode.html?' + p; $('t2').src = 'lightnode.html?' + p;
+    const node = f => f.contentWindow && f.contentWindow.__lightnode;
+    const roles = () => [node($('t1'))?.role, node($('t2'))?.role];
+    const wait = async (cond, ms = 15000) => { const t0 = Date.now(); while (!cond() && Date.now() - t0 < ms) await new Promise(r => setTimeout(r, 200)); return cond(); };
+    (async () => {
+      const ok1 = await wait(() => { const r = roles(); return r.includes('leader') && r.includes('viewer'); });
+      const before = roles(), leaderFrame = before[0] === 'leader' ? $('t1') : $('t2'), other = leaderFrame === $('t1') ? $('t2') : $('t1');
+      const leaderId = node(leaderFrame)?.identity?.nodeId;
+      await wait(() => node(other)?.status().nodeId === leaderId, 5000);
+      const viewerSeesLeader = node(other)?.status().nodeId === leaderId;
+      leaderFrame.remove();                              // close the leader "tab"
+      const handover = await wait(() => node(other)?.role === 'leader');
+      const sameIdentity = node(other)?.identity?.nodeId === leaderId;
+      const res = window.__selftest = { before, leaders: before.filter(r => r === 'leader').length, viewerSeesLeader, handover, sameIdentity, leaderId };
+      $('selfresult').textContent = JSON.stringify(res);
+      document.title = (ok1 && res.leaders === 1 && viewerSeesLeader && handover && sameIdentity ? 'READY ok ' : 'ERROR ') + JSON.stringify(before);
+    })();
+  } else {
+    const ln = window.__lightnode = new LightNode({ relayUrl, feedUrl, defaultOn: q.get('default') !== 'off' });
+    if (!embed) mountBadge(ln);
+    $('relay').textContent = relayUrl || 'geen (alles blijft lokaal)'; $('feed').textContent = feedUrl;
+    $('participate').onchange = e => ln.setParticipate(e.target.checked);
+    $('share').onchange = e => ln.setShareProfile(e.target.checked);
+    const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    ln.on(s => {
+      $('state').textContent = badgeText(s).replace(/^Knitweb-node · /, '');
+      $('profile').textContent = s.state === 'profiel' ? s.profileText
+        : s.state === 'anoniem' ? 'Geen profiel gedeeld: controleert en geeft door, zonder naam of beloning.' : 'Deze node doet niets.';
+      $('role').textContent = s.role === 'leader' ? 'Deze tab is de node.' : s.role === 'viewer' ? 'Een andere tab van deze browser is de node; deze tab kijkt mee.' : '';
+      $('participate').checked = s.state !== 'uit';
+      $('share').checked = s.state === 'profiel'; $('share').disabled = s.state === 'uit';
+      $('limits').textContent = `max ${s.dutyPct} % CPU · ${MAX_THREADS} worker · alleen als je niets doet` +
+        (s.chargingOnly ? ' · alleen aan de lader' : '') + ' · pauze bij databesparing · na 5 min verborgen alleen heartbeat' +
+        (s.pause ? ` — nu gepauzeerd: ${PAUSE_TEXT[s.pause] || s.pause}` : '');
+      $('nodeid').textContent = s.nodeId || '—'; $('cid').textContent = s.profileCid || '—';
+      if (s.role === 'leader') {
+        const r = ln.results;
+        if (r.length) $('results').innerHTML = r.map(x => `<li><span class="${x.ok ? 'ok' : 'bad'}">${x.ok ? '✓ klopt' : '✗ ' + esc(x.reason)}</span>
+          · ${x.records} records${x.scope === 'head' ? ' (alleen head)' : ''}${x.attested ? ' · attestatie verstuurd' : ''}
+          <br><code>${esc(x.subject?.root || '')}</code></li>`).join('');
+        if (ln.outbox.length) $('outbox').innerHTML = ln.outbox.map(o => `<li><span class="${o.ok ? 'ok' : 'bad'}">${o.ok ? '✓' : '✗ lokaal'}</span>
+          ${esc(o.record.type || 'feed-head')} → <code>${esc(o.mailbox)}</code>${o.from ? '' : ' · anoniem'}${o.record.status ? ' · ' + esc(o.record.status) : ''}</li>`).join('');
+      }
+    });
+    ln.start();
+  }
+</script>
+</body>
+</html>
