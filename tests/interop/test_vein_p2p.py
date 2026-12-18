@@ -1,11 +1,17 @@
-"""Integration test: Vein contract procedures over P2P Fabric.
+"""Integration test: Vein contract procedures over the Fabric.
 
-Verifies the full 2-node flow:
-  1. Node A executes a smart contract procedure
-  2. Node A publishes contract + proof to the Fabric
-  3. Anti-entropy sync: Node B receives both records
-  4. Node B independently verifies the proof
-  5. Node B decides to accept (reward settle) or reject (slash)
+Verifies the flow between two local Webs:
+  1. Node A executes a smart contract procedure (knitweb_vein)
+  2. Node A publishes contract + proof into its Web (pouw.vein_bridge)
+  3. Node B receives both records (handed over as anti-entropy would deliver them)
+  4. Node B independently re-verifies the proof from the woven records
+  5. A tampered proof fails verification
+
+Contract records keep each procedure body as an inline expression dict. The last
+knitweb_vein release (0.1.1; the repo is archived) cannot build a record from a
+``ProcedureSpec``: ``ProcedureSpec.to_record()`` calls ``knitweb_vein.canonical.cid``,
+which that module does not define, and the executor cannot resolve a body CID
+either (issue #347). Inline bodies are the form its executor actually runs.
 """
 
 from __future__ import annotations
@@ -32,18 +38,35 @@ except ImportError:
     VEIN_AVAILABLE = False
 
 
+def _contract_record(contract: SmartContractRecord) -> dict:
+    """The shape of ``SmartContractRecord.to_record()``, with inline bodies.
+
+    Each procedure body stays an expression dict instead of becoming a body CID
+    (see the module docstring for why vein's own ``to_record()`` cannot be used).
+    """
+    return {
+        "kind": "smart-contract",
+        "name": contract.name,
+        "originator": contract.originator,
+        "procedures": {
+            pname: {
+                "name": spec.name,
+                "params": spec.params,
+                "body": spec.body,
+                "returns": spec.returns,
+            }
+            for pname, spec in contract.procedures.items()
+        },
+        "metadata": contract.metadata,
+    }
+
+
 @unittest.skipUnless(VEIN_AVAILABLE, "knitweb_vein not installed")
-# The four tests below currently fail against knitweb_vein as shipped: the
-# package misses canonical.cid and its executor cannot resolve CID bodies from
-# the fabric (drift documented, with a patch for the former, in issue #347).
-# expectedFailure keeps the suite honest-green while #347 decides between
-# vendoring the flow onto pouw/vein_bridge or shipping the fix in vein itself;
-# if vein gets fixed these start XPASSing loudly and the marks must come off.
 class TestVeinP2P(unittest.TestCase):
-    """2-node P2P contract execution and verification."""
+    """2-node contract execution and verification."""
 
     def setUp(self):
-        """Set up two local Fabric nodes."""
+        """Set up two local Fabric webs."""
         self.web_a = Web()
         self.web_b = Web()
 
@@ -68,34 +91,31 @@ class TestVeinP2P(unittest.TestCase):
             originator=self.pub,
             procedures={"add": add_spec},
         )
+        self.record = _contract_record(self.contract)
 
-    @unittest.expectedFailure  # knitweb_vein drift — issue #347
-    def test_contract_weave_and_sync(self):
-        """Test that a contract weaved on node A syncs to node B."""
-        # Node A weaves the contract
-        contract_record = self.contract.to_record()
-        cid_a = self.web_a.weave(contract_record)
-
-        # Simulate anti-entropy: node B retrieves the contract
-        # (In a real scenario, this would happen via InventoryRelay + ReconcileSession)
-        # For this test, we manually copy the Knit to node B
-        knit = self.web_a.get(cid_a)
-        self.assertIsNotNone(knit, "Contract should be weaveable")
-
-        # Verify the contract can be retrieved on node B
-        self.web_b.knits[cid_a] = knit
-        cid_b = self.web_b.get(cid_a)
-        self.assertEqual(cid_a, cid_b)
-
-    @unittest.expectedFailure  # knitweb_vein drift — issue #347
-    def test_contract_proof_verification(self):
-        """Test execute → verify round-trip for a contract procedure."""
-        job = SmartContractProcedureJob(
-            contract_asset=self.contract.to_record(),
+    def _job(self, record: dict, a: int, b: int) -> SmartContractProcedureJob:
+        return SmartContractProcedureJob(
+            contract_asset=record,
             procedure_name="add",
-            arguments={"a": 10, "b": 32},
+            arguments={"a": a, "b": b},
             originator_pub=self.pub,
         )
+
+    def test_contract_weave_and_sync(self):
+        """A contract published on node A weaves to the same CID on node B."""
+        cid_a = publish_contract(self.web_a, self.record)
+        self.assertEqual(cid_a, canonical.cid(self.record))
+
+        # Anti-entropy hands node B the record body; B re-derives the same CID.
+        record = self.web_a.get(cid_a)
+        self.assertIsNotNone(record, "Contract should be weaveable")
+        cid_b = self.web_b.weave(record)
+        self.assertEqual(cid_a, cid_b)
+        self.assertEqual(self.web_b.get(cid_b), self.record)
+
+    def test_contract_proof_verification(self):
+        """Test execute → verify round-trip for a contract procedure."""
+        job = self._job(self.record, 10, 32)
 
         # Node A executes the job
         proof = execute(job, self.priv)
@@ -107,15 +127,9 @@ class TestVeinP2P(unittest.TestCase):
         # Verify result is correct
         self.assertEqual(proof.result, {"value": 42})
 
-    @unittest.expectedFailure  # knitweb_vein drift — issue #347
     def test_deterministic_execution(self):
         """Test that executing the same job twice yields the same proof digest."""
-        job = SmartContractProcedureJob(
-            contract_asset=self.contract.to_record(),
-            procedure_name="add",
-            arguments={"a": 7, "b": 13},
-            originator_pub=self.pub,
-        )
+        job = self._job(self.record, 7, 13)
 
         proof1 = execute(job, self.priv)
         proof2 = execute(job, self.priv)
@@ -127,15 +141,9 @@ class TestVeinP2P(unittest.TestCase):
         self.assertTrue(verify(job, proof1))
         self.assertTrue(verify(job, proof2))
 
-    @unittest.expectedFailure  # knitweb_vein drift — issue #347
     def test_proof_tampering_detected(self):
         """Test that tampering with the proof is detected on verification."""
-        job = SmartContractProcedureJob(
-            contract_asset=self.contract.to_record(),
-            procedure_name="add",
-            arguments={"a": 5, "b": 6},
-            originator_pub=self.pub,
-        )
+        job = self._job(self.record, 5, 6)
 
         proof = execute(job, self.priv)
 
@@ -149,6 +157,32 @@ class TestVeinP2P(unittest.TestCase):
         # Verification should fail
         is_valid = verify(job, tampered_proof)
         self.assertFalse(is_valid, "Tampered proof should not verify")
+
+    def test_published_proof_reverified_on_peer(self):
+        """Node B re-verifies a proof from the records node A published."""
+        contract_cid = publish_contract(self.web_a, self.record)
+        job = self._job(self.web_a.get(contract_cid), 20, 22)
+        proof = execute(job, self.priv)
+        proof_cid = publish_proof(self.web_a, job, proof, contract_cid)
+        self.assertEqual(self.web_a.neighbors(proof_cid, rel="executes"), [contract_cid])
+
+        # Node B receives both records and rebuilds the job + proof from them.
+        for cid in (contract_cid, proof_cid):
+            self.assertEqual(self.web_b.weave(self.web_a.get(cid)), cid)
+        proof_rec = self.web_b.get(proof_cid)
+        job_b = SmartContractProcedureJob(
+            contract_asset=self.web_b.get(proof_rec["contract_cid"]),
+            procedure_name=proof_rec["procedure_name"],
+            arguments=proof_rec["arguments"],
+            originator_pub=proof_rec["originator_pub"],
+        )
+        proof_b = ContractProof(
+            result=proof_rec["result"],
+            signature=proof_rec["signature"],
+            digest=proof_rec["digest"],
+        )
+        self.assertTrue(verify(job_b, proof_b))
+        self.assertEqual(proof_b.result, {"value": 42})
 
 
 if __name__ == "__main__":
