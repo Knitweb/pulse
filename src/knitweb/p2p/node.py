@@ -179,7 +179,7 @@ class AsyncioP2PNode(BaseNode):
         # so they can be re-gossiped as the additive ``equivocation-report`` kind.
         self.equivocation_reports: dict[str, EquivocationReport] = {}
         # Durably saves this node's state (the daemon sets it to its wallet + escrow
-        # snapshot). :meth:`checkpoint` runs it before any acknowledgement that hands a
+        # snapshot). :meth:`save_state` runs it before any acknowledgement that hands a
         # peer a claim on that state, so a crash never loses an acknowledged credit.
         self.persist: Callable[[], None] | None = None
         self.peerbook = StaticPeerBook()
@@ -702,10 +702,10 @@ class AsyncioP2PNode(BaseNode):
         if finalized != signed:
             raise P2PError("peer finalized a different knit")
         self.account.apply_sent(finalized)
-        self.checkpoint()  # the payee holds our signature: keep the debit
+        self.save_state()  # the payee holds our signature: keep the debit
         return finalized
 
-    def checkpoint(self) -> None:
+    def save_state(self) -> None:
         """Durably save this node's state through :attr:`persist` (no-op when unset)."""
         if self.persist is not None:
             self.persist()
@@ -741,7 +741,7 @@ class AsyncioP2PNode(BaseNode):
         except (ValueError, WireError) as exc:
             return self._error("invalid-knit", str(exc))
         try:
-            self.checkpoint()  # persist before acknowledging: the payer debits on this reply
+            self.save_state()  # persist before acknowledging: the payer debits on this reply
         except (OSError, ValueError) as exc:  # a disk error or a store refusal
             self.account.pending.pop(knit.id, None)
             self.account.received_nonces.discard(nonce_key)
@@ -861,7 +861,7 @@ class AsyncioP2PNode(BaseNode):
             del self.attestations[knit_id]
             status = "confirmed"
             try:
-                self.checkpoint()
+                self.save_state()
             except (OSError, ValueError) as exc:
                 return self._error("persist-failed", str(exc))
         return {"kind": "attestation-ack", "subject": knit_id, "status": status}
@@ -885,7 +885,7 @@ class AsyncioP2PNode(BaseNode):
             del self.attestations[cid]
             status = "released"
             try:
-                self.checkpoint()
+                self.save_state()
             except (OSError, ValueError) as exc:
                 return self._error("persist-failed", str(exc))
         return {"kind": "attestation-ack", "subject": cid, "status": status}

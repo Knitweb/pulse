@@ -559,7 +559,7 @@ def complete_job(
     escrows the bounded reward. Work attestations from other owners release it
     (``AsyncioP2PNode.send_attestation``). ``consumer_owner`` is the consumer's
     ``(profile, delegation)``; without a known consumer owner nothing pays out. The
-    daemon's wallet and escrow are saved before this returns (``p2p.checkpoint``);
+    daemon's wallet and escrow are saved before this returns (``p2p.save_state``);
     persisting ``consumer`` is up to the caller.
     """
     if consumer_owner is not None:
@@ -572,7 +572,7 @@ def complete_job(
     )
     if issuance is None:
         raise ValueError("the work does not verify or was already rewarded")
-    p2p.checkpoint()  # the escrow and its settlement are on disk before we return
+    p2p.save_state()  # the escrow and its settlement are on disk before we return
     return issuance
 
 
