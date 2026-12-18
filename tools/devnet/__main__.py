@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import time
+from pathlib import Path
 
 from .config import DevnetConfig
 from .harness import POINTER, Devnet, DevnetError
@@ -12,12 +14,18 @@ from .harness import POINTER, Devnet, DevnetError
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m tools.devnet",
                                      description="local pulse devnet (docs/DEVNET.md)")
-    parser.add_argument("command", choices=("up", "down", "status"))
+    parser.add_argument("command", choices=("up", "down", "status", "record"))
     parser.add_argument("--config", help="devnet TOML (default tools/devnet/devnet.toml)")
     parser.add_argument("--dir", help="devnet data dir (default: new temp dir for up, "
-                                      "the last devnet for down/status)")
+                                      "the last devnet for down/status/record)")
     parser.add_argument("--nodes", type=int, help="override the number of nodes")
     parser.add_argument("--json", action="store_true", help="print status as JSON")
+    parser.add_argument("--events", help="record: output JSONL path "
+                                         "(default <dir>/events.jsonl, docs/EXPLORER.md)")
+    parser.add_argument("--seconds", type=float, default=10.0,
+                        help="record: how long to poll (default 10)")
+    parser.add_argument("--interval", type=float, default=0.3,
+                        help="record: poll interval in seconds (default 0.3)")
     args = parser.parse_args(argv)
     try:
         if args.command == "up":
@@ -30,6 +38,24 @@ def main(argv: list[str] | None = None) -> int:
             if args.command == "down":
                 devnet.down()
                 print(f"devnet down: {devnet.base}")
+                return 0
+            if args.command == "record":
+                from .events import EventRecorder
+
+                path = args.events or str(Path(devnet.base) / "events.jsonl")
+                recorder = EventRecorder(
+                    devnet, path, pub_names={devnet.pub(n): n for n in devnet.names})
+                recorder.meta(checkpoints=devnet.config.checkpoints, coop=devnet.config.coop,
+                             epoch_ms=devnet.config.epoch_ms,
+                             snapshot_every=devnet.config.snapshot_every)
+                deadline = time.monotonic() + args.seconds
+                while True:
+                    recorder.poll()
+                    if time.monotonic() >= deadline:
+                        break
+                    time.sleep(args.interval)
+                recorder.close()
+                print(f"devnet events: {path}")
                 return 0
     except (DevnetError, OSError, ValueError) as exc:
         raise SystemExit(f"devnet: {exc}") from None

@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Devnet explorer · Knitweb</title>
+  <meta name="description" content="A local, static page that reads a tools/devnet event log and shows what the multi-node devnet harness did: checkpoints, votes, cooperative verification and snapshots.">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="explorer.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="index.html">pulse.github.io</a>
+    <nav aria-label="Primary">
+      <a href="explorer.html" aria-current="page">Devnet explorer</a>
+      <a href="lightnode.html">Lightnode</a>
+      <a href="data.html">Data</a>
+      <a href="https://github.com/Knitweb/pulse">Source</a>
+    </nav>
+  </header>
+
+  <main id="explorer-main">
+    <div class="ex-head">
+      <h1>Devnet explorer</h1>
+      <p class="ex-lead">
+        Reads an event log written by <code>tools/devnet</code> (<code>python -m
+        tools.devnet record</code> or <code>tools/devnet/export_demo_events.py</code>) and
+        shows what the local multi-node devnet harness did: checkpoints finalised and who
+        voted for them, cooperative-verification sampling decisions, slashable evidence,
+        peer joins and leaves, and state snapshots. This is a diagnostic page for the
+        <a href="https://github.com/Knitweb/pulse/blob/main/docs/DEVNET.md">local devnet</a>
+        (part of epic #400), not a network dashboard. See
+        <a href="https://github.com/Knitweb/pulse/blob/main/docs/EXPLORER.md">docs/EXPLORER.md</a>.
+      </p>
+    </div>
+
+    <section class="ex-source">
+      <label for="ex-file">Open a devnet events file:</label>
+      <input type="file" id="ex-file" accept=".jsonl,.ndjson,.json,text/plain">
+      <span id="ex-status">Nothing loaded yet.</span>
+    </section>
+
+    <div class="ex-meta" id="ex-meta"></div>
+
+    <section class="ex-section">
+      <h2>Checkpoints finalised</h2>
+      <p class="ex-note">The finality gadget's last-finalised epoch, per node, over time
+        (<code>docs/FINALITY.md</code>).</p>
+      <div id="ex-finalized"></div>
+    </section>
+
+    <section class="ex-section">
+      <h2>Votes per checkpoint</h2>
+      <p class="ex-note">Which witness keys (shown by node name on a local devnet) voted
+        for each epoch, first seen on each node's own view.</p>
+      <div id="ex-votes"></div>
+    </section>
+
+    <section class="ex-section">
+      <h2>Cooperative verification: checked ratio over time</h2>
+      <p class="ex-note">Per node, the running share of received records this node checked
+        fully itself versus trusted from an assigned peer's batch or its own earlier work
+        (<code>docs/COOPERATIVE_VERIFICATION.md</code>). A falling line is the work
+        cooperative verification is saving.</p>
+      <div class="ex-chart-wrap" id="ex-coop-chart"></div>
+    </section>
+
+    <section class="ex-section">
+      <h2>Cooperative verification: per-record decisions</h2>
+      <p class="ex-note">Totals of the state each newly-seen record settled into
+        (<code>CoopVerifier.status</code>: received, sampled, final or rejected), and
+        whether this node did the full signature check itself.</p>
+      <div id="ex-coop-records"></div>
+    </section>
+
+    <section class="ex-section">
+      <h2>State snapshots held</h2>
+      <p class="ex-note">New snapshot epochs each node cut or fetched
+        (<code>docs/FAST_SYNC.md</code>).</p>
+      <div id="ex-snapshots"></div>
+    </section>
+
+    <section class="ex-section">
+      <h2>Slashable evidence</h2>
+      <p class="ex-note">Double or surround votes the finality gadget detected
+        (<code>docs/FINALITY.md</code> "Slashing").</p>
+      <div id="ex-slash"></div>
+    </section>
+
+    <section class="ex-section">
+      <h2>Peer joins and leaves</h2>
+      <p class="ex-note">A node leaving is a crash (<code>Devnet.crash</code>); joining is a
+        restart from its own data dir (<code>Devnet.restart</code>).</p>
+      <div id="ex-peers"></div>
+    </section>
+  </main>
+
+  <footer>
+    <span>Knitweb Pulse / local devnet explorer · nothing on this page is deployed or connects to a network</span>
+    <span><a href="index.html" style="color:var(--muted)">pulse.github.io</a> · <a href="https://github.com/Knitweb/pulse" style="color:var(--muted)">source</a></span>
+  </footer>
+  <script src="nav.js" defer></script>
+  <script src="explorer.js"></script>
+</body>
+</html>

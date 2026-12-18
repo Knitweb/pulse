@@ -1,0 +1,387 @@
+{"checkpoints": true, "coop": true, "epoch_ms": 400, "names": ["n1", "n2", "n3"], "nodes": 3, "snapshot_every": 3, "t_ms": 0, "type": "meta"}
+{"epoch": 0, "node": "n1", "t_ms": 0, "type": "checkpoint_finalized"}
+{"batch_checks": 0, "cids": 0, "evidence_checks": 0, "node": "n1", "record_checks": 0, "share_checks": 2, "signs": 1, "t_ms": 0, "type": "coop_stats"}
+{"epoch": 0, "node": "n2", "t_ms": 1, "type": "checkpoint_finalized"}
+{"batch_checks": 0, "cids": 0, "evidence_checks": 0, "node": "n2", "record_checks": 0, "share_checks": 2, "signs": 1, "t_ms": 1, "type": "coop_stats"}
+{"epoch": 0, "node": "n3", "t_ms": 1, "type": "checkpoint_finalized"}
+{"batch_checks": 0, "cids": 0, "evidence_checks": 0, "node": "n3", "record_checks": 0, "share_checks": 0, "signs": 1, "t_ms": 1, "type": "coop_stats"}
+{"epoch": 1, "node": "n1", "t_ms": 207, "type": "vote", "voter": "n2"}
+{"epoch": 1, "node": "n1", "t_ms": 207, "type": "vote", "voter": "n1"}
+{"epoch": 1, "node": "n1", "t_ms": 207, "type": "vote", "voter": "n3"}
+{"epoch": 1, "node": "n2", "t_ms": 207, "type": "vote", "voter": "n2"}
+{"epoch": 1, "node": "n2", "t_ms": 207, "type": "vote", "voter": "n1"}
+{"epoch": 1, "node": "n2", "t_ms": 207, "type": "vote", "voter": "n3"}
+{"epoch": 1, "node": "n3", "t_ms": 208, "type": "vote", "voter": "n2"}
+{"epoch": 1, "node": "n3", "t_ms": 208, "type": "vote", "voter": "n1"}
+{"epoch": 1, "node": "n3", "t_ms": 208, "type": "vote", "voter": "n3"}
+{"epoch": 1, "node": "n1", "t_ms": 614, "type": "checkpoint_finalized"}
+{"epoch": 2, "node": "n1", "t_ms": 614, "type": "vote", "voter": "n2"}
+{"epoch": 2, "node": "n1", "t_ms": 614, "type": "vote", "voter": "n1"}
+{"epoch": 2, "node": "n1", "t_ms": 614, "type": "vote", "voter": "n3"}
+{"batch_checks": 0, "cids": 0, "evidence_checks": 0, "node": "n1", "record_checks": 0, "share_checks": 4, "signs": 2, "t_ms": 614, "type": "coop_stats"}
+{"epoch": 1, "node": "n2", "t_ms": 614, "type": "checkpoint_finalized"}
+{"epoch": 2, "node": "n2", "t_ms": 614, "type": "vote", "voter": "n2"}
+{"epoch": 2, "node": "n2", "t_ms": 614, "type": "vote", "voter": "n1"}
+{"epoch": 2, "node": "n2", "t_ms": 614, "type": "vote", "voter": "n3"}
+{"batch_checks": 0, "cids": 0, "evidence_checks": 0, "node": "n2", "record_checks": 0, "share_checks": 4, "signs": 2, "t_ms": 614, "type": "coop_stats"}
+{"epoch": 1, "node": "n3", "t_ms": 615, "type": "checkpoint_finalized"}
+{"epoch": 2, "node": "n3", "t_ms": 615, "type": "vote", "voter": "n2"}
+{"epoch": 2, "node": "n3", "t_ms": 615, "type": "vote", "voter": "n1"}
+{"epoch": 2, "node": "n3", "t_ms": 615, "type": "vote", "voter": "n3"}
+{"batch_checks": 0, "cids": 0, "evidence_checks": 0, "node": "n3", "record_checks": 0, "share_checks": 2, "signs": 2, "t_ms": 615, "type": "coop_stats"}
+{"epoch": 2, "node": "n1", "t_ms": 1025, "type": "checkpoint_finalized"}
+{"epoch": 3, "node": "n1", "t_ms": 1025, "type": "vote", "voter": "n2"}
+{"epoch": 3, "node": "n1", "t_ms": 1025, "type": "vote", "voter": "n1"}
+{"epoch": 3, "node": "n1", "t_ms": 1025, "type": "vote", "voter": "n3"}
+{"epoch": 3, "node": "n1", "t_ms": 1025, "type": "snapshot_held"}
+{"epoch": 2, "node": "n2", "t_ms": 1026, "type": "checkpoint_finalized"}
+{"epoch": 3, "node": "n2", "t_ms": 1026, "type": "vote", "voter": "n2"}
+{"epoch": 3, "node": "n2", "t_ms": 1026, "type": "vote", "voter": "n1"}
+{"epoch": 3, "node": "n2", "t_ms": 1026, "type": "vote", "voter": "n3"}
+{"epoch": 3, "node": "n2", "t_ms": 1026, "type": "snapshot_held"}
+{"epoch": 2, "node": "n3", "t_ms": 1026, "type": "checkpoint_finalized"}
+{"epoch": 3, "node": "n3", "t_ms": 1026, "type": "vote", "voter": "n2"}
+{"epoch": 3, "node": "n3", "t_ms": 1026, "type": "vote", "voter": "n1"}
+{"epoch": 3, "node": "n3", "t_ms": 1026, "type": "vote", "voter": "n3"}
+{"epoch": 3, "node": "n3", "t_ms": 1026, "type": "snapshot_held"}
+{"epoch": 3, "node": "n1", "t_ms": 1439, "type": "checkpoint_finalized"}
+{"epoch": 4, "node": "n1", "t_ms": 1439, "type": "vote", "voter": "n2"}
+{"epoch": 4, "node": "n1", "t_ms": 1439, "type": "vote", "voter": "n1"}
+{"epoch": 4, "node": "n1", "t_ms": 1439, "type": "vote", "voter": "n3"}
+{"epoch": 3, "node": "n2", "t_ms": 1440, "type": "checkpoint_finalized"}
+{"epoch": 4, "node": "n2", "t_ms": 1440, "type": "vote", "voter": "n2"}
+{"epoch": 4, "node": "n2", "t_ms": 1440, "type": "vote", "voter": "n1"}
+{"epoch": 4, "node": "n2", "t_ms": 1440, "type": "vote", "voter": "n3"}
+{"epoch": 3, "node": "n3", "t_ms": 1440, "type": "checkpoint_finalized"}
+{"epoch": 4, "node": "n3", "t_ms": 1440, "type": "vote", "voter": "n2"}
+{"epoch": 4, "node": "n3", "t_ms": 1440, "type": "vote", "voter": "n1"}
+{"epoch": 4, "node": "n3", "t_ms": 1440, "type": "vote", "voter": "n3"}
+{"batch_checks": 0, "cids": 0, "evidence_checks": 0, "node": "n1", "record_checks": 0, "share_checks": 6, "signs": 3, "t_ms": 1645, "type": "coop_stats"}
+{"batch_checks": 0, "cids": 0, "evidence_checks": 0, "node": "n2", "record_checks": 0, "share_checks": 6, "signs": 3, "t_ms": 1646, "type": "coop_stats"}
+{"batch_checks": 0, "cids": 0, "evidence_checks": 0, "node": "n3", "record_checks": 0, "share_checks": 4, "signs": 3, "t_ms": 1646, "type": "coop_stats"}
+{"epoch": 4, "node": "n1", "t_ms": 1850, "type": "checkpoint_finalized"}
+{"epoch": 5, "node": "n1", "t_ms": 1850, "type": "vote", "voter": "n2"}
+{"epoch": 5, "node": "n1", "t_ms": 1850, "type": "vote", "voter": "n1"}
+{"epoch": 5, "node": "n1", "t_ms": 1850, "type": "vote", "voter": "n3"}
+{"epoch": 4, "node": "n2", "t_ms": 1850, "type": "checkpoint_finalized"}
+{"epoch": 5, "node": "n2", "t_ms": 1850, "type": "vote", "voter": "n2"}
+{"epoch": 5, "node": "n2", "t_ms": 1850, "type": "vote", "voter": "n1"}
+{"epoch": 5, "node": "n2", "t_ms": 1850, "type": "vote", "voter": "n3"}
+{"epoch": 4, "node": "n3", "t_ms": 1851, "type": "checkpoint_finalized"}
+{"epoch": 5, "node": "n3", "t_ms": 1851, "type": "vote", "voter": "n2"}
+{"epoch": 5, "node": "n3", "t_ms": 1851, "type": "vote", "voter": "n1"}
+{"epoch": 5, "node": "n3", "t_ms": 1851, "type": "vote", "voter": "n3"}
+{"epoch": 5, "node": "n1", "t_ms": 2056, "type": "checkpoint_finalized"}
+{"epoch": 6, "node": "n1", "t_ms": 2056, "type": "vote", "voter": "n2"}
+{"epoch": 6, "node": "n1", "t_ms": 2056, "type": "vote", "voter": "n1"}
+{"epoch": 6, "node": "n1", "t_ms": 2056, "type": "vote", "voter": "n3"}
+{"epoch": 6, "node": "n1", "t_ms": 2056, "type": "snapshot_held"}
+{"epoch": 5, "node": "n2", "t_ms": 2057, "type": "checkpoint_finalized"}
+{"epoch": 6, "node": "n2", "t_ms": 2057, "type": "vote", "voter": "n2"}
+{"epoch": 6, "node": "n2", "t_ms": 2057, "type": "vote", "voter": "n1"}
+{"epoch": 6, "node": "n2", "t_ms": 2057, "type": "vote", "voter": "n3"}
+{"epoch": 6, "node": "n2", "t_ms": 2057, "type": "snapshot_held"}
+{"epoch": 5, "node": "n3", "t_ms": 2058, "type": "checkpoint_finalized"}
+{"epoch": 6, "node": "n3", "t_ms": 2058, "type": "vote", "voter": "n2"}
+{"epoch": 6, "node": "n3", "t_ms": 2058, "type": "vote", "voter": "n1"}
+{"epoch": 6, "node": "n3", "t_ms": 2058, "type": "vote", "voter": "n3"}
+{"epoch": 6, "node": "n3", "t_ms": 2058, "type": "snapshot_held"}
+{"epoch": 6, "node": "n1", "t_ms": 2466, "type": "checkpoint_finalized"}
+{"epoch": 7, "node": "n1", "t_ms": 2466, "type": "vote", "voter": "n2"}
+{"epoch": 7, "node": "n1", "t_ms": 2466, "type": "vote", "voter": "n1"}
+{"epoch": 7, "node": "n1", "t_ms": 2466, "type": "vote", "voter": "n3"}
+{"epoch": 6, "node": "n2", "t_ms": 2466, "type": "checkpoint_finalized"}
+{"epoch": 7, "node": "n2", "t_ms": 2466, "type": "vote", "voter": "n2"}
+{"epoch": 7, "node": "n2", "t_ms": 2466, "type": "vote", "voter": "n1"}
+{"epoch": 7, "node": "n2", "t_ms": 2466, "type": "vote", "voter": "n3"}
+{"epoch": 6, "node": "n3", "t_ms": 2467, "type": "checkpoint_finalized"}
+{"epoch": 7, "node": "n3", "t_ms": 2467, "type": "vote", "voter": "n2"}
+{"epoch": 7, "node": "n3", "t_ms": 2467, "type": "vote", "voter": "n1"}
+{"epoch": 7, "node": "n3", "t_ms": 2467, "type": "vote", "voter": "n3"}
+{"epoch": 7, "node": "n1", "t_ms": 2894, "type": "checkpoint_finalized"}
+{"epoch": 8, "node": "n1", "t_ms": 2894, "type": "vote", "voter": "n2"}
+{"epoch": 8, "node": "n1", "t_ms": 2894, "type": "vote", "voter": "n1"}
+{"epoch": 8, "node": "n1", "t_ms": 2894, "type": "vote", "voter": "n3"}
+{"checked": false, "cid": "bafyreid5tvrv5fb", "node": "n1", "state": "received", "t_ms": 2894, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreihlesvzh64", "node": "n1", "state": "received", "t_ms": 2894, "type": "coop_decision"}
+{"checked": true, "cid": "bafyreictpjotwx2", "node": "n1", "state": "sampled", "t_ms": 2894, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreib4cnl3wkp", "node": "n1", "state": "received", "t_ms": 2894, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreifawnjd6tq", "node": "n1", "state": "received", "t_ms": 2894, "type": "coop_decision"}
+{"checked": true, "cid": "bafyreihjqtvouho", "node": "n1", "state": "sampled", "t_ms": 2894, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreigmrtr4zfd", "node": "n1", "state": "received", "t_ms": 2894, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreig6hple7ju", "node": "n1", "state": "received", "t_ms": 2894, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreihxxaxq2dg", "node": "n1", "state": "received", "t_ms": 2894, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreicwhwosdg5", "node": "n1", "state": "received", "t_ms": 2894, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreieekfi44ij", "node": "n1", "state": "received", "t_ms": 2894, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreifscuad2gj", "node": "n1", "state": "received", "t_ms": 2894, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreifd5lxbzl3", "node": "n1", "state": "received", "t_ms": 2894, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreie2b3l7a22", "node": "n1", "state": "received", "t_ms": 2894, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreibwhhjlbpq", "node": "n1", "state": "received", "t_ms": 2894, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreignhucuz3k", "node": "n1", "state": "received", "t_ms": 2894, "type": "coop_decision"}
+{"batch_checks": 0, "cids": 16, "evidence_checks": 0, "node": "n1", "record_checks": 2, "share_checks": 8, "signs": 4, "t_ms": 2894, "type": "coop_stats"}
+{"epoch": 7, "node": "n2", "t_ms": 2895, "type": "checkpoint_finalized"}
+{"epoch": 8, "node": "n2", "t_ms": 2895, "type": "vote", "voter": "n2"}
+{"epoch": 8, "node": "n2", "t_ms": 2895, "type": "vote", "voter": "n1"}
+{"epoch": 8, "node": "n2", "t_ms": 2895, "type": "vote", "voter": "n3"}
+{"checked": false, "cid": "bafyreieyipkczbi", "node": "n2", "state": "received", "t_ms": 2895, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreihlesvzh64", "node": "n2", "state": "received", "t_ms": 2895, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreifq2edt7mc", "node": "n2", "state": "received", "t_ms": 2895, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreib4cnl3wkp", "node": "n2", "state": "received", "t_ms": 2895, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreih5hleua7l", "node": "n2", "state": "received", "t_ms": 2895, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreihjqtvouho", "node": "n2", "state": "received", "t_ms": 2895, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreia5af3lmbu", "node": "n2", "state": "received", "t_ms": 2895, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreig6hple7ju", "node": "n2", "state": "received", "t_ms": 2895, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreid3vskohze", "node": "n2", "state": "received", "t_ms": 2895, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreicwhwosdg5", "node": "n2", "state": "received", "t_ms": 2895, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreifh3ecag2k", "node": "n2", "state": "received", "t_ms": 2895, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreifscuad2gj", "node": "n2", "state": "received", "t_ms": 2895, "type": "coop_decision"}
+{"checked": true, "cid": "bafyreih3c2ox6kj", "node": "n2", "state": "sampled", "t_ms": 2895, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreie2b3l7a22", "node": "n2", "state": "received", "t_ms": 2895, "type": "coop_decision"}
+{"checked": true, "cid": "bafyreidegt34thi", "node": "n2", "state": "sampled", "t_ms": 2895, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreignhucuz3k", "node": "n2", "state": "received", "t_ms": 2895, "type": "coop_decision"}
+{"batch_checks": 0, "cids": 16, "evidence_checks": 0, "node": "n2", "record_checks": 2, "share_checks": 8, "signs": 4, "t_ms": 2895, "type": "coop_stats"}
+{"epoch": 7, "node": "n3", "t_ms": 2895, "type": "checkpoint_finalized"}
+{"epoch": 8, "node": "n3", "t_ms": 2895, "type": "vote", "voter": "n2"}
+{"epoch": 8, "node": "n3", "t_ms": 2895, "type": "vote", "voter": "n1"}
+{"epoch": 8, "node": "n3", "t_ms": 2895, "type": "vote", "voter": "n3"}
+{"checked": false, "cid": "bafyreieyipkczbi", "node": "n3", "state": "received", "t_ms": 2895, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreid5tvrv5fb", "node": "n3", "state": "received", "t_ms": 2895, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreifq2edt7mc", "node": "n3", "state": "received", "t_ms": 2895, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreictpjotwx2", "node": "n3", "state": "received", "t_ms": 2895, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreih5hleua7l", "node": "n3", "state": "received", "t_ms": 2895, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreifawnjd6tq", "node": "n3", "state": "received", "t_ms": 2895, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreia5af3lmbu", "node": "n3", "state": "received", "t_ms": 2895, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreigmrtr4zfd", "node": "n3", "state": "received", "t_ms": 2895, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreid3vskohze", "node": "n3", "state": "received", "t_ms": 2895, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreihxxaxq2dg", "node": "n3", "state": "received", "t_ms": 2895, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreifh3ecag2k", "node": "n3", "state": "received", "t_ms": 2895, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreieekfi44ij", "node": "n3", "state": "received", "t_ms": 2895, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreih3c2ox6kj", "node": "n3", "state": "received", "t_ms": 2895, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreifd5lxbzl3", "node": "n3", "state": "received", "t_ms": 2895, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreidegt34thi", "node": "n3", "state": "received", "t_ms": 2895, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreibwhhjlbpq", "node": "n3", "state": "received", "t_ms": 2896, "type": "coop_decision"}
+{"batch_checks": 0, "cids": 16, "evidence_checks": 0, "node": "n3", "record_checks": 0, "share_checks": 6, "signs": 4, "t_ms": 2896, "type": "coop_stats"}
+{"epoch": 9, "node": "n1", "t_ms": 3738, "type": "checkpoint_finalized"}
+{"epoch": 9, "node": "n1", "t_ms": 3738, "type": "vote", "voter": "n2"}
+{"epoch": 9, "node": "n1", "t_ms": 3738, "type": "vote", "voter": "n1"}
+{"epoch": 9, "node": "n1", "t_ms": 3738, "type": "vote", "voter": "n3"}
+{"epoch": 10, "node": "n1", "t_ms": 3738, "type": "vote", "voter": "n2"}
+{"epoch": 10, "node": "n1", "t_ms": 3738, "type": "vote", "voter": "n1"}
+{"epoch": 10, "node": "n1", "t_ms": 3738, "type": "vote", "voter": "n3"}
+{"batch_checks": 0, "cids": 16, "evidence_checks": 0, "node": "n1", "record_checks": 2, "share_checks": 10, "signs": 5, "t_ms": 3738, "type": "coop_stats"}
+{"epoch": 9, "node": "n1", "t_ms": 3738, "type": "snapshot_held"}
+{"epoch": 9, "node": "n2", "t_ms": 3739, "type": "checkpoint_finalized"}
+{"epoch": 9, "node": "n2", "t_ms": 3739, "type": "vote", "voter": "n2"}
+{"epoch": 9, "node": "n2", "t_ms": 3739, "type": "vote", "voter": "n1"}
+{"epoch": 9, "node": "n2", "t_ms": 3739, "type": "vote", "voter": "n3"}
+{"epoch": 10, "node": "n2", "t_ms": 3739, "type": "vote", "voter": "n2"}
+{"epoch": 10, "node": "n2", "t_ms": 3739, "type": "vote", "voter": "n1"}
+{"epoch": 10, "node": "n2", "t_ms": 3739, "type": "vote", "voter": "n3"}
+{"batch_checks": 0, "cids": 16, "evidence_checks": 0, "node": "n2", "record_checks": 2, "share_checks": 10, "signs": 5, "t_ms": 3739, "type": "coop_stats"}
+{"epoch": 9, "node": "n2", "t_ms": 3739, "type": "snapshot_held"}
+{"node": "n3", "t_ms": 3739, "type": "peer_left"}
+{"checked": false, "cid": "bafyreihtepq7ylo", "node": "n2", "state": "received", "t_ms": 3962, "type": "coop_decision"}
+{"batch_checks": 0, "cids": 17, "evidence_checks": 0, "node": "n2", "record_checks": 2, "share_checks": 10, "signs": 5, "t_ms": 3962, "type": "coop_stats"}
+{"node": "n3", "t_ms": 3962, "type": "peer_joined"}
+{"epoch": 9, "node": "n3", "t_ms": 3963, "type": "checkpoint_finalized"}
+{"epoch": 9, "node": "n3", "t_ms": 3963, "type": "vote", "voter": "n2"}
+{"epoch": 9, "node": "n3", "t_ms": 3963, "type": "vote", "voter": "n1"}
+{"epoch": 9, "node": "n3", "t_ms": 3963, "type": "vote", "voter": "n3"}
+{"epoch": 10, "node": "n3", "t_ms": 3963, "type": "vote", "voter": "n2"}
+{"epoch": 10, "node": "n3", "t_ms": 3963, "type": "vote", "voter": "n1"}
+{"epoch": 10, "node": "n3", "t_ms": 3963, "type": "vote", "voter": "n3"}
+{"batch_checks": 0, "cids": 10, "evidence_checks": 0, "node": "n3", "record_checks": 0, "share_checks": 0, "signs": 1, "t_ms": 3963, "type": "coop_stats"}
+{"epoch": 9, "node": "n3", "t_ms": 3963, "type": "snapshot_held"}
+{"epoch": 10, "node": "n1", "t_ms": 4274, "type": "checkpoint_finalized"}
+{"epoch": 11, "node": "n1", "t_ms": 4274, "type": "vote", "voter": "n2"}
+{"epoch": 11, "node": "n1", "t_ms": 4274, "type": "vote", "voter": "n1"}
+{"epoch": 11, "node": "n1", "t_ms": 4274, "type": "vote", "voter": "n3"}
+{"epoch": 10, "node": "n2", "t_ms": 4275, "type": "checkpoint_finalized"}
+{"epoch": 11, "node": "n2", "t_ms": 4275, "type": "vote", "voter": "n2"}
+{"epoch": 11, "node": "n2", "t_ms": 4275, "type": "vote", "voter": "n1"}
+{"epoch": 11, "node": "n2", "t_ms": 4275, "type": "vote", "voter": "n3"}
+{"epoch": 10, "node": "n3", "t_ms": 4275, "type": "checkpoint_finalized"}
+{"epoch": 11, "node": "n3", "t_ms": 4275, "type": "vote", "voter": "n2"}
+{"epoch": 11, "node": "n3", "t_ms": 4275, "type": "vote", "voter": "n1"}
+{"epoch": 11, "node": "n3", "t_ms": 4275, "type": "vote", "voter": "n3"}
+{"epoch": 11, "node": "n1", "t_ms": 4581, "type": "checkpoint_finalized"}
+{"epoch": 12, "node": "n1", "t_ms": 4581, "type": "vote", "voter": "n2"}
+{"epoch": 12, "node": "n1", "t_ms": 4581, "type": "vote", "voter": "n1"}
+{"epoch": 12, "node": "n1", "t_ms": 4581, "type": "vote", "voter": "n3"}
+{"batch_checks": 0, "cids": 16, "evidence_checks": 0, "node": "n1", "record_checks": 16, "share_checks": 12, "signs": 6, "t_ms": 4581, "type": "coop_stats"}
+{"epoch": 12, "node": "n1", "t_ms": 4581, "type": "snapshot_held"}
+{"epoch": 11, "node": "n2", "t_ms": 4582, "type": "checkpoint_finalized"}
+{"epoch": 12, "node": "n2", "t_ms": 4582, "type": "vote", "voter": "n2"}
+{"epoch": 12, "node": "n2", "t_ms": 4582, "type": "vote", "voter": "n1"}
+{"epoch": 12, "node": "n2", "t_ms": 4582, "type": "vote", "voter": "n3"}
+{"batch_checks": 0, "cids": 17, "evidence_checks": 0, "node": "n2", "record_checks": 16, "share_checks": 12, "signs": 6, "t_ms": 4582, "type": "coop_stats"}
+{"epoch": 12, "node": "n2", "t_ms": 4582, "type": "snapshot_held"}
+{"epoch": 11, "node": "n3", "t_ms": 4583, "type": "checkpoint_finalized"}
+{"epoch": 12, "node": "n3", "t_ms": 4583, "type": "vote", "voter": "n2"}
+{"epoch": 12, "node": "n3", "t_ms": 4583, "type": "vote", "voter": "n1"}
+{"epoch": 12, "node": "n3", "t_ms": 4583, "type": "vote", "voter": "n3"}
+{"batch_checks": 0, "cids": 10, "evidence_checks": 0, "node": "n3", "record_checks": 0, "share_checks": 2, "signs": 2, "t_ms": 4583, "type": "coop_stats"}
+{"epoch": 12, "node": "n3", "t_ms": 4583, "type": "snapshot_held"}
+{"epoch": 12, "node": "n1", "t_ms": 4889, "type": "checkpoint_finalized"}
+{"epoch": 13, "node": "n1", "t_ms": 4889, "type": "vote", "voter": "n2"}
+{"epoch": 13, "node": "n1", "t_ms": 4889, "type": "vote", "voter": "n1"}
+{"epoch": 13, "node": "n1", "t_ms": 4889, "type": "vote", "voter": "n3"}
+{"epoch": 12, "node": "n2", "t_ms": 4890, "type": "checkpoint_finalized"}
+{"epoch": 13, "node": "n2", "t_ms": 4890, "type": "vote", "voter": "n2"}
+{"epoch": 13, "node": "n2", "t_ms": 4890, "type": "vote", "voter": "n1"}
+{"epoch": 13, "node": "n2", "t_ms": 4890, "type": "vote", "voter": "n3"}
+{"epoch": 12, "node": "n3", "t_ms": 4890, "type": "checkpoint_finalized"}
+{"epoch": 13, "node": "n3", "t_ms": 4891, "type": "vote", "voter": "n2"}
+{"epoch": 13, "node": "n3", "t_ms": 4891, "type": "vote", "voter": "n1"}
+{"epoch": 13, "node": "n3", "t_ms": 4891, "type": "vote", "voter": "n3"}
+{"checked": false, "cid": "bafyreib4cnl3wkp", "node": "n3", "state": "received", "t_ms": 5198, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreicwhwosdg5", "node": "n3", "state": "received", "t_ms": 5198, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreie2b3l7a22", "node": "n3", "state": "received", "t_ms": 5198, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreifscuad2gj", "node": "n3", "state": "received", "t_ms": 5198, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreig6hple7ju", "node": "n3", "state": "received", "t_ms": 5198, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreignhucuz3k", "node": "n3", "state": "received", "t_ms": 5198, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreihjqtvouho", "node": "n3", "state": "received", "t_ms": 5198, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreihlesvzh64", "node": "n3", "state": "received", "t_ms": 5198, "type": "coop_decision"}
+{"checked": false, "cid": "bafyreihtepq7ylo", "node": "n3", "state": "received", "t_ms": 5198, "type": "coop_decision"}
+{"batch_checks": 0, "cids": 25, "evidence_checks": 0, "node": "n3", "record_checks": 0, "share_checks": 2, "signs": 2, "t_ms": 5198, "type": "coop_stats"}
+{"epoch": 13, "node": "n1", "t_ms": 5504, "type": "checkpoint_finalized"}
+{"epoch": 14, "node": "n1", "t_ms": 5504, "type": "vote", "voter": "n2"}
+{"epoch": 14, "node": "n1", "t_ms": 5504, "type": "vote", "voter": "n1"}
+{"epoch": 14, "node": "n1", "t_ms": 5504, "type": "vote", "voter": "n3"}
+{"epoch": 13, "node": "n2", "t_ms": 5505, "type": "checkpoint_finalized"}
+{"epoch": 14, "node": "n2", "t_ms": 5505, "type": "vote", "voter": "n2"}
+{"epoch": 14, "node": "n2", "t_ms": 5505, "type": "vote", "voter": "n1"}
+{"epoch": 14, "node": "n2", "t_ms": 5505, "type": "vote", "voter": "n3"}
+{"epoch": 13, "node": "n3", "t_ms": 5506, "type": "checkpoint_finalized"}
+{"epoch": 14, "node": "n3", "t_ms": 5506, "type": "vote", "voter": "n2"}
+{"epoch": 14, "node": "n3", "t_ms": 5506, "type": "vote", "voter": "n1"}
+{"epoch": 14, "node": "n3", "t_ms": 5506, "type": "vote", "voter": "n3"}
+{"epoch": 14, "node": "n1", "t_ms": 5812, "type": "checkpoint_finalized"}
+{"epoch": 15, "node": "n1", "t_ms": 5812, "type": "vote", "voter": "n2"}
+{"epoch": 15, "node": "n1", "t_ms": 5812, "type": "vote", "voter": "n1"}
+{"epoch": 15, "node": "n1", "t_ms": 5812, "type": "vote", "voter": "n3"}
+{"batch_checks": 0, "cids": 16, "evidence_checks": 0, "node": "n1", "record_checks": 16, "share_checks": 14, "signs": 8, "t_ms": 5812, "type": "coop_stats"}
+{"epoch": 15, "node": "n1", "t_ms": 5812, "type": "snapshot_held"}
+{"epoch": 14, "node": "n2", "t_ms": 5813, "type": "checkpoint_finalized"}
+{"epoch": 15, "node": "n2", "t_ms": 5813, "type": "vote", "voter": "n2"}
+{"epoch": 15, "node": "n2", "t_ms": 5813, "type": "vote", "voter": "n1"}
+{"epoch": 15, "node": "n2", "t_ms": 5813, "type": "vote", "voter": "n3"}
+{"batch_checks": 0, "cids": 17, "evidence_checks": 0, "node": "n2", "record_checks": 17, "share_checks": 14, "signs": 8, "t_ms": 5813, "type": "coop_stats"}
+{"epoch": 15, "node": "n2", "t_ms": 5813, "type": "snapshot_held"}
+{"epoch": 14, "node": "n3", "t_ms": 5813, "type": "checkpoint_finalized"}
+{"epoch": 15, "node": "n3", "t_ms": 5813, "type": "vote", "voter": "n2"}
+{"epoch": 15, "node": "n3", "t_ms": 5813, "type": "vote", "voter": "n1"}
+{"epoch": 15, "node": "n3", "t_ms": 5813, "type": "vote", "voter": "n3"}
+{"batch_checks": 0, "cids": 25, "evidence_checks": 0, "node": "n3", "record_checks": 0, "share_checks": 4, "signs": 3, "t_ms": 5813, "type": "coop_stats"}
+{"epoch": 15, "node": "n3", "t_ms": 5813, "type": "snapshot_held"}
+{"epoch": 15, "node": "n1", "t_ms": 6118, "type": "checkpoint_finalized"}
+{"epoch": 16, "node": "n1", "t_ms": 6118, "type": "vote", "voter": "n2"}
+{"epoch": 16, "node": "n1", "t_ms": 6118, "type": "vote", "voter": "n1"}
+{"epoch": 16, "node": "n1", "t_ms": 6118, "type": "vote", "voter": "n3"}
+{"epoch": 15, "node": "n2", "t_ms": 6119, "type": "checkpoint_finalized"}
+{"epoch": 16, "node": "n2", "t_ms": 6119, "type": "vote", "voter": "n2"}
+{"epoch": 16, "node": "n2", "t_ms": 6119, "type": "vote", "voter": "n1"}
+{"epoch": 16, "node": "n2", "t_ms": 6119, "type": "vote", "voter": "n3"}
+{"epoch": 15, "node": "n3", "t_ms": 6119, "type": "checkpoint_finalized"}
+{"epoch": 16, "node": "n3", "t_ms": 6119, "type": "vote", "voter": "n2"}
+{"epoch": 16, "node": "n3", "t_ms": 6119, "type": "vote", "voter": "n1"}
+{"epoch": 16, "node": "n3", "t_ms": 6119, "type": "vote", "voter": "n3"}
+{"epoch": 16, "node": "n1", "t_ms": 6733, "type": "checkpoint_finalized"}
+{"epoch": 17, "node": "n1", "t_ms": 6733, "type": "vote", "voter": "n2"}
+{"epoch": 17, "node": "n1", "t_ms": 6733, "type": "vote", "voter": "n1"}
+{"epoch": 17, "node": "n1", "t_ms": 6733, "type": "vote", "voter": "n3"}
+{"batch_checks": 0, "cids": 16, "evidence_checks": 0, "node": "n1", "record_checks": 16, "share_checks": 16, "signs": 9, "t_ms": 6733, "type": "coop_stats"}
+{"epoch": 16, "node": "n2", "t_ms": 6734, "type": "checkpoint_finalized"}
+{"epoch": 17, "node": "n2", "t_ms": 6734, "type": "vote", "voter": "n2"}
+{"epoch": 17, "node": "n2", "t_ms": 6734, "type": "vote", "voter": "n1"}
+{"epoch": 17, "node": "n2", "t_ms": 6734, "type": "vote", "voter": "n3"}
+{"batch_checks": 0, "cids": 17, "evidence_checks": 0, "node": "n2", "record_checks": 17, "share_checks": 16, "signs": 10, "t_ms": 6734, "type": "coop_stats"}
+{"epoch": 16, "node": "n3", "t_ms": 6735, "type": "checkpoint_finalized"}
+{"epoch": 17, "node": "n3", "t_ms": 6735, "type": "vote", "voter": "n2"}
+{"epoch": 17, "node": "n3", "t_ms": 6735, "type": "vote", "voter": "n1"}
+{"epoch": 17, "node": "n3", "t_ms": 6735, "type": "vote", "voter": "n3"}
+{"batch_checks": 0, "cids": 25, "evidence_checks": 0, "node": "n3", "record_checks": 0, "share_checks": 6, "signs": 4, "t_ms": 6735, "type": "coop_stats"}
+{"epoch": 17, "node": "n1", "t_ms": 7041, "type": "checkpoint_finalized"}
+{"epoch": 18, "node": "n1", "t_ms": 7041, "type": "vote", "voter": "n2"}
+{"epoch": 18, "node": "n1", "t_ms": 7041, "type": "vote", "voter": "n1"}
+{"epoch": 18, "node": "n1", "t_ms": 7041, "type": "vote", "voter": "n3"}
+{"epoch": 18, "node": "n1", "t_ms": 7041, "type": "snapshot_held"}
+{"epoch": 17, "node": "n2", "t_ms": 7042, "type": "checkpoint_finalized"}
+{"epoch": 18, "node": "n2", "t_ms": 7042, "type": "vote", "voter": "n2"}
+{"epoch": 18, "node": "n2", "t_ms": 7042, "type": "vote", "voter": "n1"}
+{"epoch": 18, "node": "n2", "t_ms": 7042, "type": "vote", "voter": "n3"}
+{"epoch": 18, "node": "n2", "t_ms": 7042, "type": "snapshot_held"}
+{"epoch": 17, "node": "n3", "t_ms": 7042, "type": "checkpoint_finalized"}
+{"epoch": 18, "node": "n3", "t_ms": 7042, "type": "vote", "voter": "n2"}
+{"epoch": 18, "node": "n3", "t_ms": 7042, "type": "vote", "voter": "n1"}
+{"epoch": 18, "node": "n3", "t_ms": 7042, "type": "vote", "voter": "n3"}
+{"epoch": 18, "node": "n3", "t_ms": 7042, "type": "snapshot_held"}
+{"epoch": 18, "node": "n1", "t_ms": 7348, "type": "checkpoint_finalized"}
+{"epoch": 19, "node": "n1", "t_ms": 7348, "type": "vote", "voter": "n2"}
+{"epoch": 19, "node": "n1", "t_ms": 7348, "type": "vote", "voter": "n1"}
+{"epoch": 19, "node": "n1", "t_ms": 7348, "type": "vote", "voter": "n3"}
+{"epoch": 18, "node": "n2", "t_ms": 7349, "type": "checkpoint_finalized"}
+{"epoch": 19, "node": "n2", "t_ms": 7349, "type": "vote", "voter": "n2"}
+{"epoch": 19, "node": "n2", "t_ms": 7349, "type": "vote", "voter": "n1"}
+{"epoch": 19, "node": "n2", "t_ms": 7349, "type": "vote", "voter": "n3"}
+{"epoch": 18, "node": "n3", "t_ms": 7350, "type": "checkpoint_finalized"}
+{"epoch": 19, "node": "n3", "t_ms": 7350, "type": "vote", "voter": "n2"}
+{"epoch": 19, "node": "n3", "t_ms": 7350, "type": "vote", "voter": "n1"}
+{"epoch": 19, "node": "n3", "t_ms": 7350, "type": "vote", "voter": "n3"}
+{"epoch": 20, "node": "n1", "t_ms": 7654, "type": "vote", "voter": "n1"}
+{"batch_checks": 0, "cids": 16, "evidence_checks": 0, "node": "n1", "record_checks": 16, "share_checks": 18, "signs": 10, "t_ms": 7654, "type": "coop_stats"}
+{"epoch": 20, "node": "n2", "t_ms": 7654, "type": "vote", "voter": "n2"}
+{"epoch": 20, "node": "n2", "t_ms": 7655, "type": "vote", "voter": "n1"}
+{"batch_checks": 0, "cids": 17, "evidence_checks": 0, "node": "n2", "record_checks": 17, "share_checks": 18, "signs": 11, "t_ms": 7655, "type": "coop_stats"}
+{"epoch": 20, "node": "n3", "t_ms": 7655, "type": "vote", "voter": "n3"}
+{"batch_checks": 0, "cids": 25, "evidence_checks": 0, "node": "n3", "record_checks": 10, "share_checks": 8, "signs": 5, "t_ms": 7655, "type": "coop_stats"}
+{"epoch": 19, "node": "n1", "t_ms": 7961, "type": "checkpoint_finalized"}
+{"epoch": 20, "node": "n1", "t_ms": 7961, "type": "vote", "voter": "n2"}
+{"epoch": 20, "node": "n1", "t_ms": 7961, "type": "vote", "voter": "n3"}
+{"epoch": 19, "node": "n2", "t_ms": 7962, "type": "checkpoint_finalized"}
+{"epoch": 20, "node": "n2", "t_ms": 7962, "type": "vote", "voter": "n3"}
+{"epoch": 19, "node": "n3", "t_ms": 7963, "type": "checkpoint_finalized"}
+{"epoch": 20, "node": "n3", "t_ms": 7963, "type": "vote", "voter": "n2"}
+{"epoch": 20, "node": "n3", "t_ms": 7963, "type": "vote", "voter": "n1"}
+{"epoch": 20, "node": "n1", "t_ms": 8269, "type": "checkpoint_finalized"}
+{"epoch": 21, "node": "n1", "t_ms": 8269, "type": "vote", "voter": "n2"}
+{"epoch": 21, "node": "n1", "t_ms": 8269, "type": "vote", "voter": "n1"}
+{"epoch": 21, "node": "n1", "t_ms": 8269, "type": "vote", "voter": "n3"}
+{"epoch": 21, "node": "n1", "t_ms": 8269, "type": "snapshot_held"}
+{"epoch": 20, "node": "n2", "t_ms": 8270, "type": "checkpoint_finalized"}
+{"epoch": 21, "node": "n2", "t_ms": 8270, "type": "vote", "voter": "n2"}
+{"epoch": 21, "node": "n2", "t_ms": 8270, "type": "vote", "voter": "n1"}
+{"epoch": 21, "node": "n2", "t_ms": 8270, "type": "vote", "voter": "n3"}
+{"epoch": 21, "node": "n2", "t_ms": 8270, "type": "snapshot_held"}
+{"epoch": 20, "node": "n3", "t_ms": 8271, "type": "checkpoint_finalized"}
+{"epoch": 21, "node": "n3", "t_ms": 8271, "type": "vote", "voter": "n2"}
+{"epoch": 21, "node": "n3", "t_ms": 8271, "type": "vote", "voter": "n1"}
+{"epoch": 21, "node": "n3", "t_ms": 8271, "type": "vote", "voter": "n3"}
+{"epoch": 21, "node": "n3", "t_ms": 8271, "type": "snapshot_held"}
+{"epoch": 21, "node": "n1", "t_ms": 8574, "type": "checkpoint_finalized"}
+{"epoch": 22, "node": "n1", "t_ms": 8574, "type": "vote", "voter": "n2"}
+{"epoch": 22, "node": "n1", "t_ms": 8574, "type": "vote", "voter": "n1"}
+{"epoch": 22, "node": "n1", "t_ms": 8574, "type": "vote", "voter": "n3"}
+{"batch_checks": 0, "cids": 16, "evidence_checks": 0, "node": "n1", "record_checks": 16, "share_checks": 20, "signs": 11, "t_ms": 8574, "type": "coop_stats"}
+{"epoch": 21, "node": "n2", "t_ms": 8575, "type": "checkpoint_finalized"}
+{"epoch": 22, "node": "n2", "t_ms": 8575, "type": "vote", "voter": "n2"}
+{"epoch": 22, "node": "n2", "t_ms": 8575, "type": "vote", "voter": "n1"}
+{"epoch": 22, "node": "n2", "t_ms": 8575, "type": "vote", "voter": "n3"}
+{"batch_checks": 0, "cids": 17, "evidence_checks": 0, "node": "n2", "record_checks": 17, "share_checks": 20, "signs": 12, "t_ms": 8575, "type": "coop_stats"}
+{"epoch": 21, "node": "n3", "t_ms": 8576, "type": "checkpoint_finalized"}
+{"epoch": 22, "node": "n3", "t_ms": 8576, "type": "vote", "voter": "n2"}
+{"epoch": 22, "node": "n3", "t_ms": 8576, "type": "vote", "voter": "n1"}
+{"epoch": 22, "node": "n3", "t_ms": 8576, "type": "vote", "voter": "n3"}
+{"batch_checks": 0, "cids": 25, "evidence_checks": 0, "node": "n3", "record_checks": 25, "share_checks": 10, "signs": 6, "t_ms": 8576, "type": "coop_stats"}
+{"epoch": 22, "node": "n1", "t_ms": 8877, "type": "checkpoint_finalized"}
+{"epoch": 23, "node": "n1", "t_ms": 8877, "type": "vote", "voter": "n2"}
+{"epoch": 23, "node": "n1", "t_ms": 8877, "type": "vote", "voter": "n1"}
+{"epoch": 23, "node": "n1", "t_ms": 8877, "type": "vote", "voter": "n3"}
+{"epoch": 22, "node": "n2", "t_ms": 8878, "type": "checkpoint_finalized"}
+{"epoch": 23, "node": "n2", "t_ms": 8879, "type": "vote", "voter": "n2"}
+{"epoch": 23, "node": "n2", "t_ms": 8879, "type": "vote", "voter": "n1"}
+{"epoch": 23, "node": "n2", "t_ms": 8879, "type": "vote", "voter": "n3"}
+{"epoch": 22, "node": "n3", "t_ms": 8880, "type": "checkpoint_finalized"}
+{"epoch": 23, "node": "n3", "t_ms": 8880, "type": "vote", "voter": "n2"}
+{"epoch": 23, "node": "n3", "t_ms": 8880, "type": "vote", "voter": "n1"}
+{"epoch": 23, "node": "n3", "t_ms": 8880, "type": "vote", "voter": "n3"}
