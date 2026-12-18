@@ -21,7 +21,8 @@ timing.) Per hot path it reports
 Hot paths: canonical encode / decode / CID, signature verify (one arrival and the same
 signatures arriving three times), attestation ingest and ``knit-finalize`` over the node's
 wire handlers (#389), Erlay reconcile (#399), feed validation, Knit validation, applying
-received Knits, and signing a feed head.
+received Knits, and signing: a feed head, the two signatures of a Knit (``AccountNode``),
+a witness debit attestation (``DebitWitness``) and a fabric record message (``FabricNode``).
 
 Stdlib only, apart from the package itself. Timings never gate CI; a smoke test only checks
 that the script still runs on tiny workloads.
@@ -48,6 +49,7 @@ from knitweb.ledger import knitweb as kw  # noqa: E402
 from knitweb.ledger.finality import DebitWitness, FinalityPolicy  # noqa: E402
 from knitweb.ledger.knit import build as build_knit, sign_from, sign_to  # noqa: E402
 from knitweb.ledger.node import AccountNode  # noqa: E402
+from knitweb.fabric.node import FabricNode  # noqa: E402
 from knitweb.p2p import AsyncioP2PNode  # noqa: E402
 from knitweb.p2p import reconcile  # noqa: E402
 from knitweb.p2p.wire import attestation_to_record, knit_to_record  # noqa: E402
@@ -297,6 +299,53 @@ def path_feed_append(args, rng):
     return setup, run
 
 
+def path_account_sign(args, rng):
+    """The sender and receiver signature of a Knit, through ``AccountNode.propose`` / ``accept``."""
+    s_priv, s_pub = _keypair(2000)
+    r_priv, r_pub = _keypair(2001)
+
+    def setup():
+        return AccountNode(priv=s_priv, pub=s_pub), AccountNode(priv=r_priv, pub=r_pub)
+
+    def run(state):
+        sender, receiver = state
+        for i in range(args.attestations):  # two signatures per Knit
+            receiver.accept(sender.propose(r_pub, "PLS", 1 + i % 7, 1_700_000_000 + i))
+
+    return setup, run
+
+
+def path_witness_sign(args, rng):
+    """One debit attestation per sender nonce, signed by a ``DebitWitness`` (no Knit checks)."""
+    _, s_pub = _keypair(2000)
+    _, r_pub = _keypair(2001)
+    w_priv, _ = _keypair(3000)
+
+    def setup():
+        return DebitWitness(w_priv, genesis={s_pub: {"PLS": 10**9}})
+
+    def run(w):
+        for i in range(args.attestations):
+            w.debit(s_pub, w.network, i, f"bench:subject:{i}", "PLS", 1, to_pub=r_pub)
+
+    return setup, run
+
+
+def path_fabric_sign(args, rng):
+    """The signed ``fabric-record`` message a ``FabricNode`` builds for each record it weaves."""
+    records = make_records(args.attestations, rng)
+    priv, _ = _keypair(4002)
+
+    def setup():
+        return FabricNode(priv=priv)
+
+    def run(node):
+        for r in records:
+            node._signed_record_msg(r)
+
+    return setup, run
+
+
 PATHS = [
     ("canonical.encode", path_encode, "records"),
     ("canonical.decode", path_decode, "records"),
@@ -310,6 +359,9 @@ PATHS = [
     ("AccountNode.apply_received", path_knit_apply, "attestations"),
     ("knit-finalize ingest (wire handler)", path_knit_finalize, "attestations"),
     ("Feed.append (sign head each)", path_feed_append, None),
+    ("AccountNode.propose + accept (2 signatures)", path_account_sign, "attestations"),
+    ("DebitWitness.debit (sign each)", path_witness_sign, "attestations"),
+    ("FabricNode signed record message", path_fabric_sign, "attestations"),
 ]
 
 
