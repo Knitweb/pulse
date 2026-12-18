@@ -213,6 +213,50 @@ sync, equivocation gossip, PEX, and a two-party Knit (payment) handshake.
   A repeated or re-signed attestation returns `"duplicate"` and counts once.
   How a witness learns of a debit is unchanged (`DebitWitness`).
 
+### Running a node (`pulse node`)
+
+`pulse node --wallet w.cbor --listen 127.0.0.1:9100` runs `run_node` from
+`app/cli.py`, an `AsyncioP2PNode` over the wallet. It autosaves the wallet when
+its state changes. How it settles is set by `NodeConfig`. Flags override
+environment variables.
+
+| Flag | Environment variable | Default | Effect |
+|---|---|---|---|
+| `--witness KEY` (repeatable) | `PULSE_WITNESSES` (comma-separated) | none | Trusted witness public keys. Lowercase compressed secp256k1 hex. |
+| `--witness-quorum N` | `PULSE_WITNESS_QUORUM` | ⌊2n/3⌋+1 | Witness attestations needed to confirm a received Knit. |
+| `--attestations-required K` | `PULSE_ATTESTATIONS_REQUIRED` | 1 | Independent owners needed to release a reward escrowed in this node's treasury. |
+| `--delegation PATH` | `PULSE_DELEGATION` | none | An owner-signed `node-delegation` (JSON) for the wallet's key. |
+
+- **Witnesses.** With witness keys set, a received Knit stays pending until
+  `attestation` messages from a quorum of those keys arrive. It is then
+  confirmed and spendable.
+  - Without witness keys, received credit stays pending.
+  - No witness set is trusted by default, because trusting arbitrary keys
+    would confirm anything.
+- **Treasury.** Every daemon holds a `Treasury`. A reward escrowed in it is
+  released by work attestations from `K` owners that differ from both the
+  consumer's owner and the worker's owner.
+- **Delegation.** At start, the daemon signs its `node-profile` naming the
+  delegation, and it fails to start if the delegation is not valid for its key.
+  - Its outgoing attestations then carry the profile and the delegation, so
+    receivers can resolve its owner.
+  - When this daemon is the worker, it knows its own owner.
+  - An owner creates a delegation with
+    `knitweb.p2p.owner.delegation_record(owner_priv, node_pub, not_before=…, expires=…)`
+    (times in ms) and saves it as JSON.
+- **Invalid settings.** A malformed key, an out-of-range quorum or an invalid
+  delegation stops the daemon at start.
+
+**Limits.**
+- No daemon command creates escrow yet. A caller mints into
+  `p2p.treasury` (`run_node(..., on_start=...)` gives access to the live node).
+- Escrowed rewards and kept attestations live in memory, so a restart drops
+  them.
+- The owners of a job's consumer and worker must be known before the
+  attestation that would release it arrives. They come from attestation riders
+  or a local `learn_owner` call. An attestation that arrives earlier stays kept,
+  and nothing retries it.
+
 ### FabricNode (`fabric/node.py`)
 
 The smallest useful "live Web" peer (issue #9): it owns a fabric `Web`, signs

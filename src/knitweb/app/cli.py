@@ -6,8 +6,9 @@ Turns the proven library into something a user can actually run:
   * ``knitweb address --wallet w.cbor``    show its PLS address + public key
   * ``knitweb balance --wallet w.cbor``    show its balance
   * ``knitweb node --wallet w.cbor --listen 127.0.0.1:9100``
-                                            run a node daemon (serves feed sync +
-                                            accepts incoming Knits over the wire)
+                                            run a node daemon (serves feed sync,
+                                            accepts incoming Knits and attestations
+                                            over the wire; see :class:`NodeConfig`)
   * ``knitweb pay --wallet w.cbor --peer 127.0.0.1:9100 --to <pubhex> --amount 5``
                                             send PLS to a running peer
 
@@ -24,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 import os
@@ -33,16 +35,19 @@ from urllib.error import URLError
 from urllib.request import urlopen
 
 from .. import sdk, store
-from ..core import canonical
+from ..core import canonical, crypto
 from ..edge.runtime import EdgeBundle
 from ..fabric.web import Web, Edge
 from ..core.pulse import Pulse, Beat
 from ..lens import KnitwebLensAdapter
+from ..ledger.finality import FinalityPolicy
 from ..ledger.node import AccountNode
 from ..p2p.node import AsyncioP2PNode, PeerAddress
+from ..p2p.owner import profile_record
+from ..token.mint import Treasury
 
 __all__ = [
-    "main", "cmd_wallet_new", "cmd_address", "cmd_balance", "cmd_pay", "run_node",
+    "main", "cmd_wallet_new", "cmd_address", "cmd_balance", "cmd_pay", "run_node", "NodeConfig",
     "cmd_identity_create", "cmd_page_publish", "cmd_peer_status", "cmd_host_status",
     "cmd_compile", "cmd_verify_bundle", "cmd_edge_load", "cmd_lens_digest",
 ]
@@ -300,6 +305,87 @@ async def _autosave_loop(
             pass
 
 
+def _env_int(environ, name: str) -> int | None:
+    value = environ.get(name, "").strip()
+    if not value:
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        raise ValueError(f"{name} must be an integer, got {value!r}") from None
+
+
+@dataclass(frozen=True)
+class NodeConfig:
+    """Settlement settings of the node daemon. Flags override ``PULSE_*`` env vars.
+
+    * ``witnesses`` (``--witness``, ``PULSE_WITNESSES`` comma-separated): trusted witness
+      public keys. A received Knit is confirmed once ``witness_quorum``
+      (``--witness-quorum``, ``PULSE_WITNESS_QUORUM``; default ⌊2n/3⌋+1) of them attest the
+      sender's debit. With no witnesses, received credit stays pending.
+    * ``attestations_required`` (``--attestations-required``,
+      ``PULSE_ATTESTATIONS_REQUIRED``; default 1): independent owners whose work attestations
+      release a reward escrowed in this daemon's treasury.
+    * ``delegation`` (``--delegation``, ``PULSE_DELEGATION``): path to an owner-signed
+      ``node-delegation`` (JSON) for the wallet's key. The daemon then signs its node
+      profile, so its work attestations carry its owner.
+
+    Invalid values raise ``ValueError`` here, so the daemon does not start with them.
+    """
+
+    witnesses: tuple[str, ...] = ()
+    witness_quorum: int | None = None
+    attestations_required: int = 1
+    delegation: str | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "witnesses", tuple(self.witnesses))
+        for key in self.witnesses:
+            crypto.address(key)  # raises unless lowercase 33-byte compressed hex
+        if self.witness_quorum is not None and not self.witnesses:
+            raise ValueError("a witness quorum needs witness keys")
+        self.finality()  # checks the quorum bounds
+        k = self.attestations_required
+        if not isinstance(k, int) or isinstance(k, bool) or k < 1:
+            raise ValueError("attestations_required must be an integer >= 1")
+
+    @classmethod
+    def from_env(cls, environ=None, **flags) -> "NodeConfig":
+        """Read ``PULSE_*`` from ``environ`` (default ``os.environ``); non-None ``flags`` win."""
+        environ = os.environ if environ is None else environ
+        values = {
+            "witnesses": tuple(
+                k.strip() for k in environ.get("PULSE_WITNESSES", "").split(",") if k.strip()
+            ),
+            "witness_quorum": _env_int(environ, "PULSE_WITNESS_QUORUM"),
+            "attestations_required": _env_int(environ, "PULSE_ATTESTATIONS_REQUIRED"),
+            "delegation": environ.get("PULSE_DELEGATION") or None,
+        }
+        values.update({k: v for k, v in flags.items() if v is not None})
+        return cls(**{k: v for k, v in values.items() if v is not None})
+
+    def finality(self) -> FinalityPolicy | None:
+        """The witness policy, or ``None`` when no witnesses are configured."""
+        if not self.witnesses:
+            return None
+        return FinalityPolicy(frozenset(self.witnesses), self.witness_quorum)
+
+
+def _attach_owner(p2p: AsyncioP2PNode, delegation_path: str) -> str:
+    """Sign this node's profile naming the delegation; return the owner DID. Raises if invalid."""
+    with open(delegation_path, encoding="utf-8") as fh:
+        delegation = json.load(fh)
+    now_ms = time.time_ns() // 1_000_000
+    profile = profile_record(p2p.account.priv, delegation, created_at=now_ms)
+    owner = p2p.learn_owner(profile, delegation, now_ms=now_ms)
+    if owner is None:
+        raise ValueError(
+            f"{delegation_path}: not a valid owner delegation for this wallet's key right now"
+        )
+    p2p.profile, p2p.delegation = profile, delegation
+    return owner
+
+
 async def run_node(
     path: str,
     listen: tuple[str, int],
@@ -307,6 +393,8 @@ async def run_node(
     ready: "asyncio.Event | None" = None,
     stop: "asyncio.Event | None" = None,
     autosave_poll_s: float = 2.0,
+    config: NodeConfig | None = None,
+    on_start=None,
 ) -> AsyncioP2PNode:
     """Run a node daemon: serve feed sync + accept incoming Knits until ``stop``.
 
@@ -315,11 +403,26 @@ async def run_node(
     — an autosave loop snapshots the node whenever a Knit changes its braid head, so a
     crash loses at most ``autosave_poll_s`` of activity rather than everything since
     startup — plus a final snapshot on clean shutdown.
+
+    Settlement follows ``config`` (default: :meth:`NodeConfig.from_env`): the witness set
+    that confirms received Knits, and the treasury that releases escrowed rewards on
+    work attestations. ``on_start(p2p)`` is called once the node listens, before ``ready``.
     """
+    config = NodeConfig.from_env() if config is None else config
     node = store.load_node(path)
-    p2p = AsyncioP2PNode(account=node, host=listen[0], port=listen[1])
+    node.finality = config.finality()
+    treasury = Treasury(attestations_required=config.attestations_required)
+    p2p = AsyncioP2PNode(account=node, host=listen[0], port=listen[1], treasury=treasury)
+    owner = _attach_owner(p2p, config.delegation) if config.delegation else None
     await p2p.start()
     print(f"knitweb node {node.address} listening on {p2p.host}:{p2p.port}")
+    if node.finality is None:
+        print("  received credit stays pending: no witnesses configured")
+    else:
+        print(f"  witnesses: {len(config.witnesses)}, quorum {node.finality.required}")
+    print(f"  owner: {owner or 'unknown (no delegation)'}")
+    if on_start is not None:
+        on_start(p2p)
     if ready is not None:
         ready.set()
     stop = stop or asyncio.Event()
@@ -505,6 +608,15 @@ def _build_parser() -> argparse.ArgumentParser:
     n = sub.add_parser("node", help="run a node daemon")
     n.add_argument("--wallet", required=True)
     n.add_argument("--listen", default="127.0.0.1:9100")
+    n.add_argument("--witness", action="append", default=None,
+                   help="trusted witness public key (repeatable; env PULSE_WITNESSES)")
+    n.add_argument("--witness-quorum", type=int, default=None,
+                   help="witness attestations needed (default 2n/3+1; env PULSE_WITNESS_QUORUM)")
+    n.add_argument("--attestations-required", type=int, default=None,
+                   help="independent owners to release an escrowed reward "
+                        "(default 1; env PULSE_ATTESTATIONS_REQUIRED)")
+    n.add_argument("--delegation", default=None,
+                   help="owner-signed node-delegation JSON for this wallet (env PULSE_DELEGATION)")
 
     pay = sub.add_parser("pay", help="send PLS to a running peer")
     pay.add_argument("--wallet", required=True)
@@ -584,7 +696,16 @@ def main(argv: list[str] | None = None) -> int:
         confirmed = cmd_balance(args.wallet, args.symbol)
         print(f"{confirmed} (+{pending} pending confirmation)" if pending else confirmed)
     elif args.cmd == "node":
-        asyncio.run(run_node(args.wallet, _parse_addr(args.listen)))
+        try:
+            config = NodeConfig.from_env(
+                witnesses=tuple(args.witness) if args.witness else None,
+                witness_quorum=args.witness_quorum,
+                attestations_required=args.attestations_required,
+                delegation=args.delegation,
+            )
+            asyncio.run(run_node(args.wallet, _parse_addr(args.listen), config=config))
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"node: {exc}") from None
     elif args.cmd == "pay":
         knit_id = asyncio.run(
             cmd_pay(args.wallet, _parse_addr(args.peer), args.to, args.amount, args.symbol)
