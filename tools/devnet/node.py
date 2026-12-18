@@ -9,6 +9,9 @@
   as a peer *through the chaos proxy*, and the Erlay reconcile loop on. Its CID set is
   what the convergence invariant compares. It is in memory only: a restarted node
   re-learns it from its peers.
+  With ``coop`` on, the fabric has a :class:`~knitweb.fabric.coop.CoopVerifier` over the
+  wallet keys of all devnet nodes: it checks the signatures of its share of records only,
+  and exchanges batches and evidence with its peers every ``coop_epoch_s``.
 * **Control** - JSON lines on 127.0.0.1 for the harness: ``status``, ``weave``,
   ``pay``, ``job`` and ``skew``. Devnet only; it is not part of the node API.
   The modules listed under ``plugins`` in the config are imported first and can add
@@ -35,6 +38,7 @@ from knitweb import store
 from knitweb.app import cli
 from knitweb.app.cli import NodeConfig
 from knitweb.core import canonical, crypto
+from knitweb.fabric.coop import CoopVerifier
 from knitweb.fabric.node import FabricNode
 from knitweb.ledger.node import AccountNode
 from knitweb.p2p.owner import delegation_record, did_key, profile_record
@@ -55,7 +59,8 @@ class DevnetNode:
         self.p2p = None  # the daemon's AsyncioP2PNode, set by run_node's on_start
         wallet = store.load_node(spec["wallet"])
         deadline = int(spec.get("dial_timeout_s", 2))
-        self.fabric = FabricNode(priv=wallet.priv, transport=TcpTransport(
+        coop = CoopVerifier(wallet.priv, spec["coop_keys"]) if spec.get("coop") else None
+        self.fabric = FabricNode(priv=wallet.priv, coop=coop, transport=TcpTransport(
             port=spec["ports"]["fabric"], connect_timeout_s=deadline, request_timeout_s=deadline,
         ))
         for name, ports in sorted(spec["peers"].items()):
@@ -102,6 +107,8 @@ class DevnetNode:
         self.fabric.start_reconcile(interval=spec["reconcile_s"])
         if spec.get("anti_entropy"):
             self.fabric.start_anti_entropy(interval=spec["reconcile_s"])
+        if self.fabric.coop is not None:
+            self.fabric.start_coop(interval=spec["coop_epoch_s"])
         control = await asyncio.start_server(self._control, "127.0.0.1",
                                              spec["ports"]["control"])
         print(f"devnet node {spec['name']} ready (pid {os.getpid()})", flush=True)
@@ -199,11 +206,15 @@ class DevnetNode:
                 "escrowed": {cid: i.amount for cid, i in treasury.pending_rewards.items()},
             },
             "fabric": {
-                "cids": sorted(fabric._held_cids()),
+                "cids": sorted(fabric._frames),   # served records (parked ones are not)
                 "state_root": fabric.state_root,
                 "bad_frames": bad_frames,
                 "metrics": fabric.metrics.snapshot(),
+                "parked": len(fabric._parked),
             },
+            # ECDSA verifications of this process (each node is one process): cache misses.
+            "ecdsa": crypto.verify_cache_info()["misses"],
+            "coop": dict(fabric.coop.stats) if fabric.coop is not None else None,
         }
         for name, provider in STATUS_PROVIDERS.items():
             out[name] = provider(self)

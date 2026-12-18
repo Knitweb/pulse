@@ -49,6 +49,8 @@ attestations_required = 1  # independent owners that release an escrowed reward
 autosave_s = 2.0           # daemon autosave poll (the pulse node default)
 reconcile_s = 1            # reconcile cadence, seconds
 anti_entropy = false       # full-sync backstop
+coop = false               # cooperative verification in each fabric
+coop_epoch_s = 5           # its epoch: batches go out once per epoch
 dial_timeout_s = 2         # connect and reply deadline of each fabric dial (#405)
 plugins = []               # modules each node imports first (see "Adding a check")
 ```
@@ -115,6 +117,7 @@ Every scenario is a pytest test marked `devnet` in `tests/devnet/`.
 | `test_relay_failover` | nightly | Each of two relays is killed in turn; relayed payments still arrive |
 | `test_acknowledged_state_survives_a_crash` | nightly (#404, fixed) | A crash right after `knit-finalized` and after an escrowed job, inside the autosave window; then a second knit for the same sender nonce |
 | `test_a_silent_peer_does_not_stall_the_reachable_side` | nightly (#405, fixed) | A blackhole partition of one node while another restarts and a third weaves; then the heal |
+| `test_coop_cuts_ecdsa_checks_per_node` | nightly (#430) | No fault. The same workload (10 nodes, 500 records, one forged) runs with `coop` off and on. It reports the ECDSA checks per node and asserts that every record is everywhere and the forged one nowhere (`docs/COOPERATIVE_VERIFICATION.md`) |
 
 The chaos tests are skipped unless `PULSE_DEVNET_CHAOS=1`. The `devnet-chaos` workflow sets it. It runs nightly, by hand (`workflow_dispatch`), and on pull requests that change the devnet itself. `PULSE_DEVNET_SEED` fixes the fault schedule and `PULSE_DEVNET_ROUNDS` scales the partition and loss rounds.
 

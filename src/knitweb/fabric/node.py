@@ -81,11 +81,15 @@ from ..p2p.policing import police_equivocation_report, police_invalid_proof
 from ..p2p.reconcile import ReconcileSession
 from ..p2p.wire import (
     WireError,
+    attestation_from_record,
+    attestation_to_record,
     equivocation_report_from_record,
     multiproof_from_record,
     multiproof_to_record,
+    vote_slashing_from_record,
 )
-from .equivocation import EquivocationReport
+from .coop import RECEIVED, REJECTED, CoopError, envelope_id as coop_envelope_id
+from .equivocation import FALSE_ATTESTATION, EquivocationReport
 from .feed import FeedHead, _head_signable
 from .feed_multiproof import _leaf, _levels, prove_range, verify_range_multiproof
 from .items import web_state_root
@@ -217,6 +221,7 @@ class FabricNode(BaseNode):
         anti_entropy_fanout: int = DEFAULT_AE_FANOUT,
         anti_entropy_seed: int | None = None,
         neighbour_source: "Callable[[], list[PeerAddress]] | None" = None,
+        coop=None,
     ) -> None:
         super().__init__(
             host=host,
@@ -348,6 +353,14 @@ class FabricNode(BaseNode):
         # Background reconcile loop handle (issue #60), opt-in like anti-entropy /
         # gossip; stop() cancels it.
         self._reconcile_task: "asyncio.Task | None" = None
+        # Cooperative verification (#430, docs/COOPERATIVE_VERIFICATION.md): with a
+        # ``CoopVerifier`` this node fully checks only its share of records. A record
+        # that is not ``sampled`` yet waits here (envelope id -> (cid, item, is_edge)),
+        # outside the web and the frame store, so nothing unverified is woven or served.
+        self.coop = coop
+        self._parked: dict[str, tuple[str, dict, bool]] = {}
+        self._max_parked = self._max_gossiped
+        self._coop_task: "asyncio.Task | None" = None
         # One gossipsub mesh for the single web topic (#67 activated on top of the
         # #75 inv->getdata propagation). It is purely a TARGET SELECTOR: it decides
         # WHICH peers a weave eager-pushes to (the bounded <=D mesh) and WHICH get
@@ -591,8 +604,14 @@ class FabricNode(BaseNode):
         This is exactly the set a reconcile session bisects, and exactly the set
         the inv path serves from — so a CID the session flags as locally-missing is
         one ``inv-getdata`` can actually fetch.
+
+        With cooperative verification, a record parked until it is sampled counts as held
+        too: it is already here, so reconcile need not fetch it again, and a session with a
+        peer that holds it woven does not bisect over it. It is not served until it is woven.
         """
-        return list(self._frames.keys())
+        if not self._parked:
+            return list(self._frames.keys())
+        return list(self._frames.keys() | {cid for cid, _, _ in self._parked.values()})
 
     def start_reconcile(
         self,
@@ -652,6 +671,7 @@ class FabricNode(BaseNode):
         shuts down just as cleanly as one started with the other loops.
         """
         await self.stop_reconcile()
+        await self.stop_coop()
         await super().stop()
 
     async def reconcile_tick(self, peers: "list[PeerAddress] | None" = None) -> int:
@@ -742,7 +762,9 @@ class FabricNode(BaseNode):
         is rejected identically and a valid one keeps its exact CID. Returns the
         number of newly-woven records.
         """
-        cids = [c for c in cids if c not in self._pulling and c not in self._frames]
+        parked = {cid for cid, _, _ in self._parked.values()}
+        cids = [c for c in cids
+                if c not in self._pulling and c not in self._frames and c not in parked]
         if not cids:
             return 0
         self._pulling.update(cids)
@@ -1294,7 +1316,9 @@ class FabricNode(BaseNode):
         self.metrics.incr("equivocations_detected")
         return True
 
-    def _ingest_signed(self, item, *, is_edge: "bool | None" = None) -> bool:
+    def _ingest_signed(
+        self, item, *, is_edge: "bool | None" = None, admitted: bool = False
+    ) -> bool:
         """Verify an author-signed record envelope and weave it. True if new.
 
         Routing (node vs edge) must be decided by SIGNATURE-COVERED content so one
@@ -1309,6 +1333,11 @@ class FabricNode(BaseNode):
         :func:`_is_edge_record` (#163), which reads the signed ``kind``/endpoint
         bytes a relayer cannot alter without breaking the signature already
         verified above. No signed bytes are added or changed — CIDs are untouched.
+
+        With a cooperative verifier (:attr:`coop`) the signature is checked fully only
+        for this node's share of records; any other record is parked until it is
+        ``sampled`` (:meth:`admit_sampled` then weaves it with ``admitted=True``).
+        Evidence (``equivocation-report``) is always checked fully.
         """
         if not isinstance(item, dict):
             raise FabricNodeError("record envelope must be a map")
@@ -1319,8 +1348,13 @@ class FabricNode(BaseNode):
             raise FabricNodeError("record envelope missing author/sig")
         if not isinstance(record, dict):
             raise FabricNodeError("record must be a map")
-        if not crypto.verify(author, _record_signable(record), sig):
-            raise FabricNodeError("invalid author signature on fabric record")
+        coop = None if admitted else self.coop
+        if coop is None or record.get("kind") == "equivocation-report":
+            if not admitted:
+                self.metrics.incr("record_sig_checks")
+                if not crypto.verify(author, _record_signable(record), sig):
+                    raise FabricNodeError("invalid author signature on fabric record")
+            coop = None
         # ── #90 equivocation quarantine ─────────────────────────────────────
         # A signed ``equivocation-report`` record is EVIDENCE, not knowledge: it is
         # verified from its own bytes and policed (Offense.EQUIVOCATION is a full-
@@ -1347,11 +1381,13 @@ class FabricNode(BaseNode):
         # Verify ran first (forged sigs still raise → ban-gate penalty); the dropped valid
         # record is re-fetch-safe (anti-entropy re-delivers when the peer's window refills).
         peer = self._serve_peer_key
-        if peer is not None:
+        if peer is not None and not admitted:
             size = len(wire.write_frame_bytes(item))
             if self._ingest_budget.take(peer, size) < size:
                 self.metrics.incr("ingest_throttled")
                 return False
+        if coop is not None and not self._coop_admits(item, author, record, sig, is_edge):
+            return False
         before_nodes = len(self.web.nodes)
         before_edges = len(self.web._out.get(record.get("src"), []))
         if is_edge:
@@ -1391,6 +1427,126 @@ class FabricNode(BaseNode):
             self._sync_log.append(record)          # #91: every newly woven record joins the log
             return True
         return False
+
+    # -- cooperative verification (#430) -----------------------------------
+
+    def _coop_admits(self, item: dict, author: str, record: dict, sig: str, is_edge: bool) -> bool:
+        """True if the record may be woven now. A record this node found bad raises like a
+        forged signature; one that is not ``sampled`` yet (or an edge whose endpoints are not
+        woven yet) is parked."""
+        try:
+            status = self.coop.receive(author, record, sig)
+        except CoopError as exc:
+            raise FabricNodeError(str(exc)) from None
+        if status.state == REJECTED:
+            raise FabricNodeError("invalid author signature on fabric record")
+        cid = canonical.cid(record)
+        if status.state != RECEIVED and not (is_edge and not self._endpoints_woven(record)):
+            return True
+        if status.state == RECEIVED and cid in self._frames:
+            return False   # already held under an envelope that was verified
+        eid = coop_envelope_id(cid, author, sig)
+        if eid not in self._parked:
+            if len(self._parked) >= self._max_parked:
+                self._parked.pop(next(iter(self._parked)))
+            self._parked[eid] = (cid, item, is_edge)
+            self.metrics.incr("records_parked")
+        self._inv.on_record(cid)   # an inv for it does not ask again while it waits
+        return False
+
+    def _endpoints_woven(self, record: dict) -> bool:
+        return record.get("src") in self.web.nodes and record.get("dst") in self.web.nodes
+
+    def admit_sampled(self) -> int:
+        """Weave every parked record that is now ``sampled`` or ``final`` (nodes before edges)
+        and drop the ones found bad. Returns the number newly woven."""
+        woven = 0
+        for edges in (False, True):
+            for eid, (cid, item, is_edge) in list(self._parked.items()):
+                if is_edge is not edges:
+                    continue
+                status = self.coop.envelope_status(cid, item["author"], item["sig"])
+                if status is None or status.state == REJECTED:
+                    del self._parked[eid]
+                    self.metrics.incr("records_rejected")
+                    continue
+                if status.state == RECEIVED or (is_edge and not self._endpoints_woven(item["record"])):
+                    continue
+                del self._parked[eid]
+                try:
+                    if self._ingest_signed(item, is_edge=is_edge, admitted=True):
+                        woven += 1
+                except FabricNodeError:
+                    continue
+        if woven:
+            self.metrics.incr("records_admitted", woven)
+        return woven
+
+    async def coop_tick(self) -> int:
+        """One epoch of cooperative verification; returns the records woven.
+
+        Without a finality gadget the node closes its own window: the epoch advances and records
+        from two epochs back become final (an unsampled one is checked here). With a gadget,
+        the daemon's epoch duty drives the epoch instead. Then the batch of records checked here
+        and any fraud evidence go to every peer, and parked records that are sampled are woven.
+        """
+        coop = self.coop
+        if coop.gadget is None:
+            coop.epoch += 1
+            coop.finalise(coop.epoch - 1)
+        msgs = [{"kind": "attestation", "attestation": attestation_to_record(att)}
+                for att in coop.flush()]
+        msgs += [{"kind": "slashing-evidence", "evidence": ev.to_record()} for ev in coop.outbox]
+        coop.outbox.clear()
+        peers = list(self.peerbook.all().values())
+
+        async def send(peer: PeerAddress, msg: dict) -> None:
+            try:
+                await self._send(peer, msg)
+            except (OSError, RuntimeError, ValueError, asyncio.TimeoutError):
+                pass   # an offline peer: it checks those records itself at finalisation
+
+        if msgs and peers:
+            await asyncio.gather(*(send(peer, msg) for peer in peers for msg in msgs))
+        return self.admit_sampled()
+
+    def start_coop(self, *, interval: int = 1, sleep=None) -> "asyncio.Task":
+        """Run :meth:`coop_tick` every ``interval`` (opt-in, like :meth:`start_reconcile`)."""
+        if self.coop is None:
+            raise FabricNodeError("this node has no cooperative verifier")
+        if self._coop_task is None or self._coop_task.done():
+            self._coop_task = asyncio.ensure_future(
+                self._gossip_run(self.coop_tick, interval, sleep or self._gossip_sleep)
+            )
+        return self._coop_task
+
+    async def stop_coop(self) -> None:
+        task, self._coop_task = self._coop_task, None
+        if task is None or task.done():
+            return
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+    def _serve_coop(self, kind: str, msg: dict) -> dict:
+        """A peer's ``records-verified`` batch or ``false-attestation`` evidence."""
+        if self.coop is None:
+            return {"kind": "error", "code": "unknown-kind", "message": str(kind)}
+        try:
+            if kind == "attestation":
+                status = self.coop.add_attestation(attestation_from_record(msg.get("attestation")))
+                self.admit_sampled()
+                return {"kind": "attestation-ack", "status": status}
+            evidence = vote_slashing_from_record(msg.get("evidence"))
+        except (CoopError, WireError) as exc:
+            return {"kind": "error", "code": "bad-attestation", "message": str(exc)}
+        ok = evidence.offence == FALSE_ATTESTATION and self.coop.add_evidence(evidence)
+        if ok:
+            self.admit_sampled()
+            return {"kind": "slashing-ack"}
+        return {"kind": "error", "code": "bad-evidence", "message": "evidence does not verify"}
 
     # -- server side ------------------------------------------------------
 
@@ -1489,6 +1645,8 @@ class FabricNode(BaseNode):
             return self._serve_recon(kind, msg)
         elif kind in (GRAFT, PRUNE, IHAVE, IWANT):
             return self._serve_mesh(kind, msg)
+        elif kind in ("attestation", "slashing-evidence"):
+            return self._serve_coop(kind, msg)
         return {"kind": "error", "code": "unknown-kind", "message": str(kind)}
 
     # -- gossipsub mesh control server side (issue #67) -------------------
