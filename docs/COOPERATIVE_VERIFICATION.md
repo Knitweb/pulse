@@ -169,14 +169,17 @@ random-placement figure above (see Measured).
 |---|---|---|
 | no beacon (CID only) | always | any slot: the author grinds the CID until the slot suits it |
 | every member must reveal (#431) | one silent member voids it | nothing; it can only void the beacon, which costs savings, not safety |
-| threshold `q` of `n` (#440, default) | up to `n − q` members may be silent | `B` withholding members can pick among at most `2^min(B, n−q)` beacons |
+| threshold `q` of `n` (#440, default) | up to `n − q` members may be silent | `B` withholding members can pick among `C(B,0) + … + C(B, min(B, n−q))` beacons (at most `2^B`), or void it |
 | fall back to the previous beacon | always | everything: that beacon is known before the records of the epoch exist, so the author can grind against it |
 
 - **Why a threshold and not a fallback.** Records of a fallback epoch would need a self-check on
   every node, which is no better than a void beacon. So the fallback was not taken.
-- **The cost of the threshold.** Withholders reveal last. They see the honest secrets first and
-  then choose whether to reveal, so their choice multiplies an attack's chance by at most
-  `2^min(B, n−q)`. Against grinding (any slot) this is small.
+- **The cost of the threshold.** Withholders reveal last. They see the honest secrets first, then
+  choose which of them reveal. Leaving out `k ≤ n − q` of them gives a beacon, so there are
+  `C(B,0) + … + C(B, min(B, n−q))` beacons to choose from, at most `2^B`. Leaving out more voids
+  the beacon, which is safe. Their choice multiplies an attack's chance by at most that count.
+  For example, with `n = 4`, `q = 3` and `B = 2` there are 3 beacons, against any slot under
+  grinding.
 - **Unpredictability.** The beacon stays unpredictable as long as `q` exceeds the number of
   byzantine members, because then at least one honest secret is in it.
 - **Split views.** A member that reveals to some nodes only gives those nodes different beacons.

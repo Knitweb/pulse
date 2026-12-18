@@ -1528,15 +1528,25 @@ class FabricNode(BaseNode):
             coop.epoch = max(coop.epoch, int(self._coop_clock()) // self.coop_epoch_s)
 
     def start_coop(self, *, interval: int = 1, sleep=None) -> "asyncio.Task":
-        """Run :meth:`coop_tick` every ``interval`` (opt-in, like :meth:`start_reconcile`)."""
+        """Run :meth:`coop_tick` every ``interval`` (opt-in, like :meth:`start_reconcile`).
+
+        With a beacon committee the tick waits for the next epoch boundary of the wall clock
+        instead, so it never skips an epoch (a skipped tick is a missing share) and its commit
+        goes out early in the epoch."""
         if self.coop is None:
             raise FabricNodeError("this node has no cooperative verifier")
         self.coop_epoch_s = interval
+        if sleep is None:
+            sleep = self._gossip_sleep if self.coop.committee is None else self._coop_sleep
         if self._coop_task is None or self._coop_task.done():
             self._coop_task = asyncio.ensure_future(
-                self._gossip_run(self.coop_tick, interval, sleep or self._gossip_sleep)
+                self._gossip_run(self.coop_tick, interval, sleep)
             )
         return self._coop_task
+
+    async def _coop_sleep(self, interval: int) -> None:
+        """Sleep until just after the next wall-clock epoch boundary."""
+        await asyncio.sleep(interval - self._coop_clock() % interval + 0.05)
 
     async def stop_coop(self) -> None:
         task, self._coop_task = self._coop_task, None
