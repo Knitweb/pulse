@@ -118,10 +118,12 @@ def _encode(value: Any, depth: int = 0) -> bytes:
         raw = value.encode("utf-8")
         return _encode_head(3, len(raw)) + raw
     if isinstance(value, (list, tuple)):
-        out = _encode_head(4, len(value))
+        # Collect parts and join once: repeated ``bytes +=`` copies the growing
+        # buffer on every item, which is quadratic in the container size.
+        parts = [_encode_head(4, len(value))]
         for item in value:
-            out += _encode(item, depth + 1)
-        return out
+            parts.append(_encode(item, depth + 1))
+        return b"".join(parts)
     if isinstance(value, dict):
         # Deterministic map: keys encoded, then sorted bytewise by encoded key.
         encoded_pairs = []
@@ -130,10 +132,11 @@ def _encode(value: Any, depth: int = 0) -> bytes:
                 raise CanonicalError(f"unsupported map key type: {type(k).__name__}")
             encoded_pairs.append((_encode(k, depth + 1), _encode(v, depth + 1)))
         encoded_pairs.sort(key=lambda pair: pair[0])
-        out = _encode_head(5, len(encoded_pairs))
+        parts = [_encode_head(5, len(encoded_pairs))]
         for ek, ev in encoded_pairs:
-            out += ek + ev
-        return out
+            parts.append(ek)
+            parts.append(ev)
+        return b"".join(parts)
     if isinstance(value, float):
         raise CanonicalError(
             "floats are forbidden in canonical encoding; use integers (PLS-wei)"
