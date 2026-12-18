@@ -56,6 +56,15 @@ const untag = v => {
   return v;
 };
 
+// The cbor of a case: hex, or {$repeat: {head, fill, count}} for input too big to write out.
+const cborBytes = spec => {
+  if (typeof spec === 'string') return LN.unhex(spec);
+  const { head, fill, count } = spec.$repeat, h = LN.unhex(head), f = LN.unhex(fill);
+  const out = new Uint8Array(h.length + f.length * count);
+  out.set(h);
+  for (let i = 0; i < count; i++) out.set(f, h.length + i * f.length);
+  return out;
+};
 const accepted = c => c.expect === 'accept' || c.expect === 'accept-for-now';
 const same = (a, b, what) => assert.equal(a, b, what);
 
@@ -75,7 +84,14 @@ const RUN = {
     same(LN.hex(LN.encode(LN.decode(body))), c.cbor, 'round trip');
   },
   async encode_reject(c) { assert.throws(() => LN.encode(untag(c.value)), LN.CanonicalError); },
-  async decode_reject(c) { assert.throws(() => LN.decode(LN.unhex(c.cbor)), LN.CanonicalError); },
+  async decode_reject(c) { assert.throws(() => LN.decode(cborBytes(c.cbor)), LN.CanonicalError); },
+  async decode_accept(c) {
+    const body = cborBytes(c.cbor), value = LN.decode(body);
+    const kind = value instanceof Uint8Array ? 'bytes' : typeof value === 'string' ? 'text' : Array.isArray(value) ? 'array' : 'map';
+    same(kind, c.check.type, 'type');
+    same(kind === 'map' ? Object.keys(value).length : value.length, c.check.length, 'length');
+    assert.ok(Buffer.from(LN.encode(value)).equals(Buffer.from(body)), 'round trip');
+  },
   async cid_of_bytes(c) {
     const digest = await LN.sha256(LN.unhex(c.bytes));
     same(LN.hex(digest), c.digest, 'digest');

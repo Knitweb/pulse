@@ -5,8 +5,8 @@ One set of JSON vectors, versioned (``v1/``, ``v2/``, ...), run by every client:
 in this repository, and other repositories that fetch the set pinned by commit SHA. The rules
 (immutability, the case format, the capabilities) are in ``spec/vectors/README.md``.
 
-    python tools/gen_conformance_vectors.py                  # write spec/vectors/v1 (refuses if it exists)
-    python tools/gen_conformance_vectors.py --check          # regenerate in memory, compare with the files
+    python tools/gen_conformance_vectors.py --version v2     # write spec/vectors/v2 (refuses if it exists)
+    python tools/gen_conformance_vectors.py --check          # regenerate every version in memory, compare with the files
     python tools/gen_conformance_vectors.py --immutable-since origin/main
                                                              # no file of a released version changed
 
@@ -944,12 +944,63 @@ def build_vote_slashing() -> Suite:
 # ---------------------------------------------------------------------------
 
 def build_v1() -> dict[str, dict]:
+    """Released. Never edit: add a version instead (see the module docstring)."""
     suites = [build_canonical(), build_cid(), build_keys(), build_signatures(), build_node_records(),
               build_signed_records(), build_attestations(), build_checkpoint_votes(), build_vote_slashing()]
     return {f"{suite.name}.json": suite.document(1) for suite in suites}
 
 
-BUILDERS = {"v1": build_v1}
+def repeat(head: str, fill: str, count: int) -> dict:
+    """A ``cbor`` field too big to write out: bytes.fromhex(head) + bytes.fromhex(fill) * count."""
+    return {"$repeat": {"head": head, "fill": fill, "count": count}}
+
+
+def build_v2() -> dict[str, dict]:
+    """New in v2: the decode limits. ``v1`` is untouched; a later runner version merges by case id.
+
+    The limits are those of ``canonical.py`` (``MAX_STRING_LEN``, ``MAX_ARRAY_LEN``, ``MAX_ITEMS``): the
+    largest input is accepted and the first one past it is refused. No decode happens here: the Python
+    runner is what checks each case against ``canonical.decode``.
+    """
+    s = Suite("limits", "Decode limits: 1 MiB per string, 4,000,000 items per array or map, 1,048,576 objects per buffer.")
+    max_string, max_items = 1 << 20, 1 << 20
+
+    def head32(major: int, n: int) -> str:
+        return (bytes([major << 5 | 26]) + n.to_bytes(4, "big")).hex()
+
+    def head16(major: int, n: int) -> str:
+        return (bytes([major << 5 | 25]) + n.to_bytes(2, "big")).hex()
+
+    def accept(name, cbor, kind, length):
+        s.add("decode_accept", name, cbor=cbor, check={"type": kind, "length": length}, expect="accept")
+
+    def reject(name, cbor, why):
+        s.add("decode_reject", name, cbor=cbor, expect="reject", why=why)
+
+    accept("bytes-at-max-string-len", repeat(head32(2, max_string), "00", max_string), "bytes", max_string)
+    reject("bytes-over-max-string-len", repeat(head32(2, max_string + 1), "00", max_string + 1), "string-too-long")
+    accept("text-at-max-string-len", repeat(head32(3, max_string), "61", max_string), "text", max_string)
+    reject("text-over-max-string-len", repeat(head32(3, max_string + 1), "61", max_string + 1), "string-too-long")
+
+    # Objects per buffer: the container counts as one, every item (and map key and value) as one.
+    accept("array-at-max-items", repeat(head32(4, max_items - 1), "00", max_items - 1), "array", max_items - 1)
+    reject("array-over-max-items", repeat(head32(4, max_items), "00", max_items), "too-many-items")
+    # The count spans containers: 1 + 1023 + 1023 * 1024 = 1,048,576 objects; one more leaf per inner array is over.
+    inner_ok = head16(4, 1024) + "00" * 1024
+    inner_over = head16(4, 1023) + "00" * 1023
+    accept("nested-arrays-at-max-items", repeat(head16(4, 1023), inner_ok, 1023), "array", 1023)
+    reject("nested-arrays-over-max-items", repeat(head16(4, 1024), inner_over, 1024), "too-many-items")
+
+    # A claimed length past the cap is refused before any item is read; at the cap it is merely truncated.
+    reject("array-claims-over-max-array-len", head32(4, 4_000_001), "container-too-long")
+    reject("map-claims-over-max-array-len", head32(5, 4_000_001), "container-too-long")
+    reject("array-claims-max-array-len-truncated", repeat(head32(4, 4_000_000), "00", 3), "truncated")
+    reject("map-claims-max-array-len-truncated", repeat(head32(5, 4_000_000), "6161" + "00", 1), "truncated")
+    return {"limits.json": s.document(2)}
+
+
+BUILDERS = {"v1": build_v1, "v2": build_v2}
+CAPABILITIES_BY_VERSION = {"v1": CAPABILITIES, "v2": {}}
 
 
 def render(document: dict) -> bytes:
@@ -963,7 +1014,7 @@ def render_version(version: str) -> dict[str, bytes]:
     manifest = {
         "version": int(version[1:]),
         "generator": "tools/gen_conformance_vectors.py",
-        "capabilities": CAPABILITIES,
+        "capabilities": CAPABILITIES_BY_VERSION[version],
         "total": sum(len(doc["cases"]) for doc in documents.values()),
         "files": {
             name: {"cases": len(documents[name]["cases"]), "sha256": hashlib.sha256(data).hexdigest()}
@@ -1041,14 +1092,16 @@ def immutable_since(ref: str) -> int:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--version", default="v1", choices=sorted(BUILDERS))
+    parser.add_argument("--version", choices=sorted(BUILDERS), help="the version to write (or the only one to check)")
     parser.add_argument("--check", action="store_true", help="regenerate in memory and compare with the files")
     parser.add_argument("--immutable-since", metavar="REF", help="fail if a version released at REF changed")
     args = parser.parse_args()
     if args.immutable_since:
         sys.exit(immutable_since(args.immutable_since))
     if args.check:
-        sys.exit(check(args.version))
+        sys.exit(max(check(v) for v in ([args.version] if args.version else sorted(BUILDERS))))
+    if not args.version:
+        parser.error("--version is required to write a version")
     write(args.version)
 
 

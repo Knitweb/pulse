@@ -5,7 +5,10 @@ same bytes, CIDs, signatures and verdicts. Part of the protocol-maturity roadmap
 
 ```
 spec/vectors/
-  RELEASED            one released version per line (v1)
+  RELEASED            one released version per line (v1, v2)
+  v2/
+    manifest.json
+    limits.json       decode limits: the largest input accepted and the first one refused
   v1/
     manifest.json     version, capabilities, case count and sha256 of every file
     canonical.json    canonical CBOR: encode, strict decode, and what must be refused
@@ -69,6 +72,8 @@ JSON cannot carry every value, so values are tagged:
 | `{"$float": "0.5"}` | a float (only in `reject` cases; `nan`, `inf` and `-inf` as words) |
 | `{"$map": [[k, v], ...]}` | a map with keys that are not plain text: integers, byte strings, or text with a lone surrogate |
 
+The `cbor` field of a case is hex, or, for input too big to write out (`v2`), `{"$repeat": {"head": "<hex>", "fill": "<hex>", "count": n}}`: the bytes of `head` followed by the bytes of `fill` repeated `count` times.
+
 The files are written with `ensure_ascii`, so every non-ASCII character is a `\u` escape.
 
 ### Ops
@@ -77,7 +82,8 @@ The files are written with `ensure_ascii`, so every non-ASCII character is a `\u
 | --- | --- | --- |
 | `encode` | `value`, `cbor`, `cid` | `encode(value) == cbor`, `cid(value) == cid`, `decode(cbor) == value` |
 | `encode_reject` | `value` | `encode(value)` raises `CanonicalError` |
-| `decode_reject` | `cbor` | `decode(cbor)` raises `CanonicalError` (strict decode: shortest heads, sorted unique map keys, no indefinite lengths, floats, tags or trailing bytes) |
+| `decode_reject` | `cbor` | `decode(cbor)` raises `CanonicalError` (strict decode: shortest heads, sorted unique map keys, no indefinite lengths, floats, tags or trailing bytes, and the limits of `v2`) |
+| `decode_accept` | `cbor`, `check` | `decode(cbor)` succeeds, is of the type `check.type` (`bytes`, `text`, `array`, `map`) and length `check.length`, and encodes back to `cbor` (`v2`) |
 | `cid_of_bytes` | `bytes`, `digest`, `cid` | CIDv1 (dag-cbor, sha2-256, base32) of these bytes |
 | `address` | `pub`, `address` | the `pls1` address of a canonical key, or refusal of any other spelling |
 | `verify` | `pub`, `msg`, `sig`, `low_s` | `verify(pub, msg, sig)`; and `is_low_s(sig)` when `low_s` is given |
@@ -111,8 +117,8 @@ still fail closed: the bytes are refused, never half-decoded. Reject cases are a
 
 | client | runner | cases run |
 | --- | --- | --- |
-| pulse Python (`knitweb.core`, `knitweb.fabric`) | `tests/test_conformance_vectors.py` | all |
-| `web/lightnode.js` | `tests/js/conformance.test.mjs` (`node --test`) | all; the accept path of 4 `map-key-non-text` cases is skipped and listed |
+| pulse Python (`knitweb.core`, `knitweb.fabric`) | `tests/test_conformance_vectors.py` | all of `v1` and `v2` |
+| `web/lightnode.js` | `tests/js/conformance.test.mjs` (`node --test`) | all of `v1` and `v2`; the accept path of 4 `map-key-non-text` cases is skipped and listed |
 | ledgerfield/ledgerfield | its `tests/p2p/test_pulse_conformance.py`, fed by a CI step that fetches this set | canonical, `cid_of_bytes`, and the Ed25519 `node_record` cases (ledgerfield has no secp256k1) |
 | Knitweb/bt | none | see below |
 
@@ -143,11 +149,12 @@ ledgerfield `records.did_key`, `nodeIdFor` in `web/lightnode.js`); a later versi
 * `false-work` and `false-attestation` evidence: verifying them needs a re-execution or the
   cooperative-verification envelope check. `v1` only pins that false-work evidence never verifies
   without one. `web/lightnode.js` reports both as unverifiable (`false`).
-* Resource limits. `canonical.py` caps a decoded string at 1 MiB, an array or map at 4,000,000
-  items and a buffer at 1,048,576 objects (`MAX_STRING_LEN`, `MAX_ARRAY_LEN`, `MAX_ITEMS`); the
-  nesting depth cap is 64 everywhere and is in the vectors. `web/lightnode.js` has the depth cap
-  only, so it accepts an in-spec string above 1 MiB that Python refuses. A vector for that would be a
-  megabyte of hex; it is recorded here instead.
+* Resource limits are in `v2` (`limits.json`), not in `v1`: `v1` was released without them and is
+  immutable. `canonical.py` and `web/lightnode.js` both cap a decoded string at 1 MiB, an array or map
+  at 4,000,000 items and a buffer at 1,048,576 objects (`MAX_STRING_LEN`, `MAX_ARRAY_LEN`,
+  `MAX_ITEMS`); the nesting depth cap of 64 is in `v1`. A claimed length above `MAX_ARRAY_LEN` is
+  refused by every client anyway (the items needed to fill it would pass `MAX_ITEMS` first), so those
+  cases pin the verdict, not a difference.
 * Signing. `web/lightnode.js` only verifies secp256k1; it signs with Ed25519 or P-256.
 * The legacy `tests/fixtures/lightnode_vectors.json`, which `tests/js/lightnode.test.mjs` and
   `tests/test_lightnode_vectors.py` still use for the feed and delegation tests. Its canonical,
@@ -164,4 +171,5 @@ The first run of `v1` against the existing clients found these disagreements. Ea
 | `web/lightnode.js` decode | a `__proto__` key was lost (`{"__proto__": 1}` decoded to `{}`) | fixed (`defineProperty`) |
 | `web/lightnode.js` decode | invalid UTF-8 raised `TypeError`, not `CanonicalError` | fixed |
 | `web/lightnode.js` | integer and byte-string map keys are refused; Python accepts them | by design, capability `map-key-non-text` |
+| `web/lightnode.js` decode | no `MAX_STRING_LEN`, `MAX_ARRAY_LEN` or `MAX_ITEMS`: a 1 MiB + 1 string or a buffer of more than 1,048,576 objects was accepted where Python refuses it | fixed, pinned by `v2` |
 | ledgerfield `p2p/canonical.py` | a lone surrogate raised `UnicodeEncodeError`, not `CanonicalError` (the class of bug #429 fixed in pulse) | fixed in its consumer PR |
