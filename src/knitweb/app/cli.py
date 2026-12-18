@@ -576,7 +576,8 @@ def complete_job(
     escrows the bounded reward. Work attestations from other owners release it
     (``AsyncioP2PNode.send_attestation``). ``consumer_owner`` is the consumer's
     ``(profile, delegation)``; without a known consumer owner nothing pays out. The
-    daemon's autosave persists the escrow; persisting ``consumer`` is up to the caller.
+    daemon's wallet and escrow are saved before this returns (``p2p.save_state``);
+    persisting ``consumer`` is up to the caller.
     """
     if consumer_owner is not None:
         profile, delegation = consumer_owner
@@ -588,6 +589,7 @@ def complete_job(
     )
     if issuance is None:
         raise ValueError("the work does not verify or was already rewarded")
+    p2p.save_state()  # the escrow and its settlement are on disk before we return
     return issuance
 
 
@@ -607,10 +609,13 @@ async def run_node(
     """Run a node daemon: serve feed sync + accept incoming Knits until ``stop``.
 
     ``ready``/``stop`` events make the daemon drivable from tests; the CLI passes a
-    never-set ``stop`` so it runs until interrupted. State is persisted **continuously**
-    — an autosave loop snapshots the node whenever a Knit changes its braid head, so a
-    crash loses at most ``autosave_poll_s`` of activity rather than everything since
-    startup — plus a final snapshot on clean shutdown.
+    never-set ``stop`` so it runs until interrupted. Anything acknowledged to another
+    party is on disk **before** the acknowledgement: a received Knit before
+    ``knit-finalized`` (with its sender nonce, so a duplicate is still refused after a
+    restart), a confirmation, a released reward, and an escrowed job
+    (:func:`complete_job`). An autosave loop snapshots everything else whenever state
+    changes, so a crash loses at most ``autosave_poll_s`` of unacknowledged activity,
+    plus a final snapshot on clean shutdown.
 
     Settlement follows ``config`` (default: :meth:`NodeConfig.from_env`): the witness set
     that confirms received Knits, and the treasury that releases escrowed rewards on
@@ -642,6 +647,7 @@ async def run_node(
                                 network=node.network, on_slash=on_slash)
     p2p = AsyncioP2PNode(account=node, host=listen[0], port=listen[1], treasury=treasury,
                          gadget=gadget)
+    p2p.persist = lambda: _save_state(node, path, p2p)  # before every acknowledgement
     p2p.checkpoint_peers = [_checkpoint_peer(peer) for peer in config.checkpoint_peers]
     duty = None
     if gadget is not None:

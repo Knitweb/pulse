@@ -8,11 +8,14 @@ or by killing processes, heals, and then checks every registered invariant
 
 from __future__ import annotations
 
+import asyncio
+import copy
 import os
 import random
 
 import pytest
 
+from knitweb.p2p import AsyncioP2PNode, P2PError
 from tools.devnet import Devnet, DevnetConfig, DevnetError, assert_invariants, check
 
 pytestmark = [
@@ -151,15 +154,15 @@ def test_relay_failover(tmp_path):
         assert_invariants(d)
 
 
-@pytest.mark.xfail(strict=True, reason="#404: knit-finalized and escrow are acknowledged "
-                                       "before they are persisted")
 def test_acknowledged_state_survives_a_crash(tmp_path):
-    """A crash right after an acknowledgement must not lose the credit or the escrow.
+    """A crash right after an acknowledgement loses neither the credit nor the escrow (#404).
 
-    A long autosave period makes the window deterministic to hit; the window exists
-    for any period.
+    A long autosave period puts the crash deterministically inside the autosave window:
+    only the persist-before-ack path can have saved the state. The sender nonce of the
+    credit survives too, so a second knit for it is still refused after the restart.
     """
     with _devnet(tmp_path, nodes=3, relays=0, autosave_s=30) as d:
+        twin = copy.deepcopy(d.payers[0])  # same key and nonce as the payer, for later
         d.pay("n2", 25)
         d.job("n3")
         d.crash("n2")
@@ -169,6 +172,10 @@ def test_acknowledged_state_survives_a_crash(tmp_path):
         violations = check(d)
         assert not violations["credits-durable"] and not violations["escrow-conserved"], \
             violations
+        with pytest.raises(P2PError, match="duplicate-nonce"):
+            asyncio.run(AsyncioP2PNode(account=twin).send_knit(
+                d.address("n2"), d.pub("n2"), "PLS", 40, 2))
+        assert_invariants(d)
 
 
 @pytest.mark.xfail(strict=True, reason="#405: TcpTransport.dial has no deadline, so one "
