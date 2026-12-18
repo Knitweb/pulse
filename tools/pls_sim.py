@@ -229,6 +229,13 @@ class Params:
     attack_units: int = 40  # compute units an attacking person spends on its jobs per epoch
     # key exposure (owner decision, modelled)
     exposure_ppm: int = 0  # chance per wallet per epoch that its key is exposed
+    # query fees (#453, token/query_fees.py): self-generated query volume
+    query_volume: int = 0  # final answers each attacking person buys from itself per epoch
+    query_fee: int = 1_000  # PLS-wei per final answer (QueryPricing's default)
+    query_origin_bps: int = 0  # FeeSplit: the origin's share, here the person's other wallet
+    query_attester_bps: int = 1_000  # FeeSplit: the attesters' share (R4a), here its sybils
+    query_burn_bps: int = 0  # FeeSplit: the burn share (open owner decision, default 0)
+    query_mints: bool = False  # counterfactual: serving queries counted as R1 metered work
 
     def __post_init__(self) -> None:
         if self.selection not in ("solicited", "committee"):
@@ -288,6 +295,7 @@ class Sim:
             "dealer_released": 0, "dealer_rewards": 0, "ring_released": 0, "ring_rewards": 0,
             "attack_compute": 0, "attack_gain": 0, "honest_attest_cost": 0,
             "honest_attest_cost_nonuseful": 0, "released_useful": 0,
+            "query_fees": 0, "query_minted": 0, "query_burned": 0,
         }
         self._seq = 0
         self.epoch = 0
@@ -384,6 +392,44 @@ class Sim:
         self.m[f"{kind}_rewards"] += 1
         if group is not None:
             self.m[f"{group.rstrip('0123456789')}_rewards"] += 1
+
+    # -- query fees: token.query_fees, settled once per epoch ------------------
+
+    def self_queries(self, group: str, w1: Wallet, w2: Wallet) -> None:
+        """One owner is client, server, origin and attesters: it pays itself for its own queries.
+
+        The settlement is one transfer from the client's escrow to the server, split as
+        ``FeeSplit``: the origin share to the person's other wallet, the attester share to its
+        sybils, the burn share out of circulation. Nothing is minted unless ``query_mints``
+        models the rule ``token.query_fees`` forbids: serving queries counted as metered work.
+        """
+        p = self.p
+        client, server = (w1, w2) if w1.balance >= w2.balance else (w2, w1)
+        answers = min(p.query_volume, client.balance // p.query_fee)
+        amount = answers * p.query_fee
+        if amount <= 0:
+            return
+        client.balance -= amount  # the one settlement Knit
+        server.balance += amount
+        origin = amount * p.query_origin_bps // BPS
+        allies = [a for a in self.attesters if a.ally == group][:p.k]
+        each = amount * p.query_attester_bps // BPS // len(allies) if allies else 0
+        burn = amount * p.query_burn_bps // BPS
+        server.balance -= origin + each * len(allies) + burn
+        client.balance += origin  # the origin is the same person
+        for a in allies:
+            a.wallet.balance += each
+        self.m["burned"] += burn
+        self.m["query_burned"] += burn
+        self.m["query_fees"] += amount
+        if p.query_mints:  # counterfactual: what #406 found for escrow-based mint
+            base = min(amount, answers * p.unit_price) if p.mint_base == "metered" else amount
+            mint = policy_reward(base, self.m["minted"], rate_num=p.rate_num,
+                                 rate_den=p.rate_den, max_supply=p.max_supply)
+            server.balance += mint
+            self.m["minted"] += mint
+            self.m["released"] += mint
+            self.m["query_minted"] += mint
 
     # -- attestation: who is asked, who answers -------------------------------
 
@@ -511,6 +557,10 @@ class Sim:
                 units = max(1, p.attack_units // p.attack_jobs)
                 if payer.balance > 0:  # all-in escrow: the mint scales with it
                     self.job(payer, payee, payer.balance, units, False, group)
+        # 3b. self-generated query volume (no randomness, so other runs are unchanged)
+        if p.query_volume:
+            for _, group, w1, w2 in self.attack_people:
+                self.self_queries(group, w1, w2)
         # 4. attestation and release
         order = list(self.pending)
         rng.shuffle(order)
@@ -582,6 +632,9 @@ class Sim:
             "forfeited": m["forfeited"],
             "exposures": m["exposures"],
             "unmet_demand": m["unmet_demand"],
+            "query_fees": m["query_fees"],
+            "query_minted": m["query_minted"],
+            "query_burned": m["query_burned"],
         }
         return {"params": asdict(p), "summary": summary, "series": self.series}
 
@@ -777,7 +830,31 @@ def report(seed: int = 400, epochs: int = 52) -> str:
         out.append(f"| {label} | 0 | "
                    + " | ".join(f"{min_attester_bond(gain, p)}" for p in proven) + " |")
 
+    out += [""] + query_rows(base)
     return "\n".join(out)
+
+
+def query_rows(base: Params) -> list[str]:
+    """Self-generated query volume (#453): one owner buys its own final answers every epoch.
+
+    The honest economy runs alongside, plus one person who only queries itself (no attack jobs).
+    Net new supply compares each run with the same run without queries.
+    """
+    who = dict(dealers=1, attack_jobs=0)
+    ref = run(replace(base, **who))["summary"]["supply_final"]
+    rows = [("self-generated query volume", {}),
+            ("the same, with a 10% burn share (open owner decision)", dict(query_burn_bps=1_000)),
+            ("counterfactual: serving queries counted as R1 metered work", dict(query_mints=True))]
+    volume = 200
+    out = [f"### Query fees (#453): self-generated query volume ({volume} final answers "
+           f"per epoch at {base.query_fee} PLS-wei, split 10% to attesters)", "",
+           "| run | query fees moved | minted from queries | burned from query fees "
+           "| net new supply vs. no queries |", "|---|---|---|---|---|"]
+    for label, kw in rows:
+        s = run(replace(base, **who, query_volume=volume, **kw))["summary"]
+        out.append(f"| {label} | {s['query_fees']} | {s['query_minted']} | {s['query_burned']} "
+                   f"| {s['supply_final'] - ref} |")
+    return out
 
 
 def main(argv: list[str] | None = None) -> int:
