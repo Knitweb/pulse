@@ -46,10 +46,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import secrets
+import time
 import urllib.request
-from typing import Any
+from typing import Any, Callable
 
 from .transport import FrameFaultHandler, FrameHandler, PeerAddress
 from .wire import MAX_FRAME_BYTES, WireError, read_frame_bytes, write_frame_bytes
@@ -200,6 +202,12 @@ class RelayTransport:
         self._poll_task: asyncio.Task | None = None
         # Pending dials waiting on a correlated reply, keyed by request id.
         self._waiters: dict[int, asyncio.Future] = {}
+        # Inbound requests already handled (frame digest -> first response), shared by
+        # the transports of one RelayPool so a request fanned out over several relays
+        # runs once; set by RelayPool, ``None`` for a lone transport.
+        self._seen: "_SeenRequests | None" = None
+        # Replies to duplicate requests, sent off the poll loop (kept referenced).
+        self._replies: set[asyncio.Task] = set()
 
     # -- relay endpoints --------------------------------------------------
 
@@ -248,14 +256,23 @@ class RelayTransport:
             if rid not in self._waiters:
                 return rid
 
-    async def dial(self, peer: PeerAddress, request: dict) -> dict:
+    async def dial(self, peer: PeerAddress, request: dict, *, rid: int | None = None) -> dict:
+        """Send ``request`` to ``peer``'s mailbox and wait for the correlated reply.
+
+        ``rid`` is minted here unless given: :class:`RelayPool` passes one
+        unguessable rid to every relay it fans out over, so the copies are
+        byte-identical and the responder can recognise them as one request.
+        """
         target = peer.params.get("mailbox")
         if not target:
             raise RelayError("relay peer address is missing a mailbox")
         # We must be polling our own mailbox to receive the reply.
         if self._poll_task is None:
             self._start_polling()
-        rid = self._new_rid()
+        if rid is None:
+            rid = self._new_rid()
+        elif rid in self._waiters:
+            raise RelayError("relay request id already in flight")
         loop = asyncio.get_running_loop()
         waiter: asyncio.Future = loop.create_future()
         self._waiters[rid] = waiter
@@ -329,6 +346,23 @@ class RelayTransport:
         # An inbound request: dispatch to the handler and mail the reply back.
         if self._handler is None:
             return
+        # A RelayPool fans one request out over several relays with the same rid and
+        # reply mailbox, so the copies are byte-identical. Run the handler for the
+        # first copy only; answer a later copy with the first response, through the
+        # relay that delivered it: the first reply may have been lost (relay down,
+        # 429), and this answer lets the sender's failover succeed.
+        first: "asyncio.Future | None" = None
+        if self._seen is not None:
+            digest = hashlib.sha256(frame).digest()
+            earlier = self._seen.get(digest)
+            if earlier is not None:
+                if isinstance(rid, int) and isinstance(reply_to, str):
+                    task = asyncio.ensure_future(self._reply_later(earlier, reply_to, rid))
+                    self._replies.add(task)
+                    task.add_done_callback(self._replies.discard)
+                return
+            first = asyncio.get_running_loop().create_future()
+            self._seen.add(digest, first)
         # Stamp a transport-envelope peer id so the carrier-agnostic handler can
         # apply the same reputation/ban gate the TCP _handle_peer wrapper applies
         # per-socket. The id is the sender's reply-to mailbox — the only stable
@@ -360,11 +394,31 @@ class RelayTransport:
             response = await self._handler(request)
         except Exception:
             # One bad relay frame must not kill the polling loop.
+            if first is not None:
+                first.cancel()
             return
+        if first is not None and not first.done():
+            first.set_result(response)
         if isinstance(rid, int) and isinstance(reply_to, str):
-            out = dict(response)
-            out["_relay_rid"] = rid
+            await self._reply(reply_to, rid, response)
+
+    async def _reply(self, reply_to: str, rid: int, response: dict) -> None:
+        out = dict(response)
+        out["_relay_rid"] = rid
+        try:
             await self._send_frame(reply_to, write_frame_bytes(out), rid)
+        except RelayError:
+            # A failed reply (relay down, 5xx) must not kill the polling loop; the
+            # dialer times out and fails over.
+            pass
+
+    async def _reply_later(self, first: asyncio.Future, reply_to: str, rid: int) -> None:
+        """Answer a duplicate request with the first copy's response once it exists."""
+        try:
+            response = await asyncio.shield(first)
+        except asyncio.CancelledError:
+            return  # the handler failed, or this transport is closing
+        await self._reply(reply_to, rid, response)
 
     # -- lifecycle --------------------------------------------------------
 
@@ -377,6 +431,8 @@ class RelayTransport:
                 # Shutdown is best effort; remaining waiters are completed below.
                 pass
             self._poll_task = None
+        for task in list(self._replies):
+            task.cancel()
         for waiter in self._waiters.values():
             if not waiter.done():
                 waiter.cancel()
@@ -389,87 +445,167 @@ class RelayTransport:
         )
 
 
+# Seconds a relay that failed or timed out is skipped before it is tried first again.
 _BACKOFF_S: int = 30
+# Relays a RelayPool dials at once per attempt.
+DEFAULT_FANOUT: int = 2
+# Inbound requests (with their responses) a RelayPool remembers for de-duplication.
+# Kept modest: a response can be large. A copy arriving after eviction is handled again.
+_SEEN_CAP: int = 256
+
+
+class _SeenRequests:
+    """Recently handled requests: frame digest -> future of the first response.
+
+    Bounded; the oldest entries are forgotten first.
+    """
+
+    def __init__(self, cap: int = _SEEN_CAP) -> None:
+        self._cap = cap
+        self._first: dict[bytes, asyncio.Future] = {}
+
+    def get(self, digest: bytes) -> "asyncio.Future | None":
+        return self._first.get(digest)
+
+    def add(self, digest: bytes, first: asyncio.Future) -> None:
+        self._first[digest] = first
+        if len(self._first) > self._cap:
+            del self._first[next(iter(self._first))]
 
 
 class RelayPool:
-    """Multi-relay fanout pool with per-relay health tracking and failover.
+    """Several relays behind one transport: fanout, failover, per-relay backoff.
 
-    ``dial`` fans out to all healthy relays concurrently and returns the first
-    successful reply.  ``listen`` starts all relay pollers and merges inbound
-    frames through a shared handler.  A relay is marked unhealthy on
-    :class:`RelayError` and restored after :data:`_BACKOFF_S` seconds.
+    A drop-in for a single :class:`RelayTransport` (same ``tag``, ``dial``,
+    ``listen``, ``close`` and ``local_address``), so a node, a ``Dialer`` or the
+    hole-punch relay fallback can take a pool where they took one relay. Build
+    one from URLs with :meth:`from_urls`; one URL behaves like a single relay.
 
-    Parameters
-    ----------
-    relays:
-        One or more :class:`RelayTransport` instances.  Must be non-empty.
+    * ``dial`` tries the relays in order: healthy ones first (the relay the peer
+      address names leads), relays in backoff last. It sends to ``fanout`` relays
+      at once and returns the first reply; if all of them fail or time out it
+      fails over to the next ``fanout``. A relay that fails is skipped for
+      :data:`_BACKOFF_S` seconds; a success clears that.
+    * Every copy carries the same rid, so the copies are byte-identical. A pool
+      that listens hands an inbound request to the handler once, however many
+      of its relays deliver it (keyed by the frame's sha256 digest). A later copy
+      is answered with the first response through the relay that delivered it,
+      so failover still works when the first reply was lost.
+
+    All relays of a pool should share one mailbox (``from_urls`` does that), so a
+    peer can reach this node through any of them.
     """
 
-    def __init__(self, relays: list[RelayTransport]) -> None:
+    tag = "relay"
+
+    def __init__(
+        self,
+        relays: list[RelayTransport],
+        *,
+        fanout: int = DEFAULT_FANOUT,
+        timeout_s: float = _DIAL_TIMEOUT_S,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         if not relays:
             raise ValueError("RelayPool requires at least one relay")
+        if not isinstance(fanout, int) or isinstance(fanout, bool) or fanout < 1:
+            raise ValueError("fanout must be an integer >= 1")
         self._relays = list(relays)
-        self._healthy: set[str] = {r.base_url for r in self._relays}
+        self.fanout = fanout
+        self.timeout_s = timeout_s
+        self._clock = clock
         self._unhealthy_until: dict[str, int] = {}
+        seen = _SeenRequests()
+        for relay in self._relays:
+            relay._seen = seen
+
+    @classmethod
+    def from_urls(
+        cls,
+        urls: list[str],
+        *,
+        mailbox: str | None = None,
+        poster: HttpPoster | None = None,
+        **kwargs: Any,
+    ) -> "RelayPool":
+        """A pool over ``urls`` sharing one mailbox (random unless given)."""
+        mailbox = mailbox or secrets.token_hex(16)
+        relays = [RelayTransport(base_url=u, mailbox=mailbox, poster=poster) for u in urls]
+        return cls(relays, **kwargs)
+
+    @property
+    def relays(self) -> list[RelayTransport]:
+        return list(self._relays)
 
     def _is_healthy(self, relay: RelayTransport) -> bool:
-        if relay.base_url in self._unhealthy_until:
-            import time
-            if int(time.monotonic()) < self._unhealthy_until[relay.base_url]:
-                return False
-            self._healthy.add(relay.base_url)
-            del self._unhealthy_until[relay.base_url]
-        return relay.base_url in self._healthy
+        until = self._unhealthy_until.get(relay.base_url)
+        if until is None:
+            return True
+        if int(self._clock()) < until:
+            return False
+        del self._unhealthy_until[relay.base_url]
+        return True
 
     def _mark_unhealthy(self, relay: RelayTransport) -> None:
-        import time
-        self._healthy.discard(relay.base_url)
-        self._unhealthy_until[relay.base_url] = int(time.monotonic()) + _BACKOFF_S
+        self._unhealthy_until[relay.base_url] = int(self._clock()) + _BACKOFF_S
 
-    async def dial(self, peer: "PeerAddress", request: dict) -> dict:
-        """Fan-out dial to all healthy relays; return first success.
+    def _order(self, peer: PeerAddress) -> list[RelayTransport]:
+        named = str(peer.params.get("base_url") or "").rstrip("/")
+        return sorted(
+            self._relays,
+            key=lambda r: (not self._is_healthy(r), r.base_url != named),
+        )
 
-        Falls back to all relays (including temporarily-unhealthy ones) if none
-        are currently healthy, so the pool never fully stalls after a blip.
-        """
-        candidates = [r for r in self._relays if self._is_healthy(r)] or self._relays
-        tasks: list[asyncio.Task] = []
-        loop = asyncio.get_running_loop()
+    async def dial(self, peer: PeerAddress, request: dict) -> dict:
+        """Dial ``peer`` through the pool; raise :class:`RelayError` if every relay fails."""
+        order = self._order(peer)
+        rid = secrets.randbits(63)  # one unguessable rid shared by every copy
+        error: RelayError | None = None
+        for i in range(0, len(order), self.fanout):
+            try:
+                return await self._race(order[i:i + self.fanout], peer, request, rid)
+            except RelayError as exc:
+                error = exc
+        raise RelayError(f"all {len(order)} relays failed: {error}") from error
 
-        async def _try(relay: RelayTransport) -> tuple[RelayTransport, dict]:
-            result = await relay.dial(peer, dict(request))
-            return relay, result
+    async def _race(
+        self, batch: list[RelayTransport], peer: PeerAddress, request: dict, rid: int
+    ) -> dict:
+        """Dial ``peer`` over every relay in ``batch`` at once; first reply wins."""
 
-        for relay in candidates:
-            tasks.append(loop.create_task(_try(relay)))
+        async def attempt(relay: RelayTransport) -> dict:
+            try:
+                reply = await asyncio.wait_for(
+                    relay.dial(peer, dict(request), rid=rid), self.timeout_s
+                )
+            except (RelayError, OSError, asyncio.TimeoutError) as exc:
+                self._mark_unhealthy(relay)
+                raise RelayError(f"{relay.base_url}: {exc!r}") from exc
+            self._unhealthy_until.pop(relay.base_url, None)
+            return reply
 
-        errors: list[Exception] = []
-        pending = set(tasks)
-        while pending:
-            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
-            for task in done:
-                exc = task.exception()
-                if exc is None:
-                    relay, result = task.result()
-                    for t in pending:
-                        t.cancel()
-                    return result
-                else:
-                    errors.append(exc)
-                    # find which relay raised and mark unhealthy
-                    for t in tasks:
-                        if t is task:
-                            idx = tasks.index(t)
-                            if idx < len(candidates):
-                                self._mark_unhealthy(candidates[idx])
-                            break
-        raise RelayError(f"all relays failed: {errors[0]}") from errors[0]
+        pending = {asyncio.ensure_future(attempt(r)) for r in batch}
+        error: BaseException | None = None
+        try:
+            while pending:
+                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                winner = None
+                for task in done:
+                    if task.exception() is None:
+                        winner = task
+                    else:
+                        error = task.exception()
+                if winner is not None:
+                    return winner.result()
+            raise error  # type: ignore[misc]  # every relay in the batch failed
+        finally:
+            for task in pending:
+                task.cancel()
 
     async def listen(
-        self, handler: "FrameHandler", on_frame_fault: "FrameFaultHandler | None" = None
+        self, handler: FrameHandler, on_frame_fault: "FrameFaultHandler | None" = None
     ) -> None:
-        """Start all relay pollers; all inbound frames are dispatched to ``handler``."""
+        """Poll the shared mailbox on every relay; each request reaches ``handler`` once."""
         for relay in self._relays:
             await relay.listen(handler, on_frame_fault)
 
@@ -477,6 +613,10 @@ class RelayPool:
         """Close all relay transports."""
         for relay in self._relays:
             await relay.close()
+
+    def local_address(self) -> PeerAddress:
+        """The first relay's address; the same mailbox is polled on every relay."""
+        return self._relays[0].local_address()
 
 
 def _strip_envelope(decoded: dict) -> dict:

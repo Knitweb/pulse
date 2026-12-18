@@ -231,7 +231,15 @@ environment variables.
 | `--witness-quorum N` | `PULSE_WITNESS_QUORUM` | ⌊2n/3⌋+1 | Witness attestations needed to confirm a received Knit. |
 | `--attestations-required K` | `PULSE_ATTESTATIONS_REQUIRED` | 1 | Independent owners needed to release a reward escrowed in this node's treasury. |
 | `--delegation PATH` | `PULSE_DELEGATION` | none | An owner-signed `node-delegation` (JSON) for the wallet's key. |
+| `--relay URL` (repeatable) | `PULSE_RELAYS` (comma-separated) | none | Mailbox relay base URLs (e.g. `https://5mart.ml`). The node is also reachable through them, next to TCP. |
 
+- **Relays.** The relays form a `RelayPool` sharing one random mailbox; the node
+  prints its `relay://mailbox@url` address at start.
+  - A dial goes to 2 relays at once (`fanout`) and takes the first reply. If both
+    fail or time out it fails over to the next relays.
+  - A relay that fails is tried last for 30 s (`_BACKOFF_S`).
+  - A request that arrives through several relays is handled once.
+  - One URL works like a single relay.
 - **Witnesses.** With witness keys set, a received Knit stays pending until
   `attestation` messages from a quorum of those keys arrive. It is then
   confirmed and spendable.
