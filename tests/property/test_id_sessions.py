@@ -1,7 +1,7 @@
 """Peer sessions for identity proofs (#443).
 
 After one full (ECDSA) proof, a receiver keeps a pairwise ECDH key for the sender's
-network key; later requests carry an HMAC under it. These tests pin that the session
+identity key; later requests carry an HMAC under it. These tests pin that the session
 keeps every property of the signed proof (binding, freshness, replay, canonical key)
 and that it removes the per-request ECDSA work.
 """

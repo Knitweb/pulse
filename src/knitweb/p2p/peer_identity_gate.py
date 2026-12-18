@@ -162,7 +162,7 @@ class PeerIdentityGate:
         # Replay-within-window cache (#90): a verbatim PiggybackProof is accepted at
         # most once. Bounded + integer-only; the clock is injected per resolve().
         self._seen = identity.SeenProofCache(capacity=seen_proof_cap)
-        # Pairwise session keys by peer network pubkey (#443), opened only by a
+        # Pairwise session keys by peer identity pubkey (#443), opened only by a
         # verified full proof, so a session proof never triggers an ECDH.
         self._sessions = identity.SessionKeys(ttl=session_ttl_s, capacity=session_cap)
 
@@ -216,7 +216,7 @@ class PeerIdentityGate:
         rejected to carrier fallback. Default empty binding preserves the unbound
         behaviour for callers that do not bind.
 
-        Peer sessions (#443): with ``own_key`` (this node's network private key), a
+        Peer sessions (#443): with ``own_key`` (this node's identity private key), a
         verified full piggyback proof opens or renews a session for its pubkey. A
         session proof from that pubkey is then checked by HMAC under the pairwise
         key, with the same binding, freshness and replay checks. A session proof

@@ -101,7 +101,7 @@ ENVELOPE_PEER_KEY = "_relay_peer"
 # the reserved ``_relay_*`` namespace so it is stripped uniformly on the relay.
 ENVELOPE_ID_PROOF_KEY = "_relay_id_proof"
 
-# Reply-envelope key for peer sessions (#443): the receiver's network public key
+# Reply-envelope key for peer sessions (#443): the receiver's identity public key
 # when the request's full proof opened a session, or "" when its session proof
 # failed. The dialer pops it from the reply. TCP only, like the proof itself.
 ENVELOPE_ID_SESSION_KEY = "_relay_id_session"
