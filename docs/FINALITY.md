@@ -186,6 +186,14 @@ other than the attested `job_digest`.
 - Nothing registers attesters yet. The registry and the bond it forfeits need a lock that no
   single party can spend (#412, R2 #410).
 
+**False attestation (#423).** A fifth offence comes from cooperative verification
+([`COOPERATIVE_VERIFICATION.md`](COOPERATIVE_VERIFICATION.md)): a signed `records-verified` batch
+that names a record envelope whose author signature fails. `vote_a` is the batch; `vote_b` is the
+envelope `{record: {author, record}, sig}`. The offender is usually not a witness, so
+`add_evidence(evidence, verifiers=...)` also accepts it for a key in the caller's live verifier
+set. It reaches `on_slash` like the others. A witness among the offenders leaves the set the
+usual way.
+
 A slashed key faces two consequences:
 
 1. **Removal from the witness set.** `FinalityGadget.propose(parent, state)` builds the next
@@ -196,9 +204,10 @@ A slashed key faces two consequences:
    verifies. This is the place for a PLS penalty. The economics are escrow and release by
    independent attestation, with no cap. This module only calls the hook.
    - `evidence` is always a `VoteSlashing`.
-   - `evidence.offence` is `double-vote`, `surround-vote`, `double-debit` or `false-work`; a
-     penalty (such as the attester bond of #412) can switch on it.
-   - `evidence.offender` is the witness key, or the attester key for `false-work`.
+   - `evidence.offence` is `double-vote`, `surround-vote`, `double-debit`, `false-work` or
+     `false-attestation`; a penalty (such as the attester bond of #412) can switch on it.
+   - `evidence.offender` is the witness key, the attester key for `false-work`, or the verifier
+     key for `false-attestation`.
 
 ## Credits
 

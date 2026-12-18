@@ -23,7 +23,9 @@ from ..fabric.checkpoint import (
     CheckpointWitness,
     FinalityGadget,
 )
+from ..fabric.coop import RECORDS_VERIFIED_KIND, CoopError, CoopVerifier
 from ..fabric.equivocation import (
+    FALSE_ATTESTATION,
     EquivocationReport,
     VoteSlashing,
     prove_equivocation,
@@ -146,6 +148,7 @@ class AsyncioP2PNode(BaseNode):
         extra_transports: list[Transport] | None = None,
         treasury=None,
         gadget: FinalityGadget | None = None,
+        coop: CoopVerifier | None = None,
     ) -> None:
         super().__init__(
             host=host,
@@ -160,6 +163,9 @@ class AsyncioP2PNode(BaseNode):
         # A ``fabric.checkpoint.FinalityGadget`` fed by ``checkpoint-vote`` attestations (None:
         # this node tracks no checkpoints). With one, the account's witness set follows it.
         self.gadget = gadget
+        # A ``fabric.coop.CoopVerifier`` fed by ``records-verified`` batches and answering
+        # ``record-state`` (None: this node verifies every record itself, as before).
+        self.coop = coop
         # Daemons that receive this node's checkpoint votes and slashing evidence.
         self.checkpoint_peers: list[PeerAddress] = []
         # This node's signed ``node-profile`` and its owner's ``node-delegation``
@@ -855,6 +861,8 @@ class AsyncioP2PNode(BaseNode):
             return self._keep_debit_attestation(att)
         if kind == VOTE_KIND:
             return self._keep_checkpoint_vote(att, msg)
+        if kind == RECORDS_VERIFIED_KIND:
+            return self._keep_records_verified(att)
         from ..token.mint import WORK_ATTESTATION_KIND  # deferred: token.mint imports p2p
 
         if kind == WORK_ATTESTATION_KIND:
@@ -953,6 +961,37 @@ class AsyncioP2PNode(BaseNode):
                 treasury.fees_owed[pub] = treasury.fees_owed.get(pub, 0) + amount
         return paid
 
+    # -- cooperative verification -----------------------------------------
+
+    def _keep_records_verified(self, att: Attestation) -> dict:
+        """Hand a peer's ``records-verified`` batch to the cooperative verifier."""
+        if self.coop is None:
+            return self._error("unknown-subject", "this node does not verify cooperatively")
+        try:
+            status = self.coop.add_attestation(att)
+        except CoopError as exc:
+            return self._error("bad-attestation", str(exc))
+        return {"kind": "attestation-ack", "subject": att.record.get("witness"), "status": status}
+
+    async def query_record_state(self, peer: PeerAddress, cid: str) -> dict:
+        """Ask ``peer`` for the confidence state of a record: ``{state, risk_ppm, attesters,
+        checked}`` (``docs/COOPERATIVE_VERIFICATION.md``). Raises :class:`P2PError` on refusal."""
+        reply = await self._roundtrip(peer, {"kind": "record-state", "cid": cid})
+        if reply.get("kind") == "error":
+            raise P2PError(f"{reply.get('code')}: {reply.get('message')}")
+        if reply.get("kind") != "record-state":
+            raise P2PError(f"unexpected response kind: {reply.get('kind')!r}")
+        return {k: reply.get(k) for k in ("state", "risk_ppm", "attesters", "checked")}
+
+    def _serve_record_state(self, msg: dict) -> dict:
+        cid = msg.get("cid")
+        if self.coop is None:
+            return self._error("unknown-subject", "this node does not verify cooperatively")
+        status = self.coop.status(cid) if isinstance(cid, str) else None
+        if status is None:
+            return self._error("unknown-subject", "no record with this CID")
+        return {"kind": "record-state", "cid": cid, **status.to_record()}
+
     # -- checkpoints and finality -----------------------------------------
 
     def _double_debit(self, att: Attestation) -> bool:
@@ -1026,14 +1065,24 @@ class AsyncioP2PNode(BaseNode):
         return msg.get("kind") == "slashing-ack"
 
     def _handle_slashing_evidence(self, msg: dict) -> dict:
-        """Verify gossiped vote evidence from its own bytes, then slash the key in the gadget."""
-        if self.gadget is None:
+        """Verify gossiped vote evidence from its own bytes, then slash the key in the gadget.
+
+        ``false-attestation`` evidence goes to the cooperative verifier, which also rejects the
+        record it names and hands the evidence on to the gadget.
+        """
+        if self.gadget is None and self.coop is None:
             return self._error("unknown-subject", "this node tracks no checkpoints")
         try:
             evidence = vote_slashing_from_record(msg.get("evidence"))
         except WireError as exc:
             return self._error("bad-evidence", str(exc))
-        if not self.gadget.add_evidence(evidence):
+        if self.coop is not None and evidence.offence == FALSE_ATTESTATION:
+            accepted = self.coop.add_evidence(evidence)
+        elif self.gadget is None:
+            return self._error("unknown-subject", "this node tracks no checkpoints")
+        else:
+            accepted = self.gadget.add_evidence(evidence)
+        if not accepted:
             return self._error("unverified-evidence", "evidence does not prove a slashable vote")
         return {"kind": "slashing-ack", "witness": evidence.author_pub}
 
@@ -1077,6 +1126,8 @@ class AsyncioP2PNode(BaseNode):
             return self._handle_attestation(msg)
         elif kind == "slashing-evidence":
             return self._handle_slashing_evidence(msg)
+        elif kind == "record-state":
+            return self._serve_record_state(msg)
         elif kind == PEER_EXCHANGE_KIND:
             return self._handle_peer_exchange(msg, source_id)
         return self._error("unknown-kind", str(kind))

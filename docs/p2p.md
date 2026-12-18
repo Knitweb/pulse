@@ -231,11 +231,19 @@ sync, equivocation gossip, PEX, and a two-party Knit (payment) handshake.
     `checkpoints`. The status is `"kept"`, `"duplicate"` or `"slashable"`. A
     conflicting second vote is kept as evidence. With a gadget,
     `account.finality` is the witness set of the latest finalised checkpoint.
+  - `records-verified` (cooperative verification, `fabric/coop.py`): only on a
+    node with a `coop` verifier. One signed batch of the record envelopes its
+    sender checked. The status is `"kept"`, `"duplicate"` or `"slashable"` (it
+    names a record this node found bad). `query_record_state(peer, cid)` asks a
+    node for a record's state (`record-state`: `received`, `sampled`, `final` or
+    `rejected`, with `risk_ppm`). See
+    [`COOPERATIVE_VERIFICATION.md`](COOPERATIVE_VERIFICATION.md).
 
   A repeated or re-signed attestation returns `"duplicate"` and counts once.
   How a witness learns of a debit is unchanged (`DebitWitness`).
 - **Slashing evidence** — `gossip_slashing_evidence` sends a `vote-slashing`
-  record (a double or surround vote, or a double debit) as `slashing-evidence`. The receiver
+  record (a double or surround vote, a double debit, or a false record attestation) as
+  `slashing-evidence`. The receiver
   re-verifies it from its own bytes before the key is slashed; the reply is
   `slashing-ack`. Checkpoints, finalisation, witness-set changes and the safety
   argument are in [`FINALITY.md`](FINALITY.md).
