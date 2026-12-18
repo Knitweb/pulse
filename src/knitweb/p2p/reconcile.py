@@ -28,13 +28,20 @@ Merkle-trie range diff:
   * Two peers compare summaries for the *same* range. Matching
     ``(count, fingerprint)`` proves the range is **identical** on both sides
     (XOR-fold equality), so it is pruned — no CIDs travel for the overlap.
-  * A mismatch **bisects** the range into ``FANOUT`` bounded child sub-ranges
-    (split on the CID byte-string keyspace) and recurses, so probing zeroes in
-    on the differing CIDs in ``~O(diff)`` small fixed-size summary frames.
+  * A mismatch **bisects** the range into at most ``FANOUT`` child sub-ranges
+    and recurses, so probing zeroes in on the differing CIDs in ``~O(diff)``
+    small fixed-size summary frames. The bisecting peer cuts the range at its
+    *own* CIDs (equal-population children), and the fanout adapts to the range:
+    ``ceil(count / LEAF_MAX)`` children, between 2 and ``FANOUT`` (#71). The child
+    bounds travel in each probe frame, so the other peer never has to derive
+    them. Cutting at real CIDs keeps every child populated even when all CIDs
+    share a long prefix (every dag-cbor CID starts ``bafyrei``), which a split of
+    the byte keyspace cannot separate.
   * When a range is small enough (``<= LEAF_MAX`` CIDs on either side) it is a
     **leaf**: the peers exchange the raw CID lists for just that range and take
     the set difference directly. The leaf bound caps how many CIDs a single
-    mismatching frame carries.
+    mismatching frame carries. A leaf exchange is one round trip: the peer that
+    sent the first leaf for a range does not answer the reply (early exit).
 
 The resulting *missing-CID set* is handed to the existing inventory
 ``getdata`` path (:meth:`knitweb.p2p.inventory.InventoryRelay.on_getdata`) for
@@ -91,8 +98,9 @@ __all__ = [
 RECONCILE_PROBE = "reconcile-probe"  # one range's (lo, hi, count, fingerprint)
 RECONCILE_LEAF = "reconcile-leaf"    # the raw CID list for one small range
 
-# Children-per-level when a range mismatches. A binary split (2) is the minimal
-# Erlay-style bisection; a wider fanout trades more bytes/level for fewer levels.
+# Most children per level when a range mismatches. A binary split (2) is the
+# minimal Erlay-style bisection; a wider fanout trades more bytes/level for fewer
+# levels. A range only a few leaves wide gets fewer children (see _on_probe).
 FANOUT = 4
 
 # A range with at most this many CIDs (on the side summarizing it) is a leaf:
@@ -188,11 +196,14 @@ def split_range(lo: str, hi: str, fanout: int = FANOUT) -> List[Tuple[str, str]]
     """Split ``[lo, hi)`` into ``fanout`` bounded lexical child sub-ranges.
 
     The split is over the **byte-string keyspace**, not the population, so it is
-    a pure function of the bounds alone — both peers derive the identical child
-    boundaries without exchanging them, and an empty child simply summarizes to
-    ``(0, 0)``. Boundaries are computed by mapping the shared prefix-stripped
-    first code points to integers and partitioning that integer interval into
-    ``fanout`` equal pieces; a non-splittable range (the bounds are adjacent or
+    a pure function of the bounds alone, and an empty child simply summarizes to
+    ``(0, 0)``. :class:`Reconciler` cuts at its own CIDs instead and only falls
+    back to this split when it holds fewer than two CIDs in the range (#71): the
+    keyspace split wastes levels on empty children and cannot separate CIDs that
+    share their first ``_KEY_CHARS`` code points. Boundaries are computed by
+    mapping the shared prefix-stripped first code points to integers and
+    partitioning that integer interval into ``fanout`` equal pieces; a
+    non-splittable range (the bounds are adjacent or
     equal) returns a single child equal to itself, which the depth ceiling then
     forces into a leaf.
     """
@@ -447,10 +458,10 @@ class Reconciler:
         self._max_depth = max_depth
         # CIDs this node lacks but the peer holds — the reconciliation output.
         self.missing: set = set()
-        # Ranges for which we have already emitted a leaf reply. A leaf exchange
-        # is exactly one round-trip: a peer that has already answered a leaf for
-        # a range must not answer again, or two peers each holding an extra in
-        # the same leaf would ping-pong forever. Keyed on (lo, hi) byte bounds.
+        # Ranges for which we have already emitted a leaf (opening or reply). A
+        # leaf exchange is exactly one round-trip: a peer that has already sent a
+        # leaf for a range must not answer again, or two peers each holding an
+        # extra in the same leaf would ping-pong forever. Keyed on (lo, hi) bounds.
         self._answered_leaves: set = set()
 
     # -- summaries --------------------------------------------------------
@@ -500,7 +511,7 @@ class Reconciler:
         my_cids = self._range_cids(lo, hi)
         # Leaf when either side's population is small, or we hit the depth/keyspace
         # ceiling — bounds the CID count any single frame carries.
-        children = split_range(lo, hi, self._fanout)
+        children = self._children(lo, hi, my_cids)
         unsplittable = len(children) == 1 and children[0] == (lo, hi)
         forced = depth >= self._max_depth or unsplittable
         # The "small enough to stop bisecting" shortcut is keyed on LEAF_MAX, but a
@@ -520,7 +531,10 @@ class Reconciler:
         both_fit = len(my_cids) <= MAX_LEAF_CIDS and their_count <= MAX_LEAF_CIDS
         if forced or (small_enough and both_fit):
             # Send our raw CIDs for this range; the peer diffs and replies with
-            # what we lack as its own leaf.
+            # what we lack as its own leaf. Its reply teaches us everything we
+            # lack here, so we will not answer it (early exit, #71): without this
+            # mark, a leaf with extras on both sides took a third, redundant frame.
+            self._answered_leaves.add((lo, hi))
             return [build_leaf_frame(lo, hi, my_cids)]
         # Mismatch with room to bisect: probe each child sub-range.
         out: List[bytes] = []
@@ -528,6 +542,28 @@ class Reconciler:
             ccount, cfp = self._summary(clo, chi)
             out.append(build_probe_frame(clo, chi, ccount, cfp, depth + 1))
         return out
+
+    def _children(self, lo: str, hi: str, my_cids: List[str]) -> List[Tuple[str, str]]:
+        """Child sub-ranges of a mismatched ``[lo, hi)``, cut at our own CIDs.
+
+        Adaptive fanout (#71): ``k = ceil(len(my_cids) / leaf_max)`` children,
+        clamped to ``[2, fanout]``, so a range a few leaves wide is not split
+        into near-empty children. The cuts are our CIDs at the ``i/k``
+        quantiles, so every child holds about ``len(my_cids) / k`` of ours and
+        none is empty on our side; depth is ``~log_k(count / leaf_max)``
+        whatever the CID alphabet or shared prefix. The bounds travel in each
+        child probe, so the peer needs no agreement on how they were chosen.
+        With fewer than two CIDs of ours to cut at, fall back to the keyspace
+        :func:`split_range`. Pure function of the sorted list: deterministic.
+        """
+        m = len(my_cids)
+        if m < 2:
+            return split_range(lo, hi, self._fanout)
+        k = max(2, min(self._fanout, -(-m // self._leaf_max)))
+        # (m * i) // k is strictly increasing for 1 <= i < k because k <= m, and
+        # >= 1, so lo <= my_cids[0] < cut_1 < ... < cut_{k-1} <= my_cids[-1] < hi.
+        bounds = [lo] + [my_cids[(m * i) // k] for i in range(1, k)] + [hi]
+        return [(bounds[i], bounds[i + 1]) for i in range(k)]
 
     def _on_leaf(self, frame: bytes) -> List[bytes]:
         lo, hi, their_cids = parse_leaf_frame(frame)
