@@ -423,9 +423,9 @@ verification per peer:
 
 - **First request.** It carries the signed proof, as before. When the proof
   verifies, the receiver's `PeerIdentityGate` derives a pairwise key, the ECDH of
-  the two network keys hashed with a tag. It keeps that key for 600 s
+  the two identity keys (`network_signing_key`, #89) hashed with a tag. It keeps that key for 600 s
   (`DEFAULT_SESSION_TTL_S`), at most 1024 keys, oldest first out. Its reply carries
-  its network public key under `_relay_id_session`, so the dialer can derive the
+  its identity public key under `_relay_id_session`, so the dialer can derive the
   same key.
 - **Later requests.** The proof carries `mac`, an HMAC-SHA256 under the pairwise
   key over the same bytes the signature would cover (tag, timestamp, body binding,

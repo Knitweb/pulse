@@ -331,7 +331,7 @@ class BaseNode:
             # from one proven identity collapse to ONE source group.
             source_id = verdict.rep_key if verdict is not None else carrier_id
             out = self._route(msg.get("kind"), msg, source_id)
-            # Peer sessions (#443): tell the dialer our network key when its full
+            # Peer sessions (#443): tell the dialer our identity key when its full
             # proof opened a session, or "" when its session proof failed.
             if verdict is not None and verdict.session is not None and isinstance(out, dict):
                 network = self._id_network_identity()
@@ -511,7 +511,7 @@ class BaseNode:
         return stamped
 
     def _id_network_identity(self) -> "tuple[str, str] | None":
-        """This node's network (private, public) key pair, or None when keyless.
+        """This node's identity (private, public) key pair, or None when keyless.
 
         The public key is derived once per private key, not per request.
         """
@@ -525,7 +525,7 @@ class BaseNode:
     async def _dial_with_id(self, peer, msg: dict) -> dict:
         """Dial ``peer`` with an identity proof and keep any session it offers (#443).
 
-        A reply carrying the receiver's network key opens a session for ``peer``;
+        A reply carrying the receiver's identity key opens a session for ``peer``;
         an empty one (our session proof failed there) drops it, so the next request
         carries a full proof again.
         """

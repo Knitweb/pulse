@@ -115,7 +115,7 @@ NODE_PEER_PREFIX = "node:"
 DEFAULT_PROOF_WINDOW_S = 60
 
 # Peer sessions (#443). After one full proof, two nodes share a pairwise key: the
-# ECDH of their network keys, hashed under this tag. Later requests carry an HMAC
+# ECDH of their identity keys, hashed under this tag. Later requests carry an HMAC
 # under that key instead of an ECDSA signature. A receiver keeps a session for
 # ``DEFAULT_SESSION_TTL_S`` seconds after the last full proof, and at most
 # ``DEFAULT_SESSION_CAP`` sessions (oldest evicted first).
@@ -349,7 +349,7 @@ def make_id_proof(
 
 
 def session_key(own_priv: str, peer_pub: str) -> bytes | None:
-    """The pairwise session key of two network keys (#443), or None.
+    """The pairwise session key of two identity keys (#443), or None.
 
     ``sha256(SESSION_TAG || x)``, where ``x`` is the ECDH x-coordinate of
     ``own_priv · peer_pub``; both sides derive the same key. A non-canonical or
@@ -373,7 +373,7 @@ def make_session_proof(
 ) -> PiggybackProof:
     """A session proof (#443): the piggyback message, authenticated by HMAC.
 
-    ``key`` is the pairwise :func:`session_key`; ``pubkey`` is the sender's network
+    ``key`` is the pairwise :func:`session_key`; ``pubkey`` is the sender's identity
     public key. Same nonce, timestamp and binding rules as :func:`make_id_proof`,
     but no ECDSA signature.
     """
@@ -596,7 +596,7 @@ class SeenProofCache:
 class SessionKeys:
     """Pairwise session keys (#443), each kept ``ttl`` seconds after it was last put.
 
-    Keyed by a string (the peer's network public key on the receiving side, the
+    Keyed by a string (the peer's identity public key on the receiving side, the
     peer's address on the dialing side). At most ``capacity`` entries; the least
     recently put is evicted first. The clock is passed in, as elsewhere here.
     """
