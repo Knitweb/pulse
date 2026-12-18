@@ -12,7 +12,7 @@ from knitweb.ledger.braid import BraidError
 from knitweb.ledger.node import AccountNode
 from knitweb.p2p.standing import BASE_WEIGHT_BPS, PeerStanding
 from knitweb.pouw.job import SynapticCompileJob, WorkProof, execute
-from knitweb.token.mint import NATIVE, EmissionPolicy, Treasury
+from knitweb.token.mint import NATIVE, EmissionPolicy, Treasury, attest_useful_work
 
 
 def _job():
@@ -30,6 +30,14 @@ def _job():
 
 def _total(*nodes) -> int:
     return sum(n.balance(NATIVE) for n in nodes)
+
+
+def _release(t, iss, job, proof, consumer):
+    """An independent node re-executes the job and attests it; the reward is paid out."""
+    attester_priv, attester_pub = crypto.generate_keypair()
+    owners = {crypto.address(attester_pub): "independent-owner",
+              consumer.address: "consumer-owner", iss.worker: "worker-owner"}
+    return t.release(iss.cid, [attest_useful_work(job, proof, iss, attester_priv)], owners)
 
 
 @pytest.mark.property
@@ -62,8 +70,11 @@ def test_verified_work_settles_escrow_and_mints_bounded_reward():
 
     assert iss is not None and iss.amount == 5            # 10 * 1/2
     assert consumer.balance(NATIVE) == 90                 # escrow settled out
+    assert worker.balance(NATIVE) == 10                   # 10 escrow; 5 minted into escrow
+    assert t.total_minted == 5 and t.total_pending == 5
+    assert _release(t, iss, job, proof, consumer) is iss  # independently attested
     assert worker.balance(NATIVE) == 15                   # 10 escrow + 5 minted
-    assert t.total_minted == 5
+    assert t.total_pending == 0
     assert _total(consumer, worker) == before + 5         # supply grew by exactly the mint
     assert worker.braid.validate()                        # coinbase keeps the braid valid
 
@@ -188,6 +199,8 @@ def test_same_issuance_cannot_be_double_minted():
     t = Treasury()
     iss = t.reward_verified_work(consumer, worker, 10, job, proof, timestamp=1)
     assert iss is not None
+    assert _release(t, iss, job, proof, consumer) is iss
+    assert _release(t, iss, job, proof, consumer) is None   # released once
     # Re-applying the same coinbase fiber must fail (issuance CID already spent).
     with pytest.raises(BraidError):
         t._coinbase(worker, iss.amount, iss)

@@ -26,7 +26,7 @@ from knitweb.ledger.finality import DebitWitness, FinalityPolicy
 from knitweb.ledger.node import AccountNode
 from knitweb.p2p.node import AsyncioP2PNode, PeerAddress
 from knitweb.pouw.job import SynapticCompileJob, execute
-from knitweb.token.mint import EmissionPolicy, Treasury
+from knitweb.token.mint import EmissionPolicy, Treasury, attest_useful_work
 
 
 async def main() -> None:
@@ -76,9 +76,17 @@ async def main() -> None:
     supply_before = alice.balance("PLS") + bob.balance("PLS")
     issuance = treasury.reward_verified_work(alice, bob, 10, job, proof, timestamp=2)
     assert issuance is not None
+    #    The minted reward is escrowed until a node with another owner re-executes
+    #    the job and attests it produced useful data.
+    verifier_priv, verifier_pub = crypto.generate_keypair()
+    attestation = attest_useful_work(job, proof, issuance, verifier_priv)
+    owners = {crypto.address(verifier_pub): "verifier-owner",
+              alice.address: "alice-owner", bob.address: "bob-owner"}
+    assert treasury.release(issuance.cid, [attestation], owners) is issuance
     print(f"3. PoUW     Bob compiled a verified asset: escrow 10 settled + "
-          f"{issuance.amount} PLS minted  => Alice={alice.balance('PLS')}  "
-          f"Bob={bob.balance('PLS')}  total_minted={treasury.total_minted}")
+          f"{issuance.amount} PLS minted, released after an independent attestation  "
+          f"=> Alice={alice.balance('PLS')}  Bob={bob.balance('PLS')}  "
+          f"total_minted={treasury.total_minted}")
     assert issuance.amount == 5                         # 10 * 1/2, bounded by escrow
     assert alice.balance("PLS") == 70 and bob.balance("PLS") == 35
     assert alice.balance("PLS") + bob.balance("PLS") == supply_before + 5  # grew by mint only

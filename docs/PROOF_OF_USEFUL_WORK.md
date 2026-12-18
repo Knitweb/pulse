@@ -90,6 +90,17 @@ the issuance CID, so the braid's spent-knit guard makes it un-replayable. No
 premine, no admin mint. Per-epoch emission bounding and the 1-pulse-per-bundle
 access payment remain (Sprint 3).
 
+The minted reward is **escrowed**, not paid at once (`Treasury.total_pending`).
+`Treasury.release(issuance_cid, attestations, owner_of)` pays it out once at
+least `attestations_required` (default 1) distinct owners have attested the job:
+each attester re-executes it with `attest_useful_work` (a signed
+`pls-work-attestation` exists only if `pouw.job.verify` passes) and must have a
+known owner (`owner_of`, an address → owner map) that differs from both the
+consumer's and the worker's owner. Jobs whose consumer and worker share an owner
+are eligible, with no cap; only the payout depends on other nodes. Unattested
+escrow never pays out; `Treasury.expire_pending(now, max_age)` drops it and
+frees its cap headroom.
+
 ### 4.4 Dispute, quorum & collateral (shipped — #32 dispute · #50 quorum · #51 collateral · #55 sampling · #58 committee)
 The challenge protocol yields a *verdict*; this layer turns a verdict into safe
 settlement timing and slashing.

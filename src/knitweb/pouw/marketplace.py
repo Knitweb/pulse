@@ -170,12 +170,14 @@ class MarketResult:
     confirmed: bool
     released: bool
     slashed: bool
-    reward: int                 # PLS-wei minted to the spider (0 unless confirmed)
+    reward: int                 # PLS-wei minted for the spider, escrowed until Treasury.release
     escrow: int                 # PLS-wei the client committed
     committee: List[str] = field(default_factory=list)
     k: int = 0
     issuance: "Issuance | None" = None
     verifier_fee_per_member: int = 0   # PLS-wei credited to each committee member
+    # (job, proof) the mint verified: other nodes re-execute it to attest the reward
+    work: "tuple | None" = None
 
 
 # ── the marketplace ───────────────────────────────────────────────────────────
@@ -326,6 +328,7 @@ class Marketplace:
         )
         result.issuance = issuance
         result.reward = issuance.amount if issuance is not None else 0
+        result.work = (syn_job, proof)
 
         if self.standing is not None:
             self.standing.credit(spider.address)
