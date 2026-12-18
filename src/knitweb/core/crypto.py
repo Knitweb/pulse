@@ -348,6 +348,12 @@ def decode_address(addr: str) -> tuple[int, bytes]:
         raise ValueError(
             f"address payload must be {_ADDR_PAYLOAD_LEN} bytes, got {len(payload)}"
         )
+    # One spelling per address, as for keys and signatures: lowercase, unpadded, and with the
+    # unused trailing bits of the last digit zero. The decoder alone also accepts upper case,
+    # explicit padding and other digits for those bits, which are different strings (and
+    # different dictionary keys) for the same address.
+    if _base32_lower_nopad(payload) != body:
+        raise ValueError("address must be lowercase unpadded base32 (canonical spelling)")
     return payload[0], payload[1:]
 
 

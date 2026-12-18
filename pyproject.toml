@@ -36,7 +36,7 @@ compute = ["wgpu", "juliacall"]
 data = ["polars", "pyarrow>=23.0.1"]
 experiments = ["mlflow>=3.14.0"]
 fhe = ["tenseal>=0.3.14"]
-dev = ["pytest>=9.0.3"]
+dev = ["pytest>=9.0.3", "hypothesis>=6.100"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/knitweb"]
@@ -53,6 +53,7 @@ markers = [
     "interop: two-node networked tests (Phase 3+)",
     "knitweb: domain-knitweb tests (Phase 5+)",
     "devnet: multi-process devnet scenarios (tools/devnet, docs/DEVNET.md)",
+    "fuzz: Hypothesis property fuzzing of decoders and verifiers (tests/fuzz, docs/FUZZING.md)",
 ]
 
 # Target free-threaded CPython 3.14 once dependency wheels are stable; the I/O-bound
