@@ -2,9 +2,11 @@
 
 Code: `src/knitweb/fabric/coop.py` (verifier), `src/knitweb/fabric/equivocation.py` (evidence),
 `src/knitweb/p2p/node.py` (wire), `src/knitweb/p2p/checkpoint_duty.py` (epoch step),
-`tools/coop_bench.py` (benchmark). Tests: `tests/property/test_coop_verification.py`,
-`tests/interop/test_p2p_coop.py`, `tests/property/test_coop_beacon.py`. Issues #423 and #431,
-part of #400.
+`src/knitweb/fabric/node.py` (fabric ingest), `tools/coop_bench.py` (benchmark). Tests:
+`tests/property/test_coop_verification.py`, `tests/property/test_fabric_coop_ingest.py`,
+`tests/property/test_coop_beacon.py`, `tests/interop/test_p2p_coop.py`,
+`tests/interop/test_fabric_coop.py`, `tests/devnet/test_devnet_coop.py`. Issues #423, #430 and
+#431, part of #400.
 
 Today every node fully checks every record: `FabricNode._ingest_signed` verifies one ECDSA
 signature per record, about 0.2 ms. With cooperative verification each node checks only its
@@ -292,10 +294,48 @@ committee. The grinding author grinds against the CID-only slot, the only one it
   `BEACON_DELAY = 2` epochs for the beacon, then one batch round, as before
   (`tests/interop/test_p2p_coop.py`).
 
+## In a running fabric
+
+`FabricNode(coop=CoopVerifier(...))` routes ingest through the verifier (#430):
+
+- **Own share.** A record this node checks (assigned or spot-checked) is woven at once. If its
+  signature fails, ingest raises as before, so the relaying peer is penalised.
+- **Parked.** Any other record is parked: it is not woven and not served, so nothing
+  unverified enters the web or travels on.
+  - It is woven once the assigned verifiers' batches make it `sampled`.
+  - It is dropped when its window closes and this node's own check fails.
+  - An edge also waits until both endpoints are woven.
+  - Reconcile counts a parked record as held, so it is not fetched again.
+- **Evidence.** `equivocation-report` records are always checked in full.
+- **The epoch step.** `coop_tick()`, or `start_coop(interval=...)`:
+  - closes the window of the epoch before last (without a finality gadget);
+  - sends this node's batch and any fraud evidence to every peer;
+  - weaves what became sampled.
+
+  Peers take batches and evidence as `attestation` and `slashing-evidence` messages, as the
+  p2p node does.
+
+On the devnet (`coop = true`, `coop_epoch_s = 5`), `tests/devnet/test_devnet_coop.py` runs the
+same workload twice: 10 nodes, 500 records woven across them, and one forged record. It reports
+per node:
+
+| per node | coop off | coop on |
+|---|---|---|
+| record signature checks (incl. batches) | 452 | 186 (41 %) |
+| all ECDSA verifications of the process | 1693 | 1525 (90 %) |
+
+No node holds the forged record, and every node holds all 500.
+
+The record path drops to about `r/N + s` (35 %) plus the batches. Most of the process's ECDSA
+work is something else: every fabric request carries a fresh identity proof, which the receiver
+verifies (about 1240 of the 1693). That is the next target.
+
 ## Limits and next steps
 
-- **Fabric ingest.** `FabricNode._ingest_signed` still checks every record, so a running node
-  saves nothing yet. Routing ingest through the `CoopVerifier` is the next step.
+- **Forger penalty.** With coop, a forged record is refused (and its relayer penalised) only by
+  the nodes that check it. The others drop it silently when its window closes.
+- **Latency.** A record that this node does not check is woven one or two epochs after it
+  arrives.
 - **Daemon.** `pulse node --checkpoints --coop` (`--coop-replication`, `--coop-quorum`,
   `--coop-spot-bps`, or `PULSE_COOP*`) runs a verifier over the witness keys, answers
   `record-state` and sends batches each epoch. Off by default. The wallet key must be a witness,
@@ -312,6 +352,6 @@ committee. The grinding author grinds against the CID-only slot, the only one it
 - **Beacon committee.** The committee is fixed by configuration. A member slashed for a false
   attestation still holds its share of the beacon.
 - **Grinding without a committee.** `CoopVerifier(committee=None)` (the default, and the fabric
-  of #430) still assigns from the CID alone, which can be ground (see Risk).
+  of #430 until #440) still assigns from the CID alone, which can be ground (see Risk).
 - **Signed rejections.** A signed "rejected" batch would spare the other nodes the check of a bad
   record that nobody attests. A false rejection is provable from the valid envelope.
