@@ -152,6 +152,8 @@ class AsyncioP2PNode(BaseNode):
         self.delegation: dict | None = None
         # Attester PLS address -> owner DID, from verified profiles and delegations.
         self.owner_of: dict[str, str] = {}
+        # PLS address -> the (profile, delegation) it was resolved from (for persistence).
+        self.owner_records: dict[str, tuple[dict, dict]] = {}
         # Valid attestations per pending subject (Knit id or issuance CID), one per attester key.
         self.attestations: dict[str, dict[str, Attestation]] = {}
         self.feeds: dict[str, Feed] = {}
@@ -750,6 +752,7 @@ class AsyncioP2PNode(BaseNode):
             return None
         address, owner = resolved
         self.owner_of[address] = owner
+        self.owner_records[address] = (profile, delegation)
         return owner
 
     async def send_attestation(self, peer: PeerAddress, att) -> str:

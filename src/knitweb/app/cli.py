@@ -43,11 +43,12 @@ from ..lens import KnitwebLensAdapter
 from ..ledger.finality import FinalityPolicy
 from ..ledger.node import AccountNode
 from ..p2p.node import AsyncioP2PNode, PeerAddress
-from ..p2p.owner import profile_record
+from ..p2p.owner import did_key, profile_record
 from ..token.mint import Treasury
 
 __all__ = [
     "main", "cmd_wallet_new", "cmd_address", "cmd_balance", "cmd_pay", "run_node", "NodeConfig",
+    "complete_job",
     "cmd_identity_create", "cmd_page_publish", "cmd_peer_status", "cmd_host_status",
     "cmd_compile", "cmd_verify_bundle", "cmd_edge_load", "cmd_lens_digest",
 ]
@@ -276,29 +277,62 @@ async def cmd_pay(
     return knit.id
 
 
-def _autosave_once(node: AccountNode, path: str, last_cid: str | None) -> str:
+def _escrow_path(wallet_path: str) -> str:
+    """Where a daemon keeps the escrowed rewards of the wallet at ``wallet_path``."""
+    return wallet_path + ".escrow"
+
+
+def _escrow_state(p2p: "AsyncioP2PNode | None") -> dict | None:
+    """The daemon's escrow snapshot body, or ``None`` while its treasury is unused."""
+    treasury = getattr(p2p, "treasury", None)
+    if treasury is None:
+        return None
+    record = treasury.escrow_record()
+    if not record["escrow"] and not record["rewarded"]:
+        return None
+    return {**record, "owners": [list(pair) for pair in p2p.owner_records.values()]}
+
+
+def _save_state(node: AccountNode, path: str, p2p: "AsyncioP2PNode | None" = None) -> None:
+    """Save the wallet, then (once its treasury was used) the daemon's escrow file."""
+    store.save_node(node, path)
+    if _escrow_state(p2p) is not None:
+        store.save_escrow(p2p.treasury, _escrow_path(path), p2p.owner_records.values())
+
+
+def _autosave_once(
+    node: AccountNode, path: str, last_cid: str | None, p2p: "AsyncioP2PNode | None" = None
+) -> str:
     """Persist ``node`` iff its state changed since ``last_cid``; return the new state key.
 
     The key is the braid head CID, which advances whenever a Knit is applied (sent or
-    confirmed), plus the ids of pending received Knits when there are any. So this snapshots
-    exactly when state changed and is a no-op otherwise. Pure + deterministic — the daemon's
+    confirmed), plus the ids of pending received Knits when there are any, plus the CID of
+    the daemon's escrow state once ``p2p``'s treasury was used. So this snapshots exactly
+    when state changed and is a no-op otherwise. Pure + deterministic — the daemon's
     autosave loop is just this called on a timer.
     """
     key = node.braid.head.cid
     if node.pending:
         key += "+" + ",".join(sorted(node.pending))
+    escrow = _escrow_state(p2p)
+    if escrow is not None:
+        key += "#" + canonical.cid(escrow)
     if key != last_cid:
-        store.save_node(node, path)
+        _save_state(node, path, p2p)
     return key
 
 
 async def _autosave_loop(
-    node: AccountNode, path: str, stop: "asyncio.Event", poll_s: float
+    node: AccountNode,
+    path: str,
+    stop: "asyncio.Event",
+    poll_s: float,
+    p2p: "AsyncioP2PNode | None" = None,
 ) -> None:
     """Snapshot the node whenever its state changes, until ``stop`` is set."""
     last = node.braid.head.cid
     while not stop.is_set():
-        last = _autosave_once(node, path, last)
+        last = _autosave_once(node, path, last, p2p)
         try:
             await asyncio.wait_for(stop.wait(), timeout=poll_s)
         except asyncio.TimeoutError:
@@ -386,6 +420,38 @@ def _attach_owner(p2p: AsyncioP2PNode, delegation_path: str) -> str:
     return owner
 
 
+def complete_job(
+    p2p: AsyncioP2PNode,
+    consumer: AccountNode,
+    job,
+    proof,
+    *,
+    escrow: int,
+    timestamp: int,
+    consumer_owner: tuple[dict, dict] | None = None,
+):
+    """Record a finished PoUW job in a running daemon's treasury; return its ``Issuance``.
+
+    This is how ``Marketplace.run_job`` completes a job: ``reward_verified_work`` re-verifies
+    the work, settles ``escrow`` from the local ``consumer`` to the daemon's wallet, and
+    escrows the bounded reward. Work attestations from other owners release it
+    (``AsyncioP2PNode.send_attestation``). ``consumer_owner`` is the consumer's
+    ``(profile, delegation)``; without a known consumer owner nothing pays out. The
+    daemon's autosave persists the escrow; persisting ``consumer`` is up to the caller.
+    """
+    if consumer_owner is not None:
+        profile, delegation = consumer_owner
+        if (profile.get("node_id") != did_key(consumer.pub)
+                or p2p.learn_owner(profile, delegation) is None):
+            raise ValueError("consumer profile and delegation do not resolve to the consumer")
+    issuance = p2p.treasury.reward_verified_work(
+        consumer, p2p.account, escrow, job, proof, timestamp
+    )
+    if issuance is None:
+        raise ValueError("the work does not verify or was already rewarded")
+    return issuance
+
+
 async def run_node(
     path: str,
     listen: tuple[str, int],
@@ -406,13 +472,17 @@ async def run_node(
 
     Settlement follows ``config`` (default: :meth:`NodeConfig.from_env`): the witness set
     that confirms received Knits, and the treasury that releases escrowed rewards on
-    work attestations. ``on_start(p2p)`` is called once the node listens, before ``ready``.
+    work attestations. Escrowed rewards persist in ``<wallet>.escrow`` and are loaded at
+    start. ``on_start(p2p)`` is called once the node listens, before ``ready``; record a
+    finished job with :func:`complete_job`.
     """
     config = NodeConfig.from_env() if config is None else config
     node = store.load_node(path)
     node.finality = config.finality()
     treasury = Treasury(attestations_required=config.attestations_required)
     p2p = AsyncioP2PNode(account=node, host=listen[0], port=listen[1], treasury=treasury)
+    for profile, delegation in store.load_escrow(_escrow_path(path), treasury, node):
+        p2p.learn_owner(profile, delegation)  # re-verified; expired records drop out
     owner = _attach_owner(p2p, config.delegation) if config.delegation else None
     await p2p.start()
     print(f"knitweb node {node.address} listening on {p2p.host}:{p2p.port}")
@@ -426,12 +496,12 @@ async def run_node(
     if ready is not None:
         ready.set()
     stop = stop or asyncio.Event()
-    saver = asyncio.create_task(_autosave_loop(node, path, stop, autosave_poll_s))
+    saver = asyncio.create_task(_autosave_loop(node, path, stop, autosave_poll_s, p2p))
     try:
         await stop.wait()
     finally:
         saver.cancel()
-        store.save_node(node, path)  # final snapshot on clean shutdown
+        _save_state(node, path, p2p)  # final snapshot on clean shutdown
         await p2p.stop()
     return p2p
 

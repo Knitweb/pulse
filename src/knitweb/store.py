@@ -9,7 +9,8 @@ encoding is deterministic the restored objects reproduce **byte-identical CIDs**
 What it persists:
   * a :class:`~knitweb.ledger.braid.Braid` — an account's hash-chained ledger history;
   * a :class:`~knitweb.fabric.feed.Feed` — an author's signed append-only log;
-  * an :class:`~knitweb.ledger.node.AccountNode` — key + network-id + braid together.
+  * an :class:`~knitweb.ledger.node.AccountNode` — key + network-id + braid together;
+  * a daemon's escrowed rewards (:func:`save_escrow`), next to its wallet.
 
 Writes are atomic (write a temp file, then ``os.replace``) so a crash mid-write can
 never corrupt an existing snapshot. Restoring a Braid replays every Fiber through
@@ -39,6 +40,8 @@ __all__ = [
     "load_feed",
     "save_node",
     "load_node",
+    "save_escrow",
+    "load_escrow",
     "StoreError",
 ]
 
@@ -226,3 +229,44 @@ def _knit_from_record(record):
     from .p2p.wire import knit_from_record
 
     return knit_from_record(record)
+
+
+# ---------------------------------------------------------------------------
+# Escrowed rewards (a daemon's Treasury, next to its wallet)
+# ---------------------------------------------------------------------------
+
+def save_escrow(treasury, path: str, owners=()) -> None:
+    """Snapshot ``treasury``'s escrow (:meth:`~knitweb.token.mint.Treasury.escrow_record`).
+
+    ``owners`` are verified ``(profile, delegation)`` pairs (:mod:`knitweb.p2p.owner`), kept so
+    the owners a release needs are known again after a restart. Save the wallet first, then
+    this file: a reward paid out before this file is rewritten is dropped on load.
+    """
+    _write_atomic(path, {
+        "kind": "escrow-snapshot",
+        "v": _VERSION,
+        **treasury.escrow_record(),
+        "owners": [[profile, delegation] for profile, delegation in owners],
+    })
+
+
+def load_escrow(path: str, treasury, worker: AccountNode) -> list[tuple[dict, dict]]:
+    """Restore escrow from ``path`` into a fresh ``treasury``; return the owner records.
+
+    A missing file means no escrow. Payouts go to ``worker``. Owner records are returned
+    unverified: pass them to ``AsyncioP2PNode.learn_owner``.
+    """
+    if not os.path.exists(path):
+        return []
+    rec = _read(path)
+    if not isinstance(rec, dict) or rec.get("kind") != "escrow-snapshot":
+        raise StoreError("not an escrow snapshot")
+    try:
+        treasury.restore_escrow(rec, worker)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise StoreError(f"invalid escrow snapshot: {exc}") from exc
+    return [
+        (pair[0], pair[1]) for pair in rec.get("owners") or []
+        if isinstance(pair, list) and len(pair) == 2
+        and isinstance(pair[0], dict) and isinstance(pair[1], dict)
+    ]
