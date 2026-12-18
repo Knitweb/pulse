@@ -25,7 +25,7 @@ def _seeded_web(seed: int = 0) -> Web:
                     "title": f"item-{i}",
                     "body": f"body {i} with trace {rng.randint(0, 9999)}",
                     "scope": "public" if rng.random() < 0.7 else "secret",
-                    "author": crypto.address(f"{rng.getrandbits(256):064x}"),
+                    "author": crypto.address(f"02{rng.getrandbits(256):064x}"),
                 }
             )
         )
