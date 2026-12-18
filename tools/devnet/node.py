@@ -38,7 +38,7 @@ from knitweb.core import canonical, crypto
 from knitweb.fabric.node import FabricNode
 from knitweb.ledger.node import AccountNode
 from knitweb.p2p.owner import delegation_record, did_key, profile_record
-from knitweb.p2p.transport import PeerAddress
+from knitweb.p2p.transport import PeerAddress, TcpTransport
 from knitweb.p2p.wire import knit_to_record, read_frame_bytes
 from knitweb.pouw.job import SynapticCompileJob, WorkProof
 from knitweb.token.mint import NATIVE
@@ -54,7 +54,10 @@ class DevnetNode:
         self.skew_s = int(spec.get("skew_s", 0))
         self.p2p = None  # the daemon's AsyncioP2PNode, set by run_node's on_start
         wallet = store.load_node(spec["wallet"])
-        self.fabric = FabricNode(priv=wallet.priv, port=spec["ports"]["fabric"])
+        deadline = int(spec.get("dial_timeout_s", 2))
+        self.fabric = FabricNode(priv=wallet.priv, transport=TcpTransport(
+            port=spec["ports"]["fabric"], connect_timeout_s=deadline, request_timeout_s=deadline,
+        ))
         for name, ports in sorted(spec["peers"].items()):
             self.fabric.add_peer(name, PeerAddress("127.0.0.1", ports["fabric"]))
 
