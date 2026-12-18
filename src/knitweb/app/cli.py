@@ -41,6 +41,7 @@ from ..fabric.web import Web, Edge
 from ..core.pulse import Pulse, Beat
 from ..lens import KnitwebLensAdapter
 from ..fabric.checkpoint import CheckpointWitness, FinalityGadget
+from ..fabric.coop import CoopConfig, CoopVerifier
 from ..ledger.finality import FinalityPolicy
 from ..ledger.node import AccountNode
 from ..p2p.checkpoint_duty import CheckpointDuty, genesis_checkpoint
@@ -446,6 +447,12 @@ class NodeConfig:
       default 60000) is the epoch length. ``checkpoint_peers`` (``--checkpoint-peer``,
       ``PULSE_CHECKPOINT_PEERS`` comma-separated; ``HOST:PORT`` or a peer URI) receive this
       daemon's votes and slashing evidence. A daemon whose wallet key is a witness votes.
+    * ``coop`` (``--coop``, ``PULSE_COOP``; default off, needs ``checkpoints``): verify records
+      cooperatively (``docs/COOPERATIVE_VERIFICATION.md``) over the witness keys, with
+      ``coop_replication`` (``--coop-replication``, ``PULSE_COOP_REPLICATION``; default 3),
+      ``coop_quorum`` (``--coop-quorum``, ``PULSE_COOP_QUORUM``; default 2) and
+      ``coop_spot_bps`` (``--coop-spot-bps``, ``PULSE_COOP_SPOT_BPS``; default 500). The node
+      answers ``record-state`` and sends each epoch's batch to the checkpoint peers.
 
     Invalid values raise ``ValueError`` here, so the daemon does not start with them.
     """
@@ -468,6 +475,10 @@ class NodeConfig:
     epoch_ms: int | None = None
     checkpoint_genesis_ms: int | None = None
     checkpoint_peers: tuple[str, ...] = ()
+    coop: bool = False
+    coop_replication: int | None = None
+    coop_quorum: int | None = None
+    coop_spot_bps: int | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "witnesses", tuple(self.witnesses))
@@ -509,6 +520,21 @@ class NodeConfig:
         if self.anchor is not None and self.delegation is None:
             raise ValueError("an anchor needs a delegation")
         self._check_checkpoints()
+        self.coop_config()  # checks the cooperative verification settings
+
+    def coop_config(self) -> CoopConfig | None:
+        """The cooperative verification settings, or None when ``coop`` is off."""
+        tuning = {"replication": self.coop_replication, "quorum": self.coop_quorum,
+                  "spot_bps": self.coop_spot_bps}
+        if not isinstance(self.coop, bool):
+            raise ValueError("coop must be a bool")
+        if not self.coop:
+            if any(v is not None for v in tuning.values()):
+                raise ValueError("coop replication, quorum and spot rate need --coop")
+            return None
+        if not self.checkpoints:
+            raise ValueError("cooperative verification needs --checkpoints")
+        return CoopConfig(**{k: v for k, v in tuning.items() if v is not None})
 
     def _check_checkpoints(self) -> None:
         object.__setattr__(self, "checkpoint_peers", tuple(self.checkpoint_peers))
@@ -567,6 +593,10 @@ class NodeConfig:
                 u.strip() for u in environ.get("PULSE_CHECKPOINT_PEERS", "").split(",")
                 if u.strip()
             ),
+            "coop": _env_bool(environ, "PULSE_COOP"),
+            "coop_replication": _env_int(environ, "PULSE_COOP_REPLICATION"),
+            "coop_quorum": _env_int(environ, "PULSE_COOP_QUORUM"),
+            "coop_spot_bps": _env_int(environ, "PULSE_COOP_SPOT_BPS"),
         }
         values.update({k: v for k, v in flags.items() if v is not None})
         return cls(**{k: v for k, v in values.items() if v is not None})
@@ -722,6 +752,10 @@ async def run_node(
                          gadget=gadget)
     p2p.persist = lambda: _save_state(node, path, p2p)  # before every acknowledgement
     p2p.checkpoint_peers = [_checkpoint_peer(peer) for peer in config.checkpoint_peers]
+    if config.coop:   # the verifiers are the witness keys, so this key must be one
+        if node.pub not in config.witnesses:
+            raise ValueError("cooperative verification needs the wallet key in the witness set")
+        p2p.coop = CoopVerifier(node.priv, config.witnesses, config.coop_config(), gadget=gadget)
     p2p.personhood_scope = config.personhood_scope
     p2p.personhood_verifiers = frozenset(config.personhood_verifiers)
     duty = None
@@ -757,6 +791,10 @@ async def run_node(
         role = "witness" if node.pub in config.witnesses else "observer"
         print(f"  checkpoints: epoch {config.epoch_length_ms} ms from "
               f"{config.checkpoint_genesis_ms}, {role}, {len(p2p.checkpoint_peers)} peer(s)")
+    if p2p.coop is not None:
+        c = p2p.coop.config
+        print(f"  coop: r={c.replication}, k={c.quorum}, s={c.spot_bps} bps over "
+              f"{len(config.witnesses)} witness keys")
     print(f"  owner: {owner or 'unknown (no delegation)'}")
     if on_start is not None:
         on_start(p2p)
@@ -999,6 +1037,15 @@ def _build_parser() -> argparse.ArgumentParser:
     n.add_argument("--checkpoint-peer", action="append", default=None,
                    help="HOST:PORT or peer URI that receives checkpoint votes and slashing "
                         "evidence (repeatable; env PULSE_CHECKPOINT_PEERS)")
+    n.add_argument("--coop", action="store_true", default=None,
+                   help="verify records cooperatively over the witness keys; needs "
+                        "--checkpoints (default off; env PULSE_COOP)")
+    n.add_argument("--coop-replication", type=int, default=None,
+                   help="verifiers per record (default 3; env PULSE_COOP_REPLICATION)")
+    n.add_argument("--coop-quorum", type=int, default=None,
+                   help="attestations for 'sampled' (default 2; env PULSE_COOP_QUORUM)")
+    n.add_argument("--coop-spot-bps", type=int, default=None,
+                   help="spot-check rate in basis points (default 500; env PULSE_COOP_SPOT_BPS)")
 
     pay = sub.add_parser("pay", help="send PLS to a running peer")
     pay.add_argument("--wallet", required=True)
@@ -1099,6 +1146,10 @@ def main(argv: list[str] | None = None) -> int:
                 epoch_ms=args.epoch_ms,
                 checkpoint_genesis_ms=args.checkpoint_genesis_ms,
                 checkpoint_peers=tuple(args.checkpoint_peer) if args.checkpoint_peer else None,
+                coop=args.coop,
+                coop_replication=args.coop_replication,
+                coop_quorum=args.coop_quorum,
+                coop_spot_bps=args.coop_spot_bps,
             )
             asyncio.run(run_node(args.wallet, _parse_addr(args.listen), config=config))
         except (OSError, ValueError) as exc:

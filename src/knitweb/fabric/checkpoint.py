@@ -42,6 +42,7 @@ from ..ledger.finality import FinalityPolicy
 from ..ledger.knit import MAINNET
 from .attest import Attestation
 from .equivocation import (
+    FALSE_ATTESTATION,
     FALSE_WORK,
     VOTE_KIND,
     VoteSlashing,
@@ -424,15 +425,25 @@ class FinalityGadget:
         """Make ``pub`` a key whose false-work evidence this gadget accepts (#412)."""
         self.attesters.add(pub)
 
-    def add_evidence(self, evidence: VoteSlashing) -> bool:
+    def add_evidence(self, evidence: VoteSlashing, *, verifiers: Iterable[str] = ()) -> bool:
         """Accept evidence from elsewhere. True iff it verifies for a witness of this web,
-        or, for false work, for a registered attester (with a ``work_check``)."""
+        or, for false work, for a registered attester (with a ``work_check``).
+
+        A ``false-attestation`` offender (cooperative verification, :mod:`.coop`) is usually not a
+        witness: such evidence is also accepted for a key in ``verifiers``, the live verifier set
+        of the caller. A slashed witness leaves the set as usual; other keys only reach
+        ``on_slash``.
+        """
         if not verify_vote_slashing(evidence, work_check=self.work_check):
             return False
+        key = evidence.author_pub
         if evidence.offence == FALSE_WORK:
-            if evidence.author_pub not in self.attesters:
+            if key not in self.attesters:
                 return False
-        elif evidence.network != self.network or evidence.author_pub not in self.known_keys:
+        elif evidence.network != self.network or not (
+            key in self.known_keys
+            or (evidence.offence == FALSE_ATTESTATION and key in frozenset(verifiers))
+        ):
             return False
         self._slash(evidence)
         return True

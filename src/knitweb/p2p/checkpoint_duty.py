@@ -11,9 +11,10 @@ epoch, or no quorum forms. So both are pure functions of shared configuration:
   earlier proposal. Daemons that briefly hold different slashing evidence propose different
   checkpoints; rebuilding lets them converge again once the evidence has spread.
 
-:meth:`CheckpointDuty.tick` is one epoch's step: gossip evidence this daemon has not yet sent,
-then, if the wallet key is a witness, vote for the epoch's checkpoint, and send each peer the
-votes it has not acknowledged. Each send has a timeout. A failed send is retried next epoch
+:meth:`CheckpointDuty.tick` is one epoch's step: share cooperative verification work (when the
+node has a ``coop`` verifier), gossip evidence this daemon has not yet sent, then, if the wallet
+key is a witness, vote for the epoch's checkpoint, and send each peer the votes it has not
+acknowledged. Each send has a timeout. A failed send is retried next epoch
 until the vote's target is finalised, so one dead peer never stalls the loop and a peer that
 missed a vote still justifies that epoch.
 """
@@ -139,10 +140,24 @@ class CheckpointDuty:
 
     async def tick(self, now_ms: int) -> Optional[Attestation]:
         """One epoch's step at ``now_ms``. Returns this daemon's vote, if it cast one."""
+        await self.share_verification(now_ms)
         await self.gossip_evidence()
         vote = self._vote(now_ms)
         await self.push_votes()
         return vote
+
+    async def share_verification(self, now_ms: int) -> None:
+        """With a cooperative verifier (``p2p.coop``): stamp the epoch on arriving records, close
+        the window of records below the latest finalised checkpoint, and send each peer the
+        batch attestation of the records this daemon checked in the last epoch."""
+        coop = getattr(self.p2p, "coop", None)
+        if coop is None:
+            return
+        coop.epoch = self.epoch_at(now_ms)
+        coop.finalise(self.p2p.gadget.last_finalised.epoch)
+        for att in coop.flush():
+            for peer in list(self.p2p.checkpoint_peers):
+                await self._send(self.p2p.send_attestation(peer, att))
 
     def _vote(self, now_ms: int) -> Optional[Attestation]:
         """Sign, persist and count this epoch's vote, if this daemon is a witness and may vote."""

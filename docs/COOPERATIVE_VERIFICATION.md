@@ -1,0 +1,240 @@
+# Cooperative verification: work sharing and confidence states
+
+Code: `src/knitweb/fabric/coop.py` (verifier), `src/knitweb/fabric/equivocation.py` (evidence),
+`src/knitweb/p2p/node.py` (wire), `src/knitweb/p2p/checkpoint_duty.py` (epoch step),
+`tools/coop_bench.py` (benchmark). Tests: `tests/property/test_coop_verification.py`,
+`tests/interop/test_p2p_coop.py`. Issue #423, part of #400.
+
+Today every node fully checks every record: `FabricNode._ingest_signed` verifies one ECDSA
+signature per record, about 0.2 ms. With cooperative verification each node checks only its
+share and relies on the attestations of the other nodes for the rest. For a while a record is
+right with a known probability. Once the fraud window closes, the record is final.
+
+It is opt-in. A node without a `CoopVerifier` (`AsyncioP2PNode(coop=None)`, the default)
+behaves exactly as before, and the spend rules of #386 do not change.
+
+## Who checks what
+
+- **Assignment.** A record's CID falls into one of 4096 slots (one SHA-256).
+  - Rendezvous hashing of slot × node key over the keys of the known live nodes picks `r`
+    verifiers per slot (default 3).
+  - Every node with the same live set computes the same verifiers, so anyone can check that an
+    attester was assigned.
+  - The ranking is cached per slot, so a record costs one hash, not one hash per node.
+  - When a key leaves the live set, only the slots it held move.
+- **Spot checks.** A node also fully checks a sample of `s` of the other records (default 5 %).
+  - The draw is `HMAC(seed, envelope id)` with a secret 32-byte seed per node, so no one can
+    predict which node checks which record.
+  - Never derive the seed from public data.
+- **Full check.** The same check as fabric ingest: the author's signature over the record's
+  fabric bytes (`envelope_ok`).
+- **Batch attestation.** Each node signs one `records-verified` batch for the assigned records it
+  checked: `{kind, network, witness, batch}`.
+  - `batch` holds up to 256 envelope ids, sorted.
+  - Spot checks are not published: nobody counts them, so they would only add batch signatures
+    for every node to check.
+  - It goes out once per epoch, from `CheckpointDuty`, or whenever `flush()` is called.
+  - One signature covers the whole batch, so relying on others costs about one signature check
+    per verifier per epoch, not one per record.
+- **Envelope id.** The id is `SHA-256(cid | author | sig)`, not the bare record CID. It binds the
+  exact signature, so a broken copy of a valid record cannot be used to frame the honest verifier
+  that attested it.
+- **Lazy checks.** A node checks a batch signature only when it needs that batch:
+  - to count an assigned verifier for a record it has not checked and that is not sampled yet;
+  - or to build evidence.
+
+  It stops counting once `k` assigned verifiers are in.
+
+## States
+
+| State | Meaning |
+|---|---|
+| `received` | Integrity only: the CID was recomputed from the record bytes. |
+| `sampled` | `k` assigned verifiers attested it (default 2 of 3), or this node's own check passed. |
+| `final` | Sampled, and it arrived in an epoch below the latest finalised checkpoint. |
+| `rejected` | A full check failed, or verified fraud evidence names it. Rejection wins over every other state. |
+
+- `CoopVerifier.status(cid)` returns `RecordStatus(state, risk_ppm, attesters, checked)`.
+- Over the wire, `record-state` returns the same fields (`AsyncioP2PNode.query_record_state`).
+- A forged copy of a valid record cannot hide it: `status` reports the best envelope.
+
+**Final.**
+- The checkpoint state of #419 commits to no records, so finality is by epoch. A record stamped
+  with epoch `e` is final once a checkpoint at an epoch above `e` is finalised (the gadget's
+  `last_finalised`, or `finalise(epoch)`).
+- A record from such an epoch that is still not sampled is checked by the node itself, because
+  its verifiers were silent or slashed. So it ends `final` or `rejected`: a node does the work
+  only where the others did not.
+
+**Reassignment.**
+- A key with verified evidence leaves the assignment, and so does a key the caller removes with
+  `set_peers`.
+- A record that is not sampled and now falls to this node is checked at once.
+
+## Risk
+
+Notation:
+
+- `n` live nodes;
+- `B = ⌊n·f⌋` byzantine nodes and `H = n − B` honest ones;
+- `r` assigned verifiers, `k` needed for `sampled`;
+- `s` the spot-check rate.
+
+Honest nodes never attest a bad record. Byzantine nodes may attest anything, never spot-check
+and never report.
+
+**At `sampled`** (`risk_ppm`). A bad record reaches `k` attestations only if all `a` counted
+attesters are byzantine: `risk ≤ f^a`. With `f = 0.3` and `a = 2` that is 90 000 ppm. If this
+node checked the record itself, the risk is 0.
+
+**Before final** (`undetected_risk`). A bad record is missed only if all `r` assigned verifiers
+are byzantine and no honest node spot-checks it:
+
+    records placed at random:      P_miss = C(B, r) / C(n, r) · (1 − s)^H
+    author grinds the slot:        P_miss = (1 − s)^H              (0 when B < r)
+
+- `k` does not enter `P_miss`; it only sets when a node treats a record as `sampled`.
+- `risk_ppm` of a `final` record this node did not check is the random-placement `P_miss`.
+- All risks are exact fractions (`Fraction`, `math.comb`), rounded up to parts per million.
+  Configuration is in integers: `r`, `k`, and `s` and `f` in basis points.
+
+Predicted detection `1 − P_miss` at `r = 3`, `s = 5 %`:
+
+| f | n = 10 | n = 30 | n = 100 |
+|---|---|---|---|
+| 10 %, random placement | 100 % | 99.994 % | 99.9993 % |
+| 10 %, grinding | 100 % (B < r) | 75.0 % | 99.0 % |
+| 30 %, random placement | 99.42 % | 99.30 % | 99.93 % |
+| 30 %, grinding | 30.2 % | 65.9 % | 97.2 % |
+
+**Grinding.** The assignment is a deterministic function of the CID, so the author of a bad
+record can vary it (about `1 / f^r` tries, 37 at `f = 0.3`) until all `r` verifiers are byzantine
+nodes that will attest it. Only slots whose `r` verifiers are all byzantine can be ground into,
+about `4096 · C(B, r) / C(n, r)` of them, and often none when `B` is small. Against that author
+only the spot checks count, and the per-record bound above is weak for small webs.
+
+In practice detection is correlated:
+
+- One caught record convicts every key that attested it.
+- A slashed key stops counting for all its other records, which are reassigned to honest nodes.
+- So a byzantine group that lies more than once is caught almost surely. The benchmark below
+  shows this.
+
+A randomness beacon that the author cannot predict when signing would remove grinding. It is not
+in this version: the epoch checkpoints of #419 are predictable.
+
+## Using a record before it is final
+
+`UsePolicy(sampled_limit, max_risk_ppm).allows(status, amount)` is the opt-in rule:
+
+- `final` is always usable;
+- `sampled` is usable for amounts up to `sampled_limit`, when `risk_ppm ≤ max_risk_ppm`;
+- the default, `UsePolicy()`, accepts nothing before `final`.
+
+Against a grinding author a `sampled` record carries no assurance: keep `sampled_limit` to
+amounts whose loss is acceptable. Received Knits are still confirmed by the #386 witness quorum;
+this policy does not touch `AccountNode`.
+
+## Fraud path
+
+A batch that names an envelope failing the full check is a `vote-slashing` record with offence
+`false-attestation`. It is the existing record kind, not a new format:
+
+- `vote_a` is the signed batch;
+- `vote_b` is the envelope `{record: {author, record}, sig}`;
+- `verify_vote_slashing` re-checks, from the record's own bytes, that the batch is signed by
+  `author_pub`, that it names the envelope id, and that the envelope's signature fails.
+
+Who builds the evidence, and where it goes:
+
+- The node whose own check (assigned or spot) finds the bad record builds the evidence against
+  every batch that names it, also batches that arrive later.
+- The evidence goes into the node's `outbox`, and to `FinalityGadget.add_evidence(evidence,
+  verifiers=live keys)`. The gadget's `on_slash` hook fires once per key, and its
+  `CheckpointDuty` gossips the evidence as `slashing-evidence`.
+- Without a gadget, the verifier's own `on_slash` is called.
+- A receiver re-verifies the evidence, rejects the record, slashes the key and reassigns that
+  key's share.
+
+## Measured
+
+`python3 tools/coop_bench.py` runs `N` nodes in one process with real keys, ECDSA and CIDs:
+
+- one epoch of 2000 records, 2 % of them bad (a broken author signature);
+- `r = 3`, `k = 2`, `s = 5 %`;
+- byzantine nodes attest every record assigned to them, bad ones too, check nothing and never
+  report.
+
+The columns:
+
+- **sig checks/node**: the ECDSA verifications of an honest node, counting record checks, batch
+  checks and two per evidence check.
+- **CPU**: `time.process_time`, which includes CID recomputes, hashing and signing.
+- **caught by own checks**: the share of bad records that an honest node's own check found. It
+  is the per-record quantity the formula predicts.
+- **bad records final anywhere**: bad records that some honest node holds as `final`, after
+  slashing and reassignment.
+- **bad records**: `random` places them by their CID; `grinding` lets the author pick the CID so
+  that a record lands on a slot whose `r` verifiers are all byzantine, wherever such a slot exists.
+
+Signatures are randomised, so the spot-check draws and these numbers vary slightly between runs.
+
+**Reading the detection columns.** No bad record became final in any run, but that rests on the
+bench's liars: each attests every record assigned to it, so the first lie caught convicts the
+key, and its other lies are reassigned and caught. A key that lies once is caught at the
+per-record rate, the "caught by own checks" column: at least 99.3 % predicted and 100 % measured
+for random placement at `f ≤ 30 %`, but only about 30 %, 66 % and 97 % for grinding at
+`f = 30 %` with `N = 10`, 30 and 100. Grinding is the open hole (see Limits).
+
+| N | f | bad records | records | sig checks/node: before → after | ratio | r/N + s | CPU ratio | caught by own checks (predicted) | bad records final anywhere |
+|---|---|---|---|---|---|---|---|---|---|
+| 10 | 0 % | random | 2000 | 2000 → 715 | 35.7 % | 35 % | 42 % | 100 % (100.0 %) | 0 of 36 |
+| 30 | 0 % | random | 2000 | 2000 → 350 | 17.5 % | 15 % | 24 % | 100 % (100.0 %) | 0 of 36 |
+| 100 | 0 % | random | 2000 | 2000 → 290 | 14.5 % | 8 % | 22 % | 100 % (100.0 %) | 0 of 36 |
+| 10 | 10 % | random | 2000 | 2000 → 789 | 39.4 % | 35 % | 47 % | 100 % (100.0 %) | 0 of 36 |
+| 30 | 10 % | random | 2000 | 2000 → 395 | 19.7 % | 15 % | 28 % | 100 % (100.0 %) | 0 of 36 |
+| 100 | 10 % | random | 2000 | 2000 → 320 | 16.0 % | 8 % | 26 % | 100 % (100.0 %) | 0 of 36 |
+| 100 | 10 % | grinding | 2000 | 2000 → 370 | 18.5 % | 8 % | 34 % | 100 % (99.0 %) | 0 of 36 |
+| 10 | 30 % | random | 2000 | 2000 → 975 | 48.8 % | 35 % | 59 % | 100 % (99.4 %) | 0 of 36 |
+| 10 | 30 % | grinding | 2000 | 2000 → 973 | 48.7 % | 35 % | 61 % | 19 % (30.2 %) | 0 of 36 |
+| 30 | 30 % | random | 2000 | 2000 → 484 | 24.2 % | 15 % | 37 % | 100 % (99.3 %) | 0 of 36 |
+| 30 | 30 % | grinding | 2000 | 2000 → 513 | 25.7 % | 15 % | 40 % | 69 % (65.9 %) | 0 of 36 |
+| 100 | 30 % | random | 2000 | 2000 → 448 | 22.4 % | 8 % | 40 % | 100 % (99.9 %) | 0 of 36 |
+| 100 | 30 % | grinding | 2000 | 2000 → 519 | 25.9 % | 8 % | 50 % | 100 % (97.2 %) | 0 of 36 |
+| 100 | 0 % | random | 10000 | 10000 → 1141 | 11.4 % | 8 % | 19 % | 100 % (100.0 %) | 0 of 186 |
+
+Each node still recomputes the CID of every record, which is the cheap integrity step (about
+4 % of today's cost). Per-record bookkeeping (CID, envelope id, slot, spot draw) is why the CPU
+ratio sits above the signature ratio.
+
+At `N = 100`, `f = 0` the 14.5 % splits into 9.6 % record checks (`r/N + s` = 8 %, plus about
+1.8 % re-checks of the 2 % bad records that nobody attests) and 4.9 % batch checks. Batch
+checks shrink as an epoch holds more records: 1.8 % at 10000 records.
+
+**Overhead.** On top of `r/N + s`:
+
+- batch signature checks: at least one per active verifier per epoch, and about `r/256` per
+  record once batches fill;
+- the work of slashed liars, which their honest replacements take over;
+- bad records that nobody attests, which every node checks at finalisation, as it does today.
+
+With byzantine liars, all liars that lied once are caught and their share moves to the honest
+nodes, so the honest work tends to `r/H + s`.
+
+## Limits and next steps
+
+- **Fabric ingest.** `FabricNode._ingest_signed` still checks every record, so a running node
+  saves nothing yet. Routing ingest through the `CoopVerifier` is the next step.
+- **Daemon.** `pulse node --checkpoints --coop` (`--coop-replication`, `--coop-quorum`,
+  `--coop-spot-bps`, or `PULSE_COOP*`) runs a verifier over the witness keys, answers
+  `record-state` and sends batches each epoch. Off by default. The wallet key must be a witness,
+  so that every node sees the same verifier set.
+- **Evidence gossip.** A peer that refuses false-attestation evidence (one without `--coop`) never
+  acknowledges it, so the epoch duty sends it again each epoch.
+- **Pruning.** Records, batches and indexes are kept for the life of the process, and
+  `finalise()` scans every record each epoch.
+- **Live set.** The assignment needs a common view of the live set. A node whose view differs
+  counts fewer attestations (slower, never less safe).
+- **Grinding.** A randomness beacon would remove it (see Risk).
+- **Signed rejections.** A signed "rejected" batch would spare the other nodes the check of a bad
+  record that nobody attests. A false rejection is provable from the valid envelope.

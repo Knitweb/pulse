@@ -40,6 +40,12 @@ full as ``vote_b["record"]`` (unsigned, ``sig`` empty) with the CID the attestat
 compiles to a digest other than the attested ``job_digest``. Re-execution lives above this layer,
 so :func:`verify_vote_slashing` takes it as ``work_check(job_record, job_digest)``; without one,
 false-work evidence does not verify.
+
+A fifth offence, **false attestation**, comes from cooperative verification
+(:mod:`knitweb.fabric.coop`): a signed ``records-verified`` batch that names a record envelope
+whose author signature does not verify. ``vote_a`` is the batch, ``vote_b`` the envelope
+``{record: {author, record}, sig}``; the batch binds the envelope's exact signature, so an honest
+verifier cannot be framed with a broken copy of a valid record.
 """
 
 from __future__ import annotations
@@ -60,12 +66,14 @@ __all__ = [
     "SURROUND_VOTE",
     "DOUBLE_DEBIT",
     "FALSE_WORK",
+    "FALSE_ATTESTATION",
     "debit_slot",
     "prove_false_work",
     "VoteSlashing",
     "vote_epochs",
     "slashable_offence",
     "prove_vote_slashing",
+    "prove_false_attestation",
     "verify_vote_slashing",
 ]
 
@@ -150,7 +158,8 @@ SURROUND_VOTE = "surround-vote"
 DOUBLE_DEBIT = "double-debit"
 FALSE_WORK = "false-work"   # one signed work attestation that re-execution contradicts (#412)
 WORK_KIND = "pls-work-attestation"   # as knitweb.token.mint.WORK_ATTESTATION_KIND
-_OFFENCES = (DOUBLE_VOTE, SURROUND_VOTE, DOUBLE_DEBIT, FALSE_WORK)
+FALSE_ATTESTATION = "false-attestation"   # a record batch vouching for a bad envelope (#423)
+_OFFENCES = (DOUBLE_VOTE, SURROUND_VOTE, DOUBLE_DEBIT, FALSE_WORK, FALSE_ATTESTATION)
 WorkCheck = Callable[[dict, str], bool]   # (job record, attested digest) -> contradicted
 _DEBIT_FIELDS = {"kind", "knit", "from", "network", "from_nonce", "witness"}
 
@@ -239,7 +248,7 @@ class VoteSlashing:
     """
 
     author_pub: str    # the offending witness key (compressed secp256k1 pubkey hex)
-    offence: str       # DOUBLE_VOTE, SURROUND_VOTE, DOUBLE_DEBIT or FALSE_WORK
+    offence: str       # DOUBLE_VOTE, SURROUND_VOTE, DOUBLE_DEBIT, FALSE_WORK or FALSE_ATTESTATION
     vote_a: dict       # {"record", "sig"}; vote_a/vote_b are sorted by record CID (canonical)
     vote_b: dict
     reporter: str      # who submitted the evidence
@@ -326,13 +335,47 @@ def prove_false_work(
                         {"record": job_record, "sig": ""}, reporter)
 
 
+def _attests_bad_envelope(batch_record, envelope) -> bool:
+    """True iff the ``records-verified`` batch names ``envelope`` and its signature fails."""
+    from .coop import batch_entries, envelope_id, envelope_ok  # deferred: coop imports this module
+
+    entries = batch_entries(batch_record)
+    body = envelope.get("record") if isinstance(envelope, dict) else None
+    if entries is None or not isinstance(body, dict) or set(body) != {"author", "record"}:
+        return False
+    author, record, sig = body["author"], body["record"], envelope.get("sig")
+    if not isinstance(author, str) or not isinstance(sig, str):
+        return False
+    try:
+        eid = envelope_id(canonical.cid(record), author, sig)
+    except (canonical.CanonicalError, TypeError, ValueError):
+        return False
+    return eid in entries and not envelope_ok(author, record, sig)
+
+
+def prove_false_attestation(
+    batch: Attestation, author: str, record: dict, sig: str, reporter: str
+) -> Optional[VoteSlashing]:
+    """Evidence iff the signed ``records-verified`` ``batch`` names the envelope
+    ``(author, record, sig)`` and that envelope fails the full check; else None."""
+    envelope = {"record": {"author": author, "record": record}, "sig": sig}
+    batch = Attestation(batch.record, batch.author_pub, batch.sig)
+    if not _attests_bad_envelope(batch.record, envelope):
+        return None
+    if not batch.verify(author_field="witness"):
+        return None
+    return VoteSlashing(batch.author_pub, FALSE_ATTESTATION,
+                        {"record": batch.record, "sig": batch.sig}, envelope, reporter)
+
+
 def verify_vote_slashing(evidence: VoteSlashing, *, work_check: Optional[WorkCheck] = None) -> bool:
     """True iff the evidence, on its own, proves ``evidence.offence`` by ``evidence.author_pub``.
 
     Trustless: both signatures are re-checked against the embedded key and the offence is
     recomputed from the two records, so a forged, tampered or mislabelled record fails. False
     work has one signed record; it verifies only with a ``work_check`` that re-executes the
-    embedded job.
+    embedded job. For a false attestation only ``vote_a`` is signed by the key; ``vote_b`` is the
+    envelope it vouched for, whose signature must fail.
     """
     if getattr(evidence, "offence", None) == FALSE_WORK:
         try:
@@ -347,6 +390,10 @@ def verify_vote_slashing(evidence: VoteSlashing, *, work_check: Optional[WorkChe
     try:
         if evidence.offence not in _OFFENCES:
             return False
+        if evidence.offence == FALSE_ATTESTATION:
+            a = Attestation(evidence.vote_a["record"], evidence.author_pub, evidence.vote_a["sig"])
+            return (_attests_bad_envelope(a.record, evidence.vote_b)
+                    and a.verify(author_field="witness"))
         a = Attestation(evidence.vote_a["record"], evidence.author_pub, evidence.vote_a["sig"])
         b = Attestation(evidence.vote_b["record"], evidence.author_pub, evidence.vote_b["sig"])
     except (KeyError, TypeError):
