@@ -27,6 +27,9 @@ The relay contract is `RelayTransport` (`src/knitweb/p2p/relay.py`) together wit
   `pulse node` does not use them yet.
 * The wire kinds of `FabricNode` (`src/knitweb/fabric/node.py`), a library node that `pulse node`
   does not run, and the other pages of the `5mart.ml` bundle (`invite`, `faucet`, `feed`).
+* Tooling and demos, which are not node interfaces: the devnet control ports (JSON lines on
+  `127.0.0.1`, `tools/devnet/`), `scripts/chat_gui.py` and `knitweb.rts.webserver`. `pulse node` serves
+  no HTTP status port.
 
 Checkpoint traffic is covered: `checkpoint-sync`, `claim-request`, `slashing-evidence`, and
 checkpoint votes, which travel inside an `attestation` request.
