@@ -204,6 +204,11 @@ class Devnet:
                           [crypto.public_from_private(w) for w in self.state["witnesses"]]),
             "checkpoints": cfg.checkpoints,
             "epoch_ms": cfg.epoch_ms,
+            "snapshot_every": cfg.snapshot_every,
+            # With snapshots the witness views start from the payers' genesis, so the nodes
+            # can attest the same debits and cut the same state (docs/FAST_SYNC.md).
+            "witness_genesis": ({pub: cfg.genesis for _, pub in self.state["payers"]}
+                                if cfg.snapshot_every else {}),
             "genesis_ms": self.state.get("genesis_ms", 0),
             "witness_quorum": cfg.witness_quorum,
             "attestations_required": cfg.attestations_required,

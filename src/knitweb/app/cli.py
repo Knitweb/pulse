@@ -46,6 +46,7 @@ from ..ledger.finality import DebitWitness, FinalityPolicy
 from ..ledger.lock import BondView, LockBook
 from ..ledger.node import AccountNode
 from ..p2p.checkpoint_duty import CheckpointDuty, genesis_checkpoint
+from ..p2p.fastsync import SnapshotKeeper
 from ..p2p.node import BOND_MARGIN, AsyncioP2PNode, PeerAddress
 from ..p2p.bootstrap import check_region, order_relays, verify_registry
 from ..p2p.owner import did_key, profile_record
@@ -306,6 +307,11 @@ def _bonds_path(wallet_path: str) -> str:
     return wallet_path + ".bonds"
 
 
+def _snapshots_path(wallet_path: str) -> str:
+    """The directory where a daemon keeps the state snapshots it cut (#460)."""
+    return wallet_path + ".snapshots"
+
+
 def _escrow_state(p2p: "AsyncioP2PNode | None") -> dict | None:
     """The daemon's escrow snapshot body, or ``None`` while its treasury is unused."""
     treasury = getattr(p2p, "treasury", None)
@@ -512,6 +518,15 @@ class NodeConfig:
       witnesses are also the beacon committee (#431): each sends a beacon share per epoch,
       and a record's verifiers follow from the beacon of the epoch it arrived in.
 
+    * ``snapshot_every`` (``--snapshot-every``, ``PULSE_SNAPSHOT_EVERY``; default 0, off, needs
+      ``checkpoints``): a witness daemon cuts a snapshot of its state at every N-th checkpoint
+      epoch into ``<wallet>.snapshots/``, vouches for its root, and serves the last two that
+      are committed to a finalised checkpoint (``docs/FAST_SYNC.md``, #460).
+    * ``fast_sync`` (``--fast-sync``, ``PULSE_FAST_SYNC``; default off, needs ``checkpoints``
+      and ``checkpoint_peers``): a daemon that starts from genesis first restores a finalised
+      state snapshot from the checkpoint peers, which it verifies itself, and then catches up
+      above it. It falls back to the plain catch-up of #447 when no peer offers one.
+
     Invalid values raise ``ValueError`` here, so the daemon does not start with them.
     """
 
@@ -541,6 +556,8 @@ class NodeConfig:
     attester_bond: int = 1
     lock_bond: int = 0
     bond_epochs: int = 100
+    snapshot_every: int = 0
+    fast_sync: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "witnesses", tuple(self.witnesses))
@@ -589,6 +606,18 @@ class NodeConfig:
         self._check_checkpoints()
         self.coop_config()  # checks the cooperative verification settings
         self._check_bonds()
+        self._check_snapshots()
+
+    def _check_snapshots(self) -> None:
+        n = self.snapshot_every
+        if not isinstance(n, int) or isinstance(n, bool) or n < 0:
+            raise ValueError("snapshot_every must be an integer >= 0 (0: off)")
+        if not isinstance(self.fast_sync, bool):
+            raise ValueError("fast_sync must be a bool")
+        if (n or self.fast_sync) and not self.checkpoints:
+            raise ValueError("state snapshots and fast sync need --checkpoints")
+        if self.fast_sync and not self.checkpoint_peers:
+            raise ValueError("fast sync needs checkpoint peers (--checkpoint-peer)")
 
     def _check_bonds(self) -> None:
         for name, low in (("attester_bond", 1), ("lock_bond", 0),
@@ -686,6 +715,8 @@ class NodeConfig:
             "attester_bond": _env_int(environ, "PULSE_ATTESTER_BOND"),
             "lock_bond": _env_int(environ, "PULSE_LOCK_BOND"),
             "bond_epochs": _env_int(environ, "PULSE_BOND_EPOCHS"),
+            "snapshot_every": _env_int(environ, "PULSE_SNAPSHOT_EVERY"),
+            "fast_sync": _env_bool(environ, "PULSE_FAST_SYNC"),
         }
         values.update({k: v for k, v in flags.items() if v is not None})
         return cls(**{k: v for k, v in values.items() if v is not None})
@@ -857,6 +888,9 @@ async def run_node(
                          gadget=gadget)
     p2p.persist = lambda: _save_state(node, path, p2p)  # before every acknowledgement
     p2p.checkpoint_peers = [_checkpoint_peer(peer) for peer in config.checkpoint_peers]
+    if config.snapshot_every:
+        p2p.snapshots = SnapshotKeeper(_snapshots_path(path), every=config.snapshot_every)
+        p2p.snapshots.load()
     if config.coop:   # the verifiers are the witness keys, so this key must be one
         if node.pub not in config.witnesses:
             raise ValueError("cooperative verification needs the wallet key in the witness set")
@@ -895,6 +929,7 @@ async def run_node(
             p2p, genesis_ms=config.checkpoint_genesis_ms, epoch_ms=config.epoch_length_ms,
             witness=witness, state=checkpoint_state,
             persist=lambda last: store.save_witness_memory(_witness_path(path), last),
+            fast_sync=config.fast_sync,
         )
     for profile, delegation, *rest in store.load_escrow(_escrow_path(path), treasury, node):
         # re-verified; expired records drop out
@@ -926,6 +961,13 @@ async def run_node(
         role = "witness" if node.pub in config.witnesses else "observer"
         print(f"  checkpoints: epoch {config.epoch_length_ms} ms from "
               f"{config.checkpoint_genesis_ms}, {role}, {len(p2p.checkpoint_peers)} peer(s)")
+    if p2p.snapshots is not None:
+        role = ("cuts one" if p2p.debit_witness is not None
+                else "cuts none (not a witness); holds")
+        print(f"  snapshots: {role} every {config.snapshot_every} epoch(s), "
+              f"{len(p2p.snapshots.snapshots)} on disk")
+    if config.fast_sync:
+        print("  fast sync: on, restores a finalised snapshot before catching up")
     if p2p.coop is not None:
         c = p2p.coop.config
         print(f"  coop: r={c.replication}, k={c.quorum}, s={c.spot_bps} bps over "
@@ -1197,6 +1239,14 @@ def _build_parser() -> argparse.ArgumentParser:
     n.add_argument("--bond-epochs", type=int, default=None,
                    help="checkpoint epochs one bond runs, at least 4 (default 100; "
                         "env PULSE_BOND_EPOCHS)")
+    n.add_argument("--snapshot-every", type=int, default=None,
+                   help="cut a state snapshot every N checkpoint epochs and serve the last "
+                        "two finalised ones; needs --checkpoints (default 0, off; "
+                        "env PULSE_SNAPSHOT_EVERY)")
+    n.add_argument("--fast-sync", action="store_true", default=None,
+                   help="restore a finalised state snapshot from the checkpoint peers before "
+                        "catching up; needs --checkpoints and --checkpoint-peer (default off; "
+                        "env PULSE_FAST_SYNC)")
 
     pay = sub.add_parser("pay", help="send PLS to a running peer")
     pay.add_argument("--wallet", required=True)
@@ -1305,6 +1355,8 @@ def main(argv: list[str] | None = None) -> int:
                 attester_bond=args.attester_bond,
                 lock_bond=args.lock_bond,
                 bond_epochs=args.bond_epochs,
+                snapshot_every=args.snapshot_every,
+                fast_sync=args.fast_sync,
             )
             asyncio.run(run_node(args.wallet, _parse_addr(args.listen), config=config))
         except (OSError, ValueError) as exc:

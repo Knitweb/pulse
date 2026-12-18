@@ -101,6 +101,7 @@ class DevnetNode:
         daemon = asyncio.create_task(cli.run_node(
             spec["wallet"], ("127.0.0.1", spec["ports"]["account"]), ready=ready, stop=stop,
             autosave_poll_s=spec["autosave_s"], config=config, on_start=on_start,
+            witness_genesis=spec.get("witness_genesis") or None,
         ))
         await asyncio.wait({daemon, asyncio.ensure_future(ready.wait())},
                            return_when=asyncio.FIRST_COMPLETED)
@@ -129,6 +130,7 @@ class DevnetNode:
         if not spec.get("checkpoints"):
             return {}
         return {"checkpoints": True, "epoch_ms": spec["epoch_ms"],
+                "snapshot_every": spec.get("snapshot_every", 0),
                 "checkpoint_genesis_ms": spec["genesis_ms"],
                 "checkpoint_peers": tuple(f"127.0.0.1:{ports['account']}"
                                           for _, ports in sorted(spec["peers"].items()))}
@@ -232,6 +234,7 @@ class DevnetNode:
             "ecdh": crypto.ecdh_info()["count"],
             "coop": dict(fabric.coop.stats) if fabric.coop is not None else None,
             "checkpoints": _checkpoints(p2p.gadget),
+            "snapshots": _snapshots(p2p),
         }
         for name, provider in STATUS_PROVIDERS.items():
             out[name] = provider(self)
@@ -251,6 +254,15 @@ def _checkpoints(gadget) -> dict | None:
                 voted[pub] = max(voted.get(pub, 0), epoch)
     return {"finalised": gadget.last_finalised.epoch, "justified": gadget.last_justified.epoch,
             "voted": voted, "evidence": sorted(gadget.evidence)}
+
+
+def _snapshots(p2p) -> dict | None:
+    """The state snapshots of this node (``snapshot_every``): epochs it holds and may offer."""
+    keeper = p2p.snapshots
+    if keeper is None:
+        return None
+    return {"held": sorted(keeper.snapshots),
+            "offered": [snap.epoch for snap, _ in keeper.offers(p2p.gadget)]}
 
 
 def main(argv: list[str] | None = None) -> int:

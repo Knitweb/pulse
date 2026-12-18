@@ -24,6 +24,7 @@ from ..fabric.checkpoint import (
     FinalityGadget,
 )
 from ..fabric.coop import BEACON_KIND, RECORDS_VERIFIED_KIND, CoopError, CoopVerifier
+from ..fabric.state_snapshot import ATTESTATION_KIND as SNAPSHOT_ATTESTATION_KIND
 from ..fabric.equivocation import (
     FALSE_ATTESTATION,
     FALSE_WORK,
@@ -187,6 +188,9 @@ class AsyncioP2PNode(BaseNode):
         self.coop = coop
         # Daemons that receive this node's checkpoint votes and slashing evidence.
         self.checkpoint_peers: list[PeerAddress] = []
+        # A ``p2p.fastsync.SnapshotKeeper`` (``--snapshot-every``, #460): the state snapshots this
+        # node cut and may serve (None: it writes and serves none; off by default).
+        self.snapshots = None
         # This node's signed ``node-profile`` and its owner's ``node-delegation``
         # (:mod:`knitweb.p2p.owner`), sent along with the attestations it pushes.
         self.profile: dict | None = None
@@ -927,6 +931,8 @@ class AsyncioP2PNode(BaseNode):
             return self._keep_debit_attestation(att)
         if kind == VOTE_KIND:
             return self._keep_checkpoint_vote(att, msg)
+        if kind == SNAPSHOT_ATTESTATION_KIND:
+            return self._keep_snapshot_attestation(att)
         if kind in (RECORDS_VERIFIED_KIND, BEACON_KIND):
             return self._keep_records_verified(att)
         from ..token.mint import WORK_ATTESTATION_KIND  # deferred: token.mint imports p2p
@@ -1600,6 +1606,30 @@ class AsyncioP2PNode(BaseNode):
 
         return claim_reply(self.debit_witness, msg)
 
+    def _handle_snapshot_request(self, msg: dict) -> dict:
+        """Serve an offer or a chunk of a finalised state snapshot (#460)."""
+        from .fastsync import snapshot_reply
+
+        return snapshot_reply(self.snapshots, self.gadget, msg)
+
+    def _keep_snapshot_attestation(self, att: Attestation) -> dict:
+        """Keep a witness's attestation of a snapshot root (#460): it counts toward the
+        certificate that commits a snapshot to a finalised checkpoint."""
+        if self.snapshots is None or self.gadget is None:
+            return self._error("unknown-subject", "this node keeps no snapshots")
+        try:
+            status = self.snapshots.keep_attestation(att, self.gadget)
+        except ValueError as exc:
+            return self._error("bad-attestation", str(exc))
+        return {"kind": "attestation-ack", "subject": att.record.get("state"), "status": status}
+
+    async def fast_sync_checkpoints(self, timeout_s: float = 2.0):
+        """Restore a finalised state snapshot from the checkpoint peers and anchor the gadget at
+        it (#460); the chain above it comes from :meth:`catch_up_checkpoints`."""
+        from .fastsync import fast_sync
+
+        return await fast_sync(self, list(self.checkpoint_peers), timeout_s=timeout_s)
+
     async def catch_up_checkpoints(self, timeout_s: float = 2.0) -> bool:
         """Pull the finalised chain from the checkpoint peers; True if this node advanced."""
         if self.gadget is None:
@@ -1703,6 +1733,8 @@ class AsyncioP2PNode(BaseNode):
             return self._handle_checkpoint_sync(msg)
         elif kind == "claim-request":
             return self._handle_claim_request(msg)
+        elif kind == "snapshot-request":
+            return self._handle_snapshot_request(msg)
         elif kind == PEER_EXCHANGE_KIND:
             return self._handle_peer_exchange(msg, source_id)
         return self._error("unknown-kind", str(kind))

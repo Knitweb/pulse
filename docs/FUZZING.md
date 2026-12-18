@@ -14,6 +14,7 @@ much larger randomised run every night.
 | wire record parsers | `p2p/wire.py` | feed head, multiproof, knit, attestation, equivocation report and vote-slashing parsers raise only `WireError` and re-dump to an equal object |
 | attestations | `fabric/attest.py` | `verify_record` / `check_record` never raise; edited attestation bytes verify only if the signed content is unchanged |
 | checkpoint votes, vote-slashing, double debit | `fabric/equivocation.py`, `fabric/checkpoint.py` | the record readers never raise; `verify_vote_slashing` accepts only the signed content of genuine evidence; a signed but malformed vote is refused with `CheckpointError` |
+| state snapshots (#460) | `fabric/state_snapshot.py`, `fabric/finality_proof.py` | `verify_offer`, `verify_link`, `check_manifest` and `verify_chunk` never raise and refuse any junk shape; `Snapshot.from_record` raises only `SnapshotError`; an edited offer is accepted only if it names the same state, an edited chunk only if it is the original (`tests/fuzz/test_fuzz_snapshot.py`) |
 | QASM angles and gates | `quantum/simulator.py` | `_angle` never raises and is always a finite float; `simulate_counts` raises only `ValueError`, refuses a bad or excessive `shots` before doing any work, and is deterministic |
 | reconcile messages | `p2p/reconcile.py` | the responder raises only `WireError` / `ReconcileError`, replies with at most `FANOUT` well-formed frames, and two honest peers converge on their exact difference; `split_range` stays encodable |
 
