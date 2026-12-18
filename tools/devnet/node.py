@@ -11,6 +11,8 @@
   re-learns it from its peers.
 * **Control** - JSON lines on 127.0.0.1 for the harness: ``status``, ``weave``,
   ``pay``, ``job`` and ``skew``. Devnet only; it is not part of the node API.
+  The modules listed under ``plugins`` in the config are imported first and can add
+  status sections (:mod:`tools.devnet.providers`).
 
 Clock skew uses the one clock seam on this path, ``BaseNode._id_proof_now`` (the
 coarse clock of piggybacked identity proofs), on both the daemon and the fabric. The
@@ -23,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import importlib
 import json
 import os
 import signal
@@ -40,11 +43,9 @@ from knitweb.p2p.wire import knit_to_record, read_frame_bytes
 from knitweb.pouw.job import SynapticCompileJob, WorkProof
 from knitweb.token.mint import NATIVE
 
-FAR_MS = 2**53  # delegation expiry of devnet owners
+from tools.devnet.providers import STATUS_PROVIDERS
 
-# Extra status sections: ``name -> callable(node) -> JSON-able``. A later component
-# (for example the finality gadget) registers here and its invariant reads the section.
-STATUS_PROVIDERS: dict = {}
+FAR_MS = 2**53  # delegation expiry of devnet owners
 
 
 class DevnetNode:
@@ -212,6 +213,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     with open(args.spec, encoding="utf-8") as fh:
         spec = json.load(fh)
+    for module in spec.get("plugins", []):  # they register in tools.devnet.providers
+        importlib.import_module(module)
     asyncio.run(DevnetNode(spec).run())
     return 0
 

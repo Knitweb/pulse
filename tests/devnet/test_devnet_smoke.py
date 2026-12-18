@@ -14,7 +14,12 @@ pytestmark = pytest.mark.devnet
 
 
 def test_devnet_smoke(tmp_path):
-    with Devnet(DevnetConfig(nodes=5, relays=1, autosave_s=0.5), tmp_path / "devnet") as d:
+    config = DevnetConfig(nodes=5, relays=1, autosave_s=0.5,
+                          plugins=("tests.devnet.status_plugin",))
+    with Devnet(config, tmp_path / "devnet") as d:
+        # A plugin module adds a status section on every node (the finality seam).
+        assert d.node("n3")["example"] == {"name": "n3", "pending": 0}
+
         # Every node authors records; the fabrics converge on the union.
         for name in d.names:
             for i in range(2):

@@ -2,10 +2,16 @@ name: Devnet chaos
 
 # The long devnet scenarios (docs/DEVNET.md): partitions, latency and loss, crashes,
 # clock skew and relay loss on a local multi-process devnet. The fast smoke scenario
-# runs in the normal CI job; these run nightly and on demand.
+# runs in the normal CI job; these run nightly, on demand, and on PRs that change the
+# devnet itself.
 on:
   schedule:
     - cron: "23 3 * * *"
+  pull_request:
+    paths:
+      - "tools/devnet/**"
+      - "tests/devnet/**"
+      - ".github/workflows/devnet-chaos.yml"
   workflow_dispatch:
     inputs:
       rounds:

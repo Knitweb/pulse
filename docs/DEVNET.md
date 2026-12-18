@@ -49,6 +49,7 @@ attestations_required = 1  # independent owners that release an escrowed reward
 autosave_s = 2.0           # daemon autosave poll (the pulse node default)
 reconcile_s = 1            # reconcile cadence, seconds
 anti_entropy = false       # full-sync backstop
+plugins = []               # modules each node imports first (see "Adding a check")
 ```
 
 ## Chaos controls
@@ -76,18 +77,28 @@ All controls are in user space; nothing touches OS firewall rules.
 | `escrow-conserved` | Per node, `total_minted` = escrowed + paid out; every reward the harness saw minted is escrowed or paid exactly once, with its amount; `total_minted` never falls |
 | `forgeries-rejected` | No node holds a forged record or knit, and every stored record sits under its own CID |
 
-**Adding a check.** The finality gadget, or anything else, can register its own check without changing this module:
+**Adding a check.** The finality gadget, or anything else, plugs in without changing these files, in two parts:
 
-```python
-from tools.devnet.invariants import invariant
-from tools.devnet.node import STATUS_PROVIDERS
+1. A plugin module that every node process imports at start, listed under `plugins` in the config. It adds a section to each node's `status`:
 
-STATUS_PROVIDERS["finality"] = lambda node: {...}  # node-side section, e.g. finalized checkpoints
+   ```python
+   # e.g. tools/devnet/finality_plugin.py, with plugins = ["tools.devnet.finality_plugin"]
+   from tools.devnet.providers import STATUS_PROVIDERS
 
-@invariant("finality-safety")
-def finality_safety(devnet, snapshot):
-    return [...]  # violations, e.g. two conflicting checkpoints finalized
-```
+   STATUS_PROVIDERS["finality"] = lambda node: {...}  # e.g. node.p2p's finalized checkpoints
+   ```
+
+2. An invariant in the test process that reads that section:
+
+   ```python
+   from tools.devnet.invariants import invariant
+
+   @invariant("finality-safety")
+   def finality_safety(devnet, snapshot):
+       return [...]  # violations, e.g. two conflicting checkpoints finalized
+   ```
+
+The smoke test does exactly this with `tests/devnet/status_plugin.py`.
 
 ## Scenarios
 
@@ -104,7 +115,7 @@ Every scenario is a pytest test marked `devnet` in `tests/devnet/`.
 | `test_acknowledged_state_survives_a_crash` | nightly, `xfail` #404 | A crash right after `knit-finalized` and after an escrowed job |
 | `test_a_silent_peer_does_not_stall_the_reachable_side` | nightly, `xfail` #405 | A blackhole partition of one node while another restarts |
 
-The chaos tests are skipped unless `PULSE_DEVNET_CHAOS=1`. The `devnet-chaos` workflow sets it nightly, and it can also be run by hand (`workflow_dispatch`). `PULSE_DEVNET_SEED` fixes the fault schedule and `PULSE_DEVNET_ROUNDS` scales the partition and loss rounds.
+The chaos tests are skipped unless `PULSE_DEVNET_CHAOS=1`. The `devnet-chaos` workflow sets it. It runs nightly, by hand (`workflow_dispatch`), and on pull requests that change the devnet itself. `PULSE_DEVNET_SEED` fixes the fault schedule and `PULSE_DEVNET_ROUNDS` scales the partition and loss rounds.
 
 ```bash
 PULSE_DEVNET_CHAOS=1 python -m pytest -m devnet tests/devnet -v

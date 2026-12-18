@@ -10,7 +10,8 @@ registry, so another component adds its own check without touching this module::
     def finality_safety(devnet, snapshot):
         ...  # e.g. no two conflicting checkpoints finalized, read from status["finality"]
 
-(a node-side section is added the same way, through ``tools.devnet.node.STATUS_PROVIDERS``).
+A node-side status section comes from a plugin module (``plugins`` in the devnet
+config) that registers in :mod:`tools.devnet.providers`.
 """
 
 from __future__ import annotations

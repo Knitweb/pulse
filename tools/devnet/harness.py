@@ -205,6 +205,7 @@ class Devnet:
             "reconcile_s": cfg.reconcile_s,
             "anti_entropy": cfg.anti_entropy,
             "skew_s": node.get("skew_s", 0),
+            "plugins": list(cfg.plugins),
         }
         Path(node["dir"], "spec.json").write_text(json.dumps(spec, indent=1))
 

@@ -19,8 +19,10 @@ class DevnetConfig:
     autosave_s: float = 2.0
     reconcile_s: int = 1
     anti_entropy: bool = False
+    plugins: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "plugins", tuple(self.plugins))
         if not 2 <= self.nodes <= 32:
             raise ValueError("nodes must be in 2..32")
         if not 0 <= self.relays <= 2:
@@ -40,7 +42,7 @@ class DevnetConfig:
         return self.witness_quorum or (2 * self.nodes) // 3 + 1
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        return asdict(self) | {"plugins": list(self.plugins)}
 
     @classmethod
     def load(cls, path: str | Path | None = None, **overrides) -> "DevnetConfig":
