@@ -56,3 +56,26 @@ def test_address_round_trip(index):
     scheme, fingerprint = crypto.decode_address(addr)
     assert scheme == crypto.SCHEME_SECP256K1_ECDSA and len(fingerprint) == 20
     fz.check_address_text(addr)
+
+
+@given(st.integers(0, 3), messages)
+def test_signatures_are_low_s_and_have_one_canonical_form(index, message):
+    fz.check_signature_twin(index, message)
+
+
+@given(fz.sig_texts)
+def test_canonical_signature_on_arbitrary_text(sig):
+    fz.check_canonical_signature(sig)
+
+
+@given(st.one_of(st.none(), st.integers(), st.binary()))
+def test_canonical_signature_on_non_text(sig):
+    fz.check_canonical_signature(sig)
+
+
+@given(st.integers(0, 2**256), st.integers(0, 2**256), st.booleans())
+def test_canonical_signature_on_well_formed_scalars(r, s, flip):
+    # well-formed DER with the scalars anywhere in 0..2**256, including 0 and >= n
+    if flip:
+        s = crypto._ORDER - s if 0 < s < crypto._ORDER else s
+    fz.check_canonical_signature(fz.der_signature(r, s).hex())

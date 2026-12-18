@@ -9,12 +9,12 @@ much larger randomised run every night.
 | Target | Code | Properties |
 | --- | --- | --- |
 | canonical CBOR, CIDs | `core/canonical.py` | decode raises only `CanonicalError`; decode accepts canonical bytes only (accepted input re-encodes to itself); `decode(encode(x)) == x`; CID is that of the canonical bytes; hostile lengths and nesting are rejected within the time cap |
-| signatures, public keys, addresses | `core/crypto.py` | `verify` never raises and never accepts an unsigned triple; a mutated key, message or signature never verifies; one spelling per key, signature and address (#384); `decode_address` raises only `ValueError` |
+| signatures, public keys, addresses | `core/crypto.py` | `verify` never raises and never accepts an unsigned triple; a mutated key, message or signature never verifies; signing yields low-s and `canonical_signature` folds both spellings to it; one spelling per key, signature and address (#384); `decode_address` raises only `ValueError` |
 | p2p frames and envelopes | `p2p/wire.py`, `p2p/inventory.py` | `read_frame_bytes` and `read_frame` raise only `WireError`; an accepted frame is exactly the frame `write_frame_bytes` would write; inventory and reconcile envelopes raise only `WireError` / `InventoryError` |
 | wire record parsers | `p2p/wire.py` | feed head, multiproof, knit, attestation, equivocation report and vote-slashing parsers raise only `WireError` and re-dump to an equal object |
 | attestations | `fabric/attest.py` | `verify_record` / `check_record` never raise; edited attestation bytes verify only if the signed content is unchanged |
 | checkpoint votes, vote-slashing, double debit | `fabric/equivocation.py`, `fabric/checkpoint.py` | the record readers never raise; `verify_vote_slashing` accepts only the signed content of genuine evidence; a signed but malformed vote is refused with `CheckpointError` |
-| QASM angles and gates | `quantum/simulator.py` | `_angle` never raises and is always a finite float; `simulate_counts` raises only `ValueError` and is deterministic |
+| QASM angles and gates | `quantum/simulator.py` | `_angle` never raises and is always a finite float; `simulate_counts` raises only `ValueError`, refuses a bad or excessive `shots` before doing any work, and is deterministic |
 | reconcile messages | `p2p/reconcile.py` | the responder raises only `WireError` / `ReconcileError`, replies with at most `FANOUT` well-formed frames, and two honest peers converge on their exact difference; `split_range` stays encodable |
 
 Every property is a `check_*` function in `tests/fuzz/fuzzsupport.py`. It takes plain bytes,
@@ -58,13 +58,15 @@ When a run finds a failure:
 
 ## Not covered
 
-* ECDSA signature malleability: `(r, s)` and `(r, n - s)` both verify, and `crypto.sign` does not
-  normalise to the low half, so one message has two valid signature spellings. A byte-level
-  mutation cannot reach the twin, so the verifier properties above do not see it. Rejecting a
-  high `s` in `verify` would invalidate about half of the signatures already made, so it is not
-  addressed here and needs a protocol decision (low-`s` in `sign` first, then in `verify`).
-* Resource caps outside the decoders: `simulate_counts` takes `shots` and the QASM text length
-  as given, so a job that asks for very many shots runs for as long as that takes.
+* ECDSA signature malleability: `(r, s)` and `(r, n - s)` both verify. `crypto.sign` and
+  `Signer.sign` now produce the low-s form, `crypto.canonical_signature` folds either spelling
+  to it, and the suite checks both (`check_signature_twin`). `verify` still accepts the high
+  form: refusing it would invalidate the signatures already made (about half of those from the
+  earlier signer, one of the four stored in the repository, see `tools/signature_s_share.py`),
+  so that is a protocol decision. A byte-level mutation cannot reach the twin; the suite builds
+  it from the scalars.
+* Resource caps: `simulate_counts` refuses more than `MAX_SHOTS` shots (a parameter, default
+  one million) but takes the QASM text length as given.
 * Engine: only Hypothesis is used. Atheris has a CPython 3.12 Linux wheel, but the properties
   do not need coverage guidance yet; the `check_*` functions take plain bytes or text, so an
   Atheris harness can call them later.
