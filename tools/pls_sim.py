@@ -1,0 +1,650 @@
+#!/usr/bin/env python3
+"""Deterministic agent-based simulation of PLS issuance, escrow, attestation and burn.
+
+``docs/PLS_ECONOMICS.md`` is the specification; this tool produces its measured tables
+(``python3 tools/pls_sim.py`` prints them, ``--json`` emits the raw runs).
+
+What the model mirrors from the code (``main`` at 8af2f14):
+
+* the reward rule ``token.mint.EmissionPolicy.reward`` (:func:`policy_reward`; the test checks
+  that both agree on a grid), and the standing bonus path of ``Treasury.reward_verified_work``
+  (:func:`standing_reward`);
+* the escrow lifecycle: the consumer's escrow settles to the worker, the bounded reward is minted
+  into escrow, ``Treasury.release`` pays it out once ``k`` distinct known owners other than the
+  consumer's and the worker's owner have attested, ``expire_pending`` drops it otherwise;
+* the daemon defaults (``app/cli.py::run_node``): rate 1/2, no ``max_supply``, no ``epoch_cap``;
+* attesters recompile the whole job (``pouw.job.verify``), so one honest attestation costs as
+  much compute as the work itself (``reexec_bps = 10000``). An attester that colludes signs the
+  record without re-executing: ``Treasury.release`` checks the signature and the fields only;
+* attesters are whoever the worker asks (``selection="solicited"``): ``release`` counts any
+  foreign-owner attestation, and the owner is the ``did:key`` in a self-signed delegation.
+
+What the model assumes (not in the code):
+
+* a ``useful`` label per job. Jobs posted by an independent consumer and the own jobs of honest
+  workers are useful; attack jobs are not. The protocol cannot see this label: it only checks
+  that the work reproduces. Attack jobs reproduce, so honest attesters attest them.
+* burn on exposure (owner decision, not implemented): an exposed wallet's balance is burned, its
+  escrowed rewards are forfeited and its owner continues under a new key.
+* a bootstrap balance for consumers. The code has no bootstrap: genesis balances are dev/test
+  only, and with zero supply every escrow, and so every mint, is zero.
+* the proposed variants behind the recommendations: ``mint_base="metered"``,
+  ``selection="committee"``, ``attester_fee_bps`` paid at release, and ``personhood`` (owner =
+  person, one committee seat per person). None of them exists in pulse.
+
+Stdlib only, integer PLS-wei for every amount, one seeded ``random.Random`` per run.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import random
+from dataclasses import asdict, dataclass, field, replace
+from fractions import Fraction
+from math import comb
+
+BPS = 10_000
+PPM = 1_000_000
+
+
+# --------------------------------------------------------------------------- reward rules
+
+
+def policy_reward(
+    escrow: int,
+    already_minted: int,
+    *,
+    rate_num: int = 1,
+    rate_den: int = 2,
+    max_supply: int | None = None,
+    epoch_remaining: int | None = None,
+) -> int:
+    """``EmissionPolicy(rate_num, rate_den, max_supply).reward(escrow, already_minted, epoch_remaining)``."""
+    if escrow <= 0:
+        return 0
+    r = (escrow * rate_num) // rate_den
+    r = min(r, escrow)
+    if max_supply is not None:
+        r = min(r, max(0, max_supply - already_minted))
+    if epoch_remaining is not None:
+        r = min(r, max(0, epoch_remaining))
+    return r
+
+
+def standing_reward(escrow: int, weight_bps: int, *, rate_num: int = 1, rate_den: int = 2) -> int:
+    """The mint of ``reward_verified_work`` with a ``standing`` weight and no caps.
+
+    The code scales the policy reward by the weight and re-clamps it to ``max_supply`` and the
+    epoch cap, not to the escrow. For ``rate_num/rate_den > BPS/weight_bps`` the mint exceeds
+    the escrow.
+    """
+    base = policy_reward(escrow, 0, rate_num=rate_num, rate_den=rate_den)
+    return base * weight_bps // BPS if base > 0 else 0
+
+
+# --------------------------------------------------------------------------- witness quorum
+
+
+def bft_quorum(n: int) -> int:
+    """``FinalityPolicy.required`` with no explicit quorum: ``floor(2n/3) + 1``."""
+    return 2 * n // 3 + 1
+
+
+def min_corrupt_double_spend(n: int, q: int, overlap: int) -> int:
+    """Fewest corrupt witnesses that let two Knits for one sender nonce both reach quorum.
+
+    Two receivers each trust ``n`` witnesses with quorum ``q``; ``overlap`` witnesses are in both
+    sets. An honest witness attests at most one Knit per nonce (``DebitWitness``); a corrupt one
+    attests both. Witnesses outside the overlap see only the Knit sent to their receiver.
+    """
+    return max(0, 2 * q - 2 * n + overlap)
+
+
+def confirm_probability(n: int, q: int, offline_bps: int) -> Fraction:
+    """Probability that at least ``q`` of ``n`` witnesses are online (independent outages)."""
+    p_off = Fraction(offline_bps, BPS)
+    p_on = 1 - p_off
+    return sum((comb(n, j) * p_on**j * p_off ** (n - j) for j in range(q, n + 1)), Fraction(0))
+
+
+# --------------------------------------------------------------------------- the agent model
+
+
+@dataclass(frozen=True)
+class Params:
+    seed: int = 400
+    epochs: int = 52
+    # honest economy
+    consumers: int = 20
+    consumer_balance: int = 1_000_000  # PLS-wei each; bootstrap assumption (see module doc)
+    jobs_per_consumer: int = 2
+    workers: int = 30
+    max_units: int = 10  # work units per honest job, uniform 1..max_units
+    price: int = 1_000  # PLS-wei per work unit paid by consumers
+    compute_cost: int = 800  # PLS-wei-equivalent cost of one unit of compute (accounting only)
+    resale_bps: int = 5_000  # share of a worker's balance sold back to consumers each epoch
+    self_job_bps: int = 2_000  # chance per epoch that an honest worker runs a useful own job
+    # attesters
+    attesters: int = 20
+    attester_capacity: int = 200  # work units an honest attester re-executes per epoch
+    altruism_bps: int = 3_000  # chance an honest attester re-executes a job it is not paid for
+    solicit: int = 4  # attesters a worker asks per pending reward per epoch
+    reexec_bps: int = BPS  # share of the job an attester re-executes (pouw.job.verify: all)
+    attester_fee_bps: int = 0  # share of each released mint paid to the k counted attesters
+    # protocol parameters
+    k: int = 1  # Treasury(attestations_required=k)
+    personhood: bool = False  # owner = person (one seat per person) instead of did:key
+    selection: str = "solicited"  # "solicited" (code) or "committee" (proposed)
+    mint_base: str = "escrow"  # "escrow" (code) or "metered": min(escrow, units * price)
+    rate_num: int = 1
+    rate_den: int = 2
+    max_supply: int | None = None
+    epoch_cap: int | None = None
+    expire_epochs: int = 4
+    # adversaries
+    dealers: int = 0  # persons that self-deal and attest with their own sybil owner DIDs
+    sybils_per_dealer: int = 5
+    rings: int = 0  # groups of distinct persons that self-deal and attest each other
+    ring_size: int = 2
+    attacker_capital: int = 200_000  # PLS-wei per attacking person
+    attack_jobs: int = 4  # attack jobs per attacking person per epoch
+    attack_units: int = 40  # compute units an attacking person spends on its jobs per epoch
+    # key exposure (owner decision, modelled)
+    exposure_ppm: int = 0  # chance per wallet per epoch that its key is exposed
+
+    def __post_init__(self) -> None:
+        if self.selection not in ("solicited", "committee"):
+            raise ValueError("selection must be 'solicited' or 'committee'")
+        if self.mint_base not in ("escrow", "metered"):
+            raise ValueError("mint_base must be 'escrow' or 'metered'")
+        if self.k < 1:
+            raise ValueError("k must be >= 1")
+
+
+@dataclass
+class Wallet:
+    wid: int
+    did: str  # the owner DID that owner_of resolves today
+    person: str  # the person behind it (what a personhood gate resolves)
+    group: str | None = None  # attack group, None for honest wallets
+    balance: int = 0
+    gen: int = 0  # key generation; bumped when an exposed key is replaced
+
+
+@dataclass
+class Attester:
+    wallet: Wallet
+    honest: bool
+    ally: str | None = None  # attack group this attester always attests for
+    used: int = 0  # units re-executed this epoch
+
+
+@dataclass
+class Reward:
+    seq: int
+    consumer: Wallet
+    worker: Wallet
+    amount: int
+    units: int
+    useful: bool
+    group: str | None
+    born: int
+    attested: dict = field(default_factory=dict)  # attester wid -> Attester
+
+
+class Sim:
+    def __init__(self, p: Params) -> None:
+        self.p = p
+        self.rng = random.Random(p.seed)
+        self.wallets: list[Wallet] = []
+        self.pending: list[Reward] = []
+        self.releases: list[dict] = []  # audit trail for the invariant test
+        self.m = {
+            "minted": 0, "released": 0, "released_nonuseful": 0, "expired": 0, "burned": 0,
+            "forfeited": 0, "exposures": 0, "unmet_demand": 0, "fees_paid": 0, "fees_to_attackers": 0,
+            "honest_rewards": 0, "honest_released": 0, "attack_rewards": 0, "attack_released": 0,
+            "dealer_released": 0, "dealer_rewards": 0, "ring_released": 0, "ring_rewards": 0,
+            "attack_compute": 0, "attack_gain": 0, "honest_attest_cost": 0,
+            "honest_attest_cost_nonuseful": 0, "released_useful": 0,
+        }
+        self._seq = 0
+        self.epoch = 0
+        self.epoch_minted = 0
+        self.series: dict[str, list[int]] = {k: [] for k in (
+            "circulating", "pending", "released", "released_nonuseful", "burned")}
+        self._build()
+        self.initial = self.circulating()
+
+    # -- setup ----------------------------------------------------------------
+
+    def _wallet(self, did: str, person: str, group: str | None = None, balance: int = 0) -> Wallet:
+        w = Wallet(len(self.wallets), did, person, group, balance)
+        self.wallets.append(w)
+        return w
+
+    def _build(self) -> None:
+        p = self.p
+        self.consumers = [self._wallet(f"c{i}", f"c{i}", balance=p.consumer_balance)
+                          for i in range(p.consumers)]
+        # an honest worker owner runs two wallets, so it can post its own jobs
+        self.workers = [(self._wallet(f"w{i}", f"w{i}"), self._wallet(f"w{i}", f"w{i}"))
+                        for i in range(p.workers)]
+        self.attesters = [Attester(self._wallet(f"a{i}", f"a{i}"), honest=True)
+                          for i in range(p.attesters)]
+        self.attack_people: list[tuple[str, str, Wallet, Wallet]] = []  # (kind, group, w1, w2)
+        for d in range(p.dealers):
+            g, person = f"dealer{d}", f"dealer{d}"
+            self.attack_people.append(("dealer", g, self._wallet(g, person, g, p.attacker_capital),
+                                       self._wallet(g, person, g)))
+            for s in range(p.sybils_per_dealer):  # sybil owners: a fresh did:key each, same person
+                self.attesters.append(Attester(self._wallet(f"{g}-sybil{s}", person, g),
+                                               honest=False, ally=g))
+        for r in range(p.rings):
+            g = f"ring{r}"
+            for i in range(p.ring_size):
+                did = f"{g}-m{i}"  # a distinct person per member
+                w1 = self._wallet(did, did, g, p.attacker_capital)
+                self.attack_people.append(("ring", g, w1, self._wallet(did, did, g)))
+                self.attesters.append(Attester(w1, honest=False, ally=g))
+
+    # -- helpers --------------------------------------------------------------
+
+    def owner(self, w: Wallet) -> str:
+        return w.person if self.p.personhood else w.did
+
+    def circulating(self) -> int:
+        return sum(w.balance for w in self.wallets)
+
+    def qualifying(self, r: Reward) -> set[str]:
+        """Distinct attesting owners that count for ``Treasury.release``."""
+        parties = {self.owner(r.consumer), self.owner(r.worker)}
+        return {self.owner(a.wallet) for a in r.attested.values()} - parties
+
+    def expose(self, w: Wallet) -> int:
+        """Burn on exposure: burn the balance, forfeit escrowed rewards, continue on a new key."""
+        burned = w.balance
+        w.balance = 0
+        w.gen += 1
+        self.m["burned"] += burned
+        self.m["exposures"] += 1
+        keep = []
+        for r in self.pending:
+            if r.worker is w:
+                self.m["forfeited"] += r.amount
+                self.m["minted"] -= r.amount
+            else:
+                keep.append(r)
+        self.pending = keep
+        return burned
+
+    # -- one job: Treasury.reward_verified_work -------------------------------
+
+    def job(self, consumer: Wallet, worker: Wallet, escrow: int, units: int, useful: bool,
+            group: str | None) -> None:
+        p = self.p
+        consumer.balance -= escrow  # settle: a conservation-preserving Knit transfer
+        worker.balance += escrow
+        base = escrow if p.mint_base == "escrow" else min(escrow, units * p.price)
+        remaining = None if p.epoch_cap is None else p.epoch_cap - self.epoch_minted
+        amount = policy_reward(base, self.m["minted"], rate_num=p.rate_num, rate_den=p.rate_den,
+                               max_supply=p.max_supply, epoch_remaining=remaining)
+        if group is not None:
+            self.m["attack_compute"] += units * p.compute_cost
+        if amount <= 0:
+            return
+        self._seq += 1
+        self.pending.append(Reward(self._seq, consumer, worker, amount, units, useful, group,
+                                   self.epoch))
+        self.m["minted"] += amount
+        self.epoch_minted += amount
+        kind = "honest" if group is None else "attack"
+        self.m[f"{kind}_rewards"] += 1
+        if group is not None:
+            self.m[f"{group.rstrip('0123456789')}_rewards"] += 1
+
+    # -- attestation: who is asked, who answers -------------------------------
+
+    def candidates(self, r: Reward) -> list[Attester]:
+        p = self.p
+        if p.selection == "committee":
+            pool = self.attesters
+            if p.personhood:  # one seat per person
+                seen, pool = set(), []
+                for a in self.attesters:
+                    if a.wallet.person not in seen:
+                        seen.add(a.wallet.person)
+                        pool.append(a)
+            return self.rng.sample(pool, min(p.k, len(pool)))
+        allies = [a for a in self.attesters if r.group is not None and a.ally == r.group]
+        public = [a for a in self.attesters if a.ally is None or a.ally != r.group]
+        return allies + self.rng.sample(public, min(p.solicit, len(public)))
+
+    def will_attest(self, a: Attester, r: Reward) -> bool:
+        p = self.p
+        if a.ally is not None and a.ally == r.group:
+            return True  # an ally signs without re-executing
+        cost = r.units * p.compute_cost * p.reexec_bps // BPS  # PLS-wei-equivalent
+        paid = (r.amount * p.attester_fee_bps // BPS) // p.k >= cost
+        if not a.honest:
+            if paid:  # an attacker's attester farms fees on other jobs
+                self.m["attack_compute"] += cost
+            return paid
+        if a.used + cost > p.attester_capacity * p.compute_cost:
+            return False
+        if not (paid or self.rng.randrange(BPS) < p.altruism_bps):
+            return False
+        a.used += cost
+        self.m["honest_attest_cost"] += cost
+        if not r.useful:
+            self.m["honest_attest_cost_nonuseful"] += cost
+        return True
+
+    def release(self, r: Reward) -> None:
+        p = self.p
+        counted = self.qualifying(r)
+        assert len(counted) >= p.k  # no payout without k foreign owners
+        fee = r.amount * p.attester_fee_bps // BPS // p.k
+        paid_to: set[str] = set()
+        fees = 0
+        for a in r.attested.values():  # one fee per counted owner
+            o = self.owner(a.wallet)
+            if fee and o in counted and o not in paid_to and len(paid_to) < p.k:
+                paid_to.add(o)
+                a.wallet.balance += fee
+                fees += fee
+                if not a.honest:
+                    self.m["fees_to_attackers"] += fee
+        r.worker.balance += r.amount - fees
+        self.m["fees_paid"] += fees
+        self.m["released"] += r.amount
+        if r.useful:
+            self.m["released_useful"] += r.amount
+        else:
+            self.m["released_nonuseful"] += r.amount
+        if r.group is None:
+            self.m["honest_released"] += 1
+        else:
+            self.m["attack_released"] += 1
+            self.m[f"{r.group.rstrip('0123456789')}_released"] += 1
+            ally_fees = sum(fee for a in r.attested.values() if a.ally == r.group
+                            and self.owner(a.wallet) in paid_to)
+            self.m["attack_gain"] += r.amount - fees + ally_fees
+        self.releases.append({"seq": r.seq, "k": p.k, "owners": sorted(counted),
+                              "parties": sorted({self.owner(r.consumer), self.owner(r.worker)})})
+
+    # -- one epoch --------------------------------------------------------------
+
+    def step(self) -> None:
+        p, rng = self.p, self.rng
+        self.epoch += 1
+        self.epoch_minted = 0
+        for a in self.attesters:
+            a.used = 0
+        # 1. key exposure
+        if p.exposure_ppm:
+            for w in self.wallets:
+                if rng.randrange(PPM) < p.exposure_ppm:
+                    self.expose(w)
+        # 2. workers sell part of their balance to consumers (the market closing the loop)
+        for i, pair in enumerate(self.workers):
+            for w in pair:
+                amt = w.balance * p.resale_bps // BPS
+                w.balance -= amt
+                self.consumers[i % len(self.consumers)].balance += amt
+        # 3. job intents, in random order
+        intents: list[tuple] = []
+        for c in self.consumers:
+            intents += [("demand", c)] * p.jobs_per_consumer
+        for pair in self.workers:
+            if rng.randrange(BPS) < p.self_job_bps:
+                intents.append(("self", pair))
+        for person in self.attack_people:
+            intents += [("attack", person)] * p.attack_jobs
+        rng.shuffle(intents)
+        for kind, who in intents:
+            if kind == "demand":
+                worker = rng.choice(self.workers)[0]
+                units = rng.randint(1, p.max_units)
+                escrow = units * p.price
+                if who.balance < escrow:
+                    self.m["unmet_demand"] += 1
+                    continue
+                self.job(who, worker, escrow, units, True, None)
+            elif kind == "self":
+                payer, payee = sorted(who, key=lambda w: (-w.balance, w.wid))
+                units = rng.randint(1, p.max_units)
+                escrow = units * p.price
+                if payer.balance >= escrow:
+                    self.job(payer, payee, escrow, units, True, None)
+            else:
+                _, group, w1, w2 = who
+                payer, payee = (w1, w2) if w1.balance >= w2.balance else (w2, w1)
+                units = max(1, p.attack_units // p.attack_jobs)
+                if payer.balance > 0:  # all-in escrow: the mint scales with it
+                    self.job(payer, payee, payer.balance, units, False, group)
+        # 4. attestation and release
+        order = list(self.pending)
+        rng.shuffle(order)
+        released = set()
+        for r in order:
+            if len(self.qualifying(r)) < p.k:
+                for a in self.candidates(r):
+                    if a.wallet.wid in r.attested or not self.will_attest(a, r):
+                        continue
+                    r.attested[a.wallet.wid] = a
+                    if len(self.qualifying(r)) >= p.k:
+                        break
+            if len(self.qualifying(r)) >= p.k:
+                self.release(r)
+                released.add(r.seq)
+        # 5. expiry (Treasury.expire_pending)
+        keep = []
+        for r in self.pending:
+            if r.seq in released:
+                continue
+            if self.epoch - r.born >= p.expire_epochs:
+                self.m["expired"] += r.amount
+                self.m["minted"] -= r.amount
+            else:
+                keep.append(r)
+        self.pending = keep
+        # 6. record, and check the supply identity
+        circ = self.circulating()
+        assert circ == self.initial + self.m["released"] - self.m["burned"], "supply identity"
+        assert self.m["minted"] == self.m["released"] + sum(r.amount for r in self.pending)
+        self.series["circulating"].append(circ)
+        self.series["pending"].append(sum(r.amount for r in self.pending))
+        self.series["released"].append(self.m["released"])
+        self.series["released_nonuseful"].append(self.m["released_nonuseful"])
+        self.series["burned"].append(self.m["burned"])
+
+    def run(self) -> dict:
+        for _ in range(self.p.epochs):
+            self.step()
+        return self.result()
+
+    def result(self) -> dict:
+        m, p = self.m, self.p
+
+        def bps(num: int, den: int) -> int:
+            return num * BPS // den if den else 0
+
+        honest_done = m["honest_released"] + _expired_count(self, honest=True)
+        persons = p.dealers + p.rings * p.ring_size
+        summary = {
+            "supply_initial": self.initial,
+            "supply_final": self.series["circulating"][-1] if self.series["circulating"] else self.initial,
+            "released": m["released"],
+            "nonuseful_share_bps": bps(m["released_nonuseful"], m["released"]),
+            "honest_release_bps": bps(m["honest_released"], honest_done),
+            "dealer_release_bps": bps(m["dealer_released"], m["dealer_rewards"]),
+            "ring_release_bps": bps(m["ring_released"], m["ring_rewards"]),
+            "attacker_persons": persons,
+            "released_useful": m["released_useful"],
+            "attack_compute_cost": m["attack_compute"],
+            "attack_gain": m["attack_gain"],
+            "attack_gain_per_cost_bps": bps(m["attack_gain"], m["attack_compute"]),
+            "attack_profit": m["attack_gain"] - m["attack_compute"],
+            "honest_attest_on_nonuseful_bps": bps(m["honest_attest_cost_nonuseful"],
+                                                  m["honest_attest_cost"]),
+            "fees_paid": m["fees_paid"],
+            "fees_to_attackers_bps": bps(m["fees_to_attackers"], m["fees_paid"]),
+            "burned": m["burned"],
+            "forfeited": m["forfeited"],
+            "exposures": m["exposures"],
+            "unmet_demand": m["unmet_demand"],
+        }
+        return {"params": asdict(p), "summary": summary, "series": self.series}
+
+
+def _expired_count(sim: Sim, *, honest: bool) -> int:
+    kind = "honest" if honest else "attack"
+    return sim.m[f"{kind}_rewards"] - sim.m[f"{kind}_released"] - sum(
+        1 for r in sim.pending if (r.group is None) == honest)
+
+
+def run(p: Params) -> dict:
+    return Sim(p).run()
+
+
+# --------------------------------------------------------------------------- the report
+
+ATTACK = dict(dealers=1, rings=1)  # one self-dealer with sybil owners, one colluding pair
+
+SCENARIOS: dict[str, dict] = {
+    "honest": {},
+    "honest+exposure": dict(exposure_ppm=5_000),
+    "attack": ATTACK,
+    "attack k=3": dict(ATTACK, k=3),
+    "attack personhood": dict(ATTACK, personhood=True),
+    "attack personhood k=3": dict(ATTACK, personhood=True, k=3),
+    "attack epoch_cap": dict(ATTACK, epoch_cap=100_000),
+    "attack metered": dict(ATTACK, mint_base="metered"),
+    "attack metered+committee+fee+personhood": dict(
+        ATTACK, mint_base="metered", selection="committee", personhood=True, k=3,
+        reexec_bps=500, attester_fee_bps=2_500),
+}
+
+
+def _pct(v: int) -> str:
+    return f"{v / 100:.1f}%"
+
+
+def _x(num: int, den: int) -> str:
+    r = num / den if den else 0.0
+    return f"{r:.2f}x" if r < 1e4 else f"{r:.1e}x"
+
+
+def report(seed: int = 400, epochs: int = 52) -> str:
+    base = Params(seed=seed, epochs=epochs)
+    out = [f"seed {seed}, {epochs} epochs; defaults in `tools/pls_sim.py::Params`", ""]
+
+    runs = {name: run(replace(base, **kw)) for name, kw in SCENARIOS.items()}
+    useful_ref = runs["honest"]["summary"]["released_useful"]
+    out += ["### Scenarios", "",
+            "| scenario | supply after the run | non-useful share of released mint "
+            "| useful mint vs. honest run | honest rewards released | self-dealer released "
+            "| pair released | burned (PLS-wei) |",
+            "|---|---|---|---|---|---|---|---|"]
+    for name, res in runs.items():
+        s = res["summary"]
+        att = s["attacker_persons"] > 0
+        out.append(
+            f"| {name} | {_x(s['supply_final'], s['supply_initial'])} "
+            f"| {_pct(s['nonuseful_share_bps'])} | {_pct(s['released_useful'] * BPS // useful_ref)} "
+            f"| {_pct(s['honest_release_bps'])} | {_pct(s['dealer_release_bps']) if att else '-'} "
+            f"| {_pct(s['ring_release_bps']) if att else '-'} | {s['burned']} |")
+
+    out += ["", "### Supply over time (circulating PLS-wei)", "",
+            "| epoch | honest | attack | attack metered |", "|---|---|---|---|"]
+    for t in sorted({1, epochs // 4, epochs // 2, 3 * epochs // 4, epochs}):
+        row = [runs[n]["series"]["circulating"][t - 1] for n in ("honest", "attack", "attack metered")]
+        out.append(f"| {t} | {row[0]} | {row[1]:.3e} | {row[2]} |")
+
+    out += ["", "### k and the personhood gate (attack mix)", "",
+            "| k | personhood | non-useful share | honest released | self-dealer released "
+            "| pair released |", "|---|---|---|---|---|---|"]
+    for k in (1, 2, 3, 5):
+        for ph in (False, True):
+            s = run(replace(base, **ATTACK, k=k, personhood=ph))["summary"]
+            out.append(f"| {k} | {'on' if ph else 'off'} | {_pct(s['nonuseful_share_bps'])} "
+                       f"| {_pct(s['honest_release_bps'])} | {_pct(s['dealer_release_bps'])} "
+                       f"| {_pct(s['ring_release_bps'])} |")
+
+    out += ["", "### Cost of collusion", "",
+            "| attack | persons | k | mint base | compute spent | mint gained "
+            "| mint / compute cost | profit after compute |",
+            "|---|---|---|---|---|---|---|---|"]
+    for label, kw in (("self-dealer with 5 sybil owners", dict(dealers=1)),
+                      ("colluding pair", dict(rings=1)),
+                      ("colluding ring of 4", dict(rings=1, ring_size=4, k=3))):
+        for mb in ("escrow", "metered"):
+            q = replace(base, **kw, mint_base=mb)
+            s = run(q)["summary"]
+            out.append(f"| {label} | {s['attacker_persons']} | {q.k} | {mb} "
+                       f"| {s['attack_compute_cost']:.3e} | {s['attack_gain']:.3e} "
+                       f"| {_x(s['attack_gain'], s['attack_compute_cost'])} "
+                       f"| {s['attack_profit']:.3e} |")
+    out.append(f"\nAmounts in PLS-wei; compute is valued at {base.compute_cost} PLS-wei per unit. "
+               f"An honest worker earns {base.price} (escrow) + "
+               f"{base.price * base.rate_num // base.rate_den} (mint) per unit, "
+               f"{_x(base.price + base.price * base.rate_num // base.rate_den, base.compute_cost)} "
+               "its compute cost.")
+
+    out += ["", "### Attester participation (honest economy)", "",
+            "| re-execution | attester fee (share of mint) | altruism | honest released | fees paid |",
+            "|---|---|---|---|---|"]
+    for reexec, fee, alt in ((BPS, 0, 3_000), (BPS, 0, 0), (BPS, 200, 0), (BPS, 1_000, 0),
+                             (500, 200, 0), (500, 1_000, 0)):
+        s = run(replace(base, reexec_bps=reexec, attester_fee_bps=fee, altruism_bps=alt))["summary"]
+        out.append(f"| {_pct(reexec)} | {_pct(fee)} | {_pct(alt)} | {_pct(s['honest_release_bps'])} "
+                   f"| {s['fees_paid']} |")
+
+    out += ["", "### Attester fees captured by sybil owners "
+            "(metered mint, committee, k=1, fee 10%, 5% re-execution)", "",
+            "| personhood | fees to the self-dealer's attesters |", "|---|---|"]
+    for ph in (False, True):
+        s = run(replace(base, dealers=1, selection="committee", attester_fee_bps=1_000,
+                        reexec_bps=500, mint_base="metered", personhood=ph))["summary"]
+        out.append(f"| {'on' if ph else 'off'} | {_pct(s['fees_to_attackers_bps'])} |")
+
+    n = 7
+    out += ["", f"### Witness quorum (n = {n} witnesses per receiver)", "",
+            "| quorum q | corrupt witnesses for a double spend: same set / half overlap / disjoint "
+            "| corrupt witnesses for credit that does not exist | confirms with 10% of witnesses offline |",
+            "|---|---|---|---|"]
+    for q in (1, n // 2 + 1, bft_quorum(n), n):
+        ds = " / ".join(str(min_corrupt_double_spend(n, q, ov)) for ov in (n, (n + 1) // 2, 0))
+        out.append(f"| {q} | {ds} | {q} | {_pct(int(confirm_probability(n, q, 1_000) * BPS))} |")
+
+    out += ["", "### Standing bonus versus the escrow bound", "",
+            "| rate | escrow | mint at par | mint at full standing (+25%) |", "|---|---|---|---|"]
+    for rn, rd in ((1, 2), (4, 5), (1, 1)):
+        out.append(f"| {rn}/{rd} | 1000 | {standing_reward(1000, BPS, rate_num=rn, rate_den=rd)} "
+                   f"| {standing_reward(1000, 12_500, rate_num=rn, rate_den=rd)} |")
+    return "\n".join(out)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--seed", type=int, default=400)
+    ap.add_argument("--epochs", type=int, default=52)
+    ap.add_argument("--scenario", choices=sorted(SCENARIOS), help="run one scenario")
+    ap.add_argument("--json", action="store_true", help="emit JSON instead of markdown")
+    args = ap.parse_args(argv)
+    if args.scenario:
+        res = run(Params(seed=args.seed, epochs=args.epochs, **SCENARIOS[args.scenario]))
+        print(json.dumps(res, sort_keys=True) if args.json else json.dumps(res["summary"], indent=2))
+        return 0
+    if args.json:
+        base = Params(seed=args.seed, epochs=args.epochs)
+        print(json.dumps({n: run(replace(base, **kw)) for n, kw in SCENARIOS.items()},
+                         sort_keys=True))
+        return 0
+    print(report(args.seed, args.epochs))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
