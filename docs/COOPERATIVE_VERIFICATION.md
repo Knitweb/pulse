@@ -195,6 +195,20 @@ and peers take shares as `attestation` messages, as the daemon does.
   (`tests/devnet/test_devnet_coop.py`). `tests/interop/test_fabric_coop.py` runs five nodes, all
   in the committee, one of them silent.
 
+Measured on the devnet with the beacon and peer sessions (#443), two runs, per node:
+
+| per node | coop off | coop on, with the beacon |
+|---|---|---|
+| record signature checks (incl. batches and beacon shares) | 452 | 231 – 255 (51 – 56 %) |
+| ECDSA verifications + ECDH of the process | 481 | 264 – 286 (55 – 59 %) |
+| all records everywhere after | 12 – 20 s | 25 – 71 s |
+
+- **Record checks.** They stay near `r/N + s` (about 160).
+- **Share cost.** Each node checks one share per committee member and epoch, also in epochs without
+  records: about 55 of the checks above in this short run.
+- **Latency.** Records wait two epochs more for the beacon. The 71 s was one slow run; the stats
+  `beacons`, `beacons_late` and `beacons_void` count how each beacon ended.
+
 ## Using a record before it is final
 
 `UsePolicy(sampled_limit, max_risk_ppm).allows(status, amount)` is the opt-in rule:
@@ -396,5 +410,7 @@ the record path: 200 against 481 without coop (42 %), and against 1693 before bo
   committee.
 - **Clocks.** Fabric epochs come from each node's wall clock. A node whose clock is off by more
   than an epoch stamps other epochs and checks those records itself.
+- **Idle shares.** A share is checked even when no record waits for its epochs. The next step is
+  to check a share only when the beacon of its commit or reveal epoch places a record.
 - **Signed rejections.** A signed "rejected" batch would spare the other nodes the check of a bad
   record that nobody attests. A false rejection is provable from the valid envelope.

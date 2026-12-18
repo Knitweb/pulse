@@ -343,7 +343,8 @@ class CoopVerifier:
     hook fires once per key), else to ``on_slash``. ``epoch`` is the current epoch; the caller
     advances it. ``stats`` counts the work: ``cids`` recomputed, ``record_checks`` (full checks),
     ``batch_checks`` (batch signatures), ``evidence_checks`` (two signatures each),
-    ``share_checks`` (beacon shares) and ``signs``.
+    ``share_checks`` (beacon shares), ``signs``, and how beacons ended: ``beacons`` (every member
+    revealed), ``beacons_late`` (made at the deadline) and ``beacons_void``.
 
     ``committee`` (default None: slots from the CID alone, as in #423) turns on the beacon: the
     keys whose secrets make it (see :meth:`share`). ``beacon_quorum`` is how many of them must
@@ -705,8 +706,10 @@ class CoopVerifier:
         if deadline and not enough:
             self._commits.pop(epoch, None)
             self._reveals.pop(epoch, None)
+            self.stats["beacons_void"] += 1
         if not enough:
             return
+        self.stats["beacons_late" if deadline else "beacons"] += 1
         material = b"".join(b"%s=%s;" % (k.encode(), reveals[k].encode())
                             for k in sorted(reveals))
         beacon = hashlib.sha256(b"knitweb-coop-beacon:v1|%d|" % epoch + material).digest()

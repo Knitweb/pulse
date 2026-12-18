@@ -89,5 +89,5 @@ def test_coop_cuts_ecdsa_checks_per_node(tmp_path):
     assert off["held"] >= total and on["held"] >= total
     for status in on["status"].values():
         assert status["fabric"]["parked"] == 0
-    assert mean(4) < mean(3) * 0.6       # r/N + s = 35 %, plus batches
+    assert mean(4) < mean(3) * 0.7       # r/N + s = 35 %, plus batches and beacon shares
     assert mean(2) < mean(1)
