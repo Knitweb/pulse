@@ -143,6 +143,10 @@ class DebitWitness:
     network: int = MAINNET
     pub: str = field(init=False)
     address: str = field(init=False)
+    # Keys whose PLS is burned on exposure (:mod:`knitweb.ledger.lock`): no debit from them is
+    # attested, and what they hold counts as burned, not circulating.
+    frozen: set = field(init=False, default_factory=set)
+    funded: int = field(init=False, default=0)   # PLS-wei credited by :meth:`fund`
 
     def __post_init__(self) -> None:
         self.pub = crypto.public_from_private(self.priv)
@@ -156,6 +160,7 @@ class DebitWitness:
     def fund(self, pub: str, symbol: str, amount: int) -> None:
         """Credit ``pub`` in this witness's view (an allocation it accepts from elsewhere)."""
         self._balances[pub] = blob.credit(self._balances.get(pub, {}), symbol, amount)
+        self.funded += amount
 
     def balance(self, pub: str, symbol: str = "PLS") -> int:
         return blob.balance_of(self._balances.get(pub, {}), symbol)
@@ -169,24 +174,61 @@ class DebitWitness:
         ok, reason = kw.validate_knit(knit, self.network)
         if not ok:
             raise FinalityError(f"invalid knit: {reason}")
-        slot = (knit.from_pub, knit.network, knit.from_nonce)
+        return self.debit(knit.from_pub, knit.network, knit.from_nonce, knit.id, knit.symbol,
+                          knit.amount, to_pub=knit.to_pub)
+
+    def debit(
+        self,
+        from_pub: str,
+        network: int,
+        from_nonce: int,
+        subject: str,
+        symbol: str,
+        amount: int,
+        *,
+        to_pub: str | None = None,
+    ) -> DebitAttestation:
+        """Debit one sender nonce in this view and sign the ``knit-debit`` record for ``subject``.
+
+        ``subject`` is the CID of what consumes the nonce: a Knit (credited to ``to_pub``) or a
+        lock (``to_pub=None``: the amount leaves the balances, :mod:`knitweb.ledger.lock`). One
+        record shape for both, so a Knit and a lock signed for the same nonce are a double debit.
+        The caller checks the signatures. Re-attesting the same subject returns the same
+        attestation; another subject for an attested nonce, a nonce that is not the sender's
+        next one, a frozen sender or a balance that does not cover the amount is refused.
+        """
+        if from_pub in self.frozen:
+            raise FinalityError("the sender's key is exposed: its PLS is burned")
+        slot = (from_pub, network, from_nonce)
         previous = self._attested.get(slot)
         if previous is not None:
-            if previous.record["knit"] == knit.id:
+            if previous.record["knit"] == subject:
                 return previous
             raise FinalityError("another knit was already attested for this sender nonce")
-        if knit.from_nonce != self._nonces.get(knit.from_pub, 0):
+        if from_nonce != self._nonces.get(from_pub, 0):
             raise FinalityError("knit nonce is not the sender's next nonce")
         try:
-            sender_after = blob.debit(self._balances.get(knit.from_pub, {}), knit.symbol, knit.amount)
+            sender_after = blob.debit(self._balances.get(from_pub, {}), symbol, amount)
         except ValueError as exc:
             raise FinalityError(str(exc)) from None
-        self._balances[knit.from_pub] = sender_after
-        self._balances[knit.to_pub] = blob.credit(
-            self._balances.get(knit.to_pub, {}), knit.symbol, knit.amount
-        )
-        self._nonces[knit.from_pub] = knit.from_nonce + 1
-        record = debit_record(knit, self.address)
+        self._balances[from_pub] = sender_after
+        if to_pub is not None:
+            self._balances[to_pub] = blob.credit(self._balances.get(to_pub, {}), symbol, amount)
+        self._nonces[from_pub] = from_nonce + 1
+        record = {"kind": DEBIT_KIND, "knit": subject, "from": from_pub, "network": network,
+                  "from_nonce": from_nonce, "witness": self.address}
         att = DebitAttestation(record, self.pub, crypto.sign(self.priv, canonical.encode(record)))
         self._attested[slot] = att
         return att
+
+    def unlock(self, pub: str, symbol: str, amount: int) -> None:
+        """Credit PLS that leaves a lock back to its owner (:mod:`knitweb.ledger.lock`).
+
+        Unlike :meth:`fund` this is not new supply: the amount was debited by the lock.
+        """
+        self._balances[pub] = blob.credit(self._balances.get(pub, {}), symbol, amount)
+
+    def total(self, symbol: str = "PLS", *, frozen: bool | None = None) -> int:
+        """Sum of the balances in this view: all, or only of frozen (``True``) or other keys."""
+        return sum(blob.balance_of(bal, symbol) for pub, bal in self._balances.items()
+                   if frozen is None or (pub in self.frozen) == frozen)

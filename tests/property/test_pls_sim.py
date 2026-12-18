@@ -157,3 +157,14 @@ def test_self_dealing_loop_matches_the_real_treasury():
                            attack_jobs=1, attacker_capital=capital))
     s.run()
     assert real == s.circulating() == 57_654
+
+
+@pytest.mark.property
+def test_attester_bond_rows():
+    min_attester_bond, BPS = sim.min_attester_bond, sim.BPS
+    assert min_attester_bond(500, BPS) == 500
+    assert min_attester_bond(500, 500) == 10_000
+    assert min_attester_bond(1, 3) == 3_334  # rounded up
+    rep = sim.report(epochs=4)
+    assert "### Attester bond (R4b)" in rep
+    assert "| the whole mint, to an accomplice (5000) | 0 | 5000 | 10000 | 100000 |" in rep
