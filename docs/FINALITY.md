@@ -1,8 +1,10 @@
 # Finality gadget: checkpoints, finalisation and slashable votes
 
 Code: `src/knitweb/fabric/checkpoint.py` (gadget), `src/knitweb/fabric/equivocation.py`
-(evidence), `src/knitweb/p2p/node.py` (wire). Tests: `tests/property/test_finality_gadget.py`,
-`tests/interop/test_p2p_finality.py`. Issue #403, part of #400.
+(evidence), `src/knitweb/p2p/node.py` (wire), `src/knitweb/p2p/checkpoint_duty.py` and
+`src/knitweb/app/cli.py` (daemon). Tests: `tests/property/test_finality_gadget.py`,
+`tests/property/test_checkpoint_daemon.py`, `tests/interop/test_p2p_finality.py`,
+`tests/interop/test_daemon_checkpoints.py`. Issues #403 and #417, part of #400.
 
 The witness quorum of #386 confirms one received Knit at a time. The finality gadget adds
 checkpoints that witnesses vote on. A finalised checkpoint cannot be reverted unless a third of
@@ -148,6 +150,25 @@ with random declarations.
 - `add_evidence` accepts records gossiped from elsewhere. It accepts them only for this web and
   for a key in a known witness set.
 
+**Double debit.** The same record carries a third offence, `double-debit`: two `knit-debit`
+attestations by one witness for the same `(from, network, from_nonce)` that name different
+Knits.
+
+- An honest `DebitWitness` attests at most one Knit per sender nonce, so an honest key is never
+  reported. A vote paired with a debit is never an offence.
+- A node with a gadget checks each incoming debit attestation before it looks for the pending
+  Knit, because the conflicting twin usually names a Knit the node does not hold
+  (`FinalityGadget.observe_debit`).
+  - It indexes the first attestation per `(witness, from, network, from_nonce)`, but only for
+    slots of Knits it holds pending. The index is never pruned, so it grows with the received
+    Knits, as the braid does. In return, a twin that arrives after the Knit was confirmed is
+    still caught.
+  - A conflicting attestation is answered with status `slashable` and does not count toward the
+    quorum.
+- The evidence takes the same path as a double vote: `slashing-evidence`, `add_evidence` and
+  `on_slash`.
+- Until the removal is finalised, the key still counts for other Knits.
+
 A slashed key faces two consequences:
 
 1. **Removal from the witness set.** `FinalityGadget.propose(parent, state)` builds the next
@@ -157,6 +178,10 @@ A slashed key faces two consequences:
 2. **Penalty hook.** `on_slash(evidence)` is called once per key, when its first evidence
    verifies. This is the place for a PLS penalty. The economics are escrow and release by
    independent attestation, with no cap. This module only calls the hook.
+   - `evidence` is always a `VoteSlashing`.
+   - `evidence.offence` is `double-vote`, `surround-vote` or `double-debit`; a penalty (such as
+     the attester bond of #412) can switch on it.
+   - `evidence.offender` is the witness key.
 
 ## Credits
 
@@ -182,16 +207,59 @@ that is the light-client item of #400.
   - The reply is `slashing-ack`, or the error `unverified-evidence`.
   - A node without a gadget answers both messages with `unknown-subject`.
 
+## Daemon
+
+`pulse node` runs the gadget when it is enabled. It is off by default, so a daemon behaves as
+before.
+
+| Flag | Environment variable | Default | Effect |
+|---|---|---|---|
+| `--checkpoints` | `PULSE_CHECKPOINTS` (`1`/`0`, `true`/`false`, `yes`/`no`, `on`/`off`) | off | Run the finality gadget. |
+| `--checkpoint-genesis-ms MS` | `PULSE_CHECKPOINT_GENESIS_MS` | none | Genesis time in ms, shared by all daemons of the web. Required with `--checkpoints`. |
+| `--epoch-ms MS` | `PULSE_EPOCH_MS` | 60000 | Epoch length. |
+| `--checkpoint-peer ADDR` (repeatable) | `PULSE_CHECKPOINT_PEERS` (comma-separated) | none | `HOST:PORT` or a peer URI that receives this daemon's votes and slashing evidence. |
+
+- **Witness set.** The gadget's initial set is `--witness` with `--witness-quorum`, the same set
+  that confirms received Knits. There is no second key list: with a gadget, `account.finality`
+  follows the set of the latest finalised checkpoint.
+- **Shared genesis and epochs.** The genesis checkpoint commits to the web id, the witness set,
+  the quorum, the genesis time and the epoch length. The epoch of a time is
+  `(now_ms − genesis_ms) // epoch_ms`. Daemons with the same configuration therefore agree on
+  both without coordinating.
+- **Each epoch** (`CheckpointDuty.tick`):
+  1. The daemon gossips evidence that a peer has not acknowledged yet. Every daemon does this,
+     witness or not, so a receiving daemon that catches a double debit tells the witnesses.
+  2. If its wallet key is a witness, the daemon rebuilds the epoch's checkpoint with `propose()`
+     from the latest justified checkpoint. It never builds on its own earlier proposal, so
+     daemons that briefly held different evidence converge again.
+  3. It votes from the highest justified ancestor. It sends each peer every vote of its own
+     that the peer has not acknowledged and whose target is not finalised yet, with the
+     checkpoint records above its latest finalised checkpoint.
+
+  Each send has a timeout. A failed send is retried next epoch, so a peer that missed a vote
+  still justifies that epoch, and one dead peer does not stall the loop.
+- **State.** By default an epoch's `state` is a marker without payload (`epoch_state`), the
+  same on every daemon. `run_node(checkpoint_state=…)` can supply a real head.
+- **Slashing protection.** The witness's last `(source epoch, target epoch)` is written to
+  `<wallet>.checkpoint` before a vote leaves. After a restart the daemon refuses any vote that
+  could be slashable: it votes again only once a source at or above the stored one is justified
+  in its view.
+- **Hooks.** `run_node(on_slash=…)` is passed to the gadget unchanged.
+
 ## Limits
 
 - The gadget does not choose an epoch's `state`. Witnesses must agree on it, for example the
   head of a feed they all replicate.
-- The daemon (`pulse node`) has no epoch timer or flags for the gadget yet.
+- A restarted or late daemon does not sync past checkpoints. Its gadget starts from genesis
+  and does not store votes, so it cannot justify recent checkpoints again. Its slashing
+  protection keeps it from signing slashable votes, but it stays an observer. Checkpoint sync
+  belongs to the snapshot and fast-sync item of #400.
+- After a restart, evidence is gone and `account.finality` falls back to the configured
+  `--witness` set, including keys that were removed before the restart. Dropping such a key
+  from `--witness` does not help either, because the genesis commits to the set.
+- The default epoch `state` carries no payload yet.
 - Removing a slashed key relies on the next checkpoint being built with `propose()`.
   `cast_checkpoint_vote` votes for any target, including one that keeps the key. Nodes that
   hold different evidence propose different checkpoints, so an epoch may not be justified
   until the evidence has spread.
-- Votes, evidence and the `CheckpointWitness` memory live in memory. A witness that restarts
-  without its memory could sign a slashable vote.
-- Conflicting `knit-debit` attestations are not slashable evidence yet. Credit safety still
-  rests on quorum intersection (#386).
+- Votes, evidence and the debit index live in memory. Only the witness's last vote persists.

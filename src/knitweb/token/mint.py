@@ -259,8 +259,8 @@ def committee_seed(issuance_cid: str, checkpoint: str | None = None) -> bytes:
     Anyone with the same inputs recomputes it. The issuance CID alone can be ground: the
     worker chooses the timestamp and the asset, so it can try issuances until the draw suits
     it. A ``checkpoint`` CID finalised after the issuance (``fabric.checkpoint``) cannot be
-    known when the issuance is made; the daemon passes none until the finality gadget is wired
-    into ``pulse node``.
+    known when the issuance is made. ``app.cli.complete_job`` still draws at escrow time and
+    passes none; drawing at the first checkpoint finalised after the escrow is a follow-up.
     """
     if not isinstance(issuance_cid, str) or not issuance_cid:
         raise ValueError("issuance_cid must be a non-empty str")

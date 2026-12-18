@@ -159,6 +159,8 @@ class AsyncioP2PNode(BaseNode):
         # A ``fabric.checkpoint.FinalityGadget`` fed by ``checkpoint-vote`` attestations (None:
         # this node tracks no checkpoints). With one, the account's witness set follows it.
         self.gadget = gadget
+        # Daemons that receive this node's checkpoint votes and slashing evidence.
+        self.checkpoint_peers: list[PeerAddress] = []
         # This node's signed ``node-profile`` and its owner's ``node-delegation``
         # (:mod:`knitweb.p2p.owner`), sent along with the attestations it pushes.
         self.profile: dict | None = None
@@ -849,6 +851,8 @@ class AsyncioP2PNode(BaseNode):
     def _keep_debit_attestation(self, att: Attestation) -> dict:
         knit_id = att.record.get("knit")
         account = self.account
+        if self._double_debit(att):
+            return {"kind": "attestation-ack", "subject": knit_id, "status": "slashable"}
         knit = None
         if account is not None and isinstance(knit_id, str):
             knit = account.pending.get(knit_id)
@@ -889,6 +893,21 @@ class AsyncioP2PNode(BaseNode):
 
     # -- checkpoints and finality -----------------------------------------
 
+    def _double_debit(self, att: Attestation) -> bool:
+        """True iff ``att`` and an earlier debit attestation of its witness are a double debit.
+
+        Runs before the pending check, because the conflicting twin usually names a Knit this
+        node does not hold. Only slots of Knits held pending here are indexed. The evidence
+        goes to the gadget (and its ``on_slash`` hook); the attestation does not count.
+        """
+        gadget, account = self.gadget, self.account
+        if gadget is None or account is None:
+            return False
+        rec = att.record
+        slot = (rec.get("from"), rec.get("network"), rec.get("from_nonce"))
+        held = any((k.from_pub, k.network, k.from_nonce) == slot for k in account.pending.values())
+        return gadget.observe_debit(att, index=held, reporter=self._reporter_id) is not None
+
     def _sync_witness_policy(self) -> None:
         """Count received debits against the witness set of the latest finalised checkpoint."""
         if self.gadget is not None and self.account is not None:
@@ -920,7 +939,8 @@ class AsyncioP2PNode(BaseNode):
         """Vote for ``target`` from its highest justified ancestor and push the vote to ``peers``.
 
         This is one epoch's step for a witness: the vote is checked by ``witness``'s slashing
-        protection, counted locally, then sent with the target record to each peer.
+        protection, counted locally, then sent to each peer with the checkpoint records above
+        this node's latest finalised checkpoint, so a peer that is one epoch behind can place it.
         """
         gadget = self.gadget
         if gadget is None:
@@ -929,8 +949,9 @@ class AsyncioP2PNode(BaseNode):
         vote = witness.vote(gadget.source_for(target), target)
         gadget.add_vote(vote, reporter=self._reporter_id)
         self._sync_witness_policy()
+        chain = gadget.path(target, gadget.last_finalised)
         for peer in peers:
-            await self.send_attestation(peer, vote, checkpoints=[target])
+            await self.send_attestation(peer, vote, checkpoints=chain)
         return vote
 
     async def gossip_slashing_evidence(self, peer: PeerAddress, evidence: VoteSlashing) -> bool:

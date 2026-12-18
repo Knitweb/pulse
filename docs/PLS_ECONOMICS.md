@@ -113,7 +113,7 @@ Same-owner jobs still earn, there is no cap per owner, and the payout still need
 
 **Limits.**
 
-- **The seed can be ground.** The worker chooses the timestamp and the asset, so it can try issuances until the draw suits it: with k=1, until a partner is drawn. `committee_seed(issuance_cid, checkpoint)` accepts a checkpoint finalised after the issuance, which cannot be ground. It is not used until the finality gadget is wired into `pulse node`.
+- **The seed can be ground.** The worker chooses the timestamp and the asset, so it can try issuances until the draw suits it: with k=1, until a partner is drawn. `committee_seed(issuance_cid, checkpoint)` accepts a checkpoint finalised after the issuance, which cannot be ground. `pulse node --checkpoints` runs the gadget since #419, but the daemon still draws at escrow time, from the issuance CID. Drawing at the first checkpoint finalised after the escrow is a follow-up.
 - **The pool is what the worker's node knows.** That is the persons it learned from earlier attestations and its consumers. A node that has met fewer than k persons cannot have its rewards released in committee mode. Others can check a committee only once R2 publishes the pool and the seed.
 - **The worker's node enforces it.** A modified node skips both rules until issuance is checked outside it (R2, #410). The measured effect holds for nodes that run unmodified code.
 - **Revocation is not checked.** A revoked anchor keeps resolving until it expires. `personhood.revocation` has the check, but no status commitment is configured for PLS yet.
