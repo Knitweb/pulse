@@ -1,12 +1,22 @@
-"""RelayPool: multi-relay fanout, failover, and health tracking."""
+"""RelayPool: fanout, failover on error or timeout, backoff, de-duplication (#275).
+
+Every relay here is an in-process stub with the ``api/relay`` mailbox contract,
+keyed by base URL. No test reaches a live relay. A stub relay is ``up``,
+``down`` (every call fails, like a relay whose database login fails and that
+answers 500) or ``hung`` (accepts frames, delivers nothing).
+"""
 
 from __future__ import annotations
 
 import asyncio
+import base64
 
 import pytest
 
+from knitweb.p2p import relay as relay_mod
 from knitweb.p2p.relay import (
+    _BACKOFF_S,
+    DEFAULT_FANOUT,
     HttpPoster,
     RelayError,
     RelayPool,
@@ -16,167 +26,240 @@ from knitweb.p2p.transport import PeerAddress
 from knitweb.p2p.wire import write_frame_bytes
 
 
-def run(coro):
-    return asyncio.run(coro)
+@pytest.fixture(autouse=True)
+def _fast_polling(monkeypatch):
+    monkeypatch.setattr(relay_mod, "_POLL_INTERVAL_S", 0.01)
 
 
-# ---------------------------------------------------------------------------
-# Fake poster that can succeed or fail on demand
-# ---------------------------------------------------------------------------
+class StubRelays(HttpPoster):
+    """In-process mailbox relays keyed by base URL."""
 
-
-class _FakeStore:
-    """Shared in-memory mailbox store for fake relay transports."""
-
-    def __init__(self):
-        self._queues: dict[str, asyncio.Queue] = {}
-
-    def queue(self, mailbox: str) -> asyncio.Queue:
-        if mailbox not in self._queues:
-            self._queues[mailbox] = asyncio.Queue()
-        return self._queues[mailbox]
-
-
-class _FakePoster(HttpPoster):
-    """Injectable poster that routes messages through an in-memory _FakeStore."""
-
-    def __init__(self, store: _FakeStore, *, fail: bool = False):
-        self._store = store
-        self._fail = fail
+    def __init__(self, **modes: str) -> None:
+        super().__init__()
+        self.modes = {f"http://{host}": mode for host, mode in modes.items()}
+        self.boxes: dict[tuple[str, str], list[dict]] = {}
+        self.sends: list[tuple[str, str]] = []  # (relay, mailbox) of every accepted send
 
     async def post(self, url: str, payload: dict) -> dict:
-        if self._fail:
-            raise RelayError("fake relay failure")
-        if url.endswith("/api/relay/send"):
-            mailbox = payload["mailbox"]
-            await self._store.queue(mailbox).put(payload)
+        base, _, endpoint = url.partition("/api/relay/")
+        mode = self.modes.get(base, "up")
+        if mode == "down":
+            raise RelayError(f"relay POST {url} failed: HTTP Error 500")
+        key = (base, payload["mailbox"])
+        if endpoint == "send":
+            self.sends.append(key)
+            if mode == "up":
+                self.boxes.setdefault(key, []).append(
+                    {"rid": payload.get("rid"), "frame": payload["frame"]}
+                )
             return {"ok": True}
-        if url.endswith("/api/relay/fetch"):
-            mailbox = payload["mailbox"]
-            q = self._store.queue(mailbox)
-            try:
-                item = q.get_nowait()
-                return {"messages": [item]}
-            except asyncio.QueueEmpty:
-                return {"messages": []}
-        raise RelayError(f"unknown url {url}")
+        if endpoint == "fetch":
+            return {"messages": self.boxes.pop(key, [])}
+        raise AssertionError(f"unexpected relay url {url}")
 
 
-def _make_relay(store: _FakeStore, *, fail: bool = False, base_url: str = "http://relay1") -> RelayTransport:
-    return RelayTransport(
-        base_url=base_url,
-        mailbox="my_mailbox",
-        poster=_FakePoster(store, fail=fail),
-    )
+class Clock:
+    def __init__(self) -> None:
+        self.now = 1000
+
+    def __call__(self) -> int:
+        return self.now
 
 
-# ---------------------------------------------------------------------------
-# Tests
-# ---------------------------------------------------------------------------
+def _pool(stub, hosts, *, mailbox, **kwargs) -> RelayPool:
+    return RelayPool.from_urls([f"http://{h}" for h in hosts], mailbox=mailbox,
+                               poster=stub, **kwargs)
 
 
-@pytest.mark.property
-def test_relay_pool_empty_raises():
+def _peer(mailbox="srv", base_url="http://r1") -> PeerAddress:
+    return PeerAddress(transport="relay", params={"mailbox": mailbox, "base_url": base_url})
+
+
+async def _serve(stub, hosts, calls):
+    """A responder pool on ``hosts`` (mailbox ``srv``) that records every request."""
+    server = _pool(stub, hosts, mailbox="srv")
+
+    async def handler(request):
+        calls.append(request["n"])
+        return {"kind": "pong", "n": request["n"]}
+
+    await server.listen(handler)
+    return server
+
+
+def test_empty_pool_and_bad_fanout_raise():
     with pytest.raises(ValueError, match="at least one"):
         RelayPool([])
+    with pytest.raises(ValueError, match="fanout"):
+        RelayPool.from_urls(["http://r1"], fanout=0)
+    assert isinstance(_BACKOFF_S, int) and _BACKOFF_S > 0
+    assert DEFAULT_FANOUT == 2
 
 
-@pytest.mark.property
-def test_relay_pool_dial_succeeds_when_one_relay_works():
-    """Pool dials succeed if at least one relay responds."""
-    store = _FakeStore()
-    good = _make_relay(store, base_url="http://good")
-    bad = _make_relay(store, fail=True, base_url="http://bad")
-    pool = RelayPool([bad, good])
+def test_fanout_succeeds_when_any_relay_responds():
+    async def scenario():
+        stub, calls = StubRelays(r1="down"), []
+        server = await _serve(stub, ["r1", "r2"], calls)
+        client = _pool(stub, ["r1", "r2"], mailbox="cli")
+        try:
+            assert await client.dial(_peer(), {"kind": "ping", "n": 1}) == {"kind": "pong", "n": 1}
+            assert not client._is_healthy(client.relays[0])  # r1 failed: backoff
+            assert client._is_healthy(client.relays[1])
+        finally:
+            await client.close()
+            await server.close()
+        assert calls == [1]
 
-    async def _run():
-        peer_mailbox = "peer_mb"
-        peer = PeerAddress(transport="relay", params={"mailbox": peer_mailbox})
-
-        # Seed a reply in the good relay's store so dial can complete
-        reply_frame = write_frame_bytes({"_relay_rid": 1, "ok": True})
-        import base64
-        encoded = base64.b64encode(reply_frame).decode("ascii")
-        await store.queue("my_mailbox").put({"frame": encoded})
-
-        # Can't do a full round-trip easily without a server, so just verify
-        # that the pool instantiates correctly and that close() works
-        await pool.close()
-
-    run(_run())
+    asyncio.run(scenario())
 
 
-@pytest.mark.property
-def test_relay_pool_close_closes_all_relays():
-    """close() on the pool calls close() on each relay."""
-    store = _FakeStore()
-    r1 = _make_relay(store, base_url="http://r1")
-    r2 = _make_relay(store, base_url="http://r2")
-    pool = RelayPool([r1, r2])
+def test_failover_to_next_relay_when_primary_is_down():
+    async def scenario():
+        stub, calls = StubRelays(r1="down"), []
+        server = await _serve(stub, ["r1", "r2"], calls)
+        client = _pool(stub, ["r1", "r2"], mailbox="cli", fanout=1)
+        try:
+            assert (await client.dial(_peer(), {"kind": "ping", "n": 1}))["n"] == 1
+            assert ("http://r2", "srv") in stub.sends
+            # r1 is in backoff now: the next dial goes to r2 without trying r1 first.
+            stub.sends.clear()
+            assert (await client.dial(_peer(), {"kind": "ping", "n": 2}))["n"] == 2
+            assert ("http://r1", "srv") not in stub.sends
+        finally:
+            await client.close()
+            await server.close()
+        assert calls == [1, 2]
 
-    async def _run():
-        # Start poll tasks
-        await r1.listen(lambda req: {"pong": True})
-        await r2.listen(lambda req: {"pong": True})
-        await pool.close()
-        # After close, poll tasks are cancelled
-        assert r1._poll_task is None or r1._poll_task.done()
-        assert r2._poll_task is None or r2._poll_task.done()
-
-    run(_run())
-
-
-@pytest.mark.property
-def test_relay_pool_listen_starts_all_pollers():
-    """listen() activates polling on every relay in the pool."""
-    store = _FakeStore()
-    r1 = _make_relay(store, base_url="http://r1")
-    r2 = _make_relay(store, base_url="http://r2")
-    pool = RelayPool([r1, r2])
-
-    async def _run():
-        await pool.listen(lambda req: {"pong": True})
-        assert r1._poll_task is not None
-        assert r2._poll_task is not None
-        await pool.close()
-
-    run(_run())
+    asyncio.run(scenario())
 
 
-@pytest.mark.property
-def test_relay_pool_marks_failed_relay_unhealthy():
-    """A relay that raises RelayError during dial is marked unhealthy."""
-    store = _FakeStore()
-    bad = _make_relay(store, fail=True, base_url="http://bad")
-    pool = RelayPool([bad])
+def test_failover_to_next_relay_when_primary_times_out():
+    async def scenario():
+        stub, calls = StubRelays(r1="hung"), []
+        server = await _serve(stub, ["r1", "r2"], calls)
+        client = _pool(stub, ["r1", "r2"], mailbox="cli", fanout=1, timeout_s=0.2)
+        try:
+            assert (await client.dial(_peer(), {"kind": "ping", "n": 1}))["n"] == 1
+            assert not client._is_healthy(client.relays[0])
+        finally:
+            await client.close()
+            await server.close()
+        assert calls == [1]
 
-    # bad is initially healthy
-    assert pool._is_healthy(bad)
-
-    pool._mark_unhealthy(bad)
-    assert not pool._is_healthy(bad)
-    assert bad.base_url in pool._unhealthy_until
-
-
-@pytest.mark.property
-def test_relay_pool_backoff_is_integer_seconds():
-    """The backoff constant _BACKOFF_S is an integer."""
-    from knitweb.p2p.relay import _BACKOFF_S
-    assert isinstance(_BACKOFF_S, int)
-    assert _BACKOFF_S > 0
+    asyncio.run(scenario())
 
 
-@pytest.mark.property
-def test_relay_pool_all_fail_raises_relay_error():
-    """dial() raises RelayError when all relays fail (no healthy path)."""
-    store = _FakeStore()
-    bad1 = _make_relay(store, fail=True, base_url="http://bad1")
-    bad2 = _make_relay(store, fail=True, base_url="http://bad2")
-    pool = RelayPool([bad1, bad2])
+def test_dedup_request_delivered_by_two_relays():
+    """Both relays deliver the fanned-out request (same rid); the handler runs once."""
 
-    async def _run():
-        peer = PeerAddress(transport="relay", params={"mailbox": "target"})
-        with pytest.raises(RelayError):
-            await pool.dial(peer, {"hello": "world"})
+    async def scenario():
+        stub, calls = StubRelays(), []
+        server = await _serve(stub, ["r1", "r2"], calls)
+        client = _pool(stub, ["r1", "r2"], mailbox="cli")
+        try:
+            assert (await client.dial(_peer(), {"kind": "ping", "n": 7}))["n"] == 7
+            await asyncio.sleep(0.1)  # let the second copy arrive too
+        finally:
+            await client.close()
+            await server.close()
+        assert {("http://r1", "srv"), ("http://r2", "srv")} <= set(stub.sends)
+        assert calls == [7]
 
-    run(_run())
+    asyncio.run(scenario())
+
+
+def test_merge_inbound_from_two_relays():
+    """Requests arriving on different relays all reach the one handler."""
+
+    async def scenario():
+        stub, calls = StubRelays(), []
+        server = await _serve(stub, ["r1", "r2"], calls)
+        via_r1 = RelayTransport(base_url="http://r1", mailbox="a", poster=stub)
+        via_r2 = RelayTransport(base_url="http://r2", mailbox="b", poster=stub)
+        try:
+            replies = await asyncio.gather(
+                via_r1.dial(_peer(), {"kind": "ping", "n": 1}),
+                via_r2.dial(_peer(), {"kind": "ping", "n": 2}),
+            )
+        finally:
+            await via_r1.close()
+            await via_r2.close()
+            await server.close()
+        assert [r["n"] for r in replies] == [1, 2]
+        assert sorted(calls) == [1, 2]
+
+    asyncio.run(scenario())
+
+
+def test_backoff_restores_relay():
+    clock = Clock()
+    pool = RelayPool.from_urls(["http://r1", "http://r2"], clock=clock)
+    r1, r2 = pool.relays
+    pool._mark_unhealthy(r1)
+    assert pool._order(_peer()) == [r2, r1]  # in backoff: tried last, not dropped
+    clock.now += _BACKOFF_S - 1
+    assert not pool._is_healthy(r1)
+    clock.now += 1
+    assert pool._is_healthy(r1)
+    assert pool._order(_peer()) == [r1, r2]
+
+
+def test_relay_named_by_the_peer_address_goes_first():
+    async def scenario():
+        stub, calls = StubRelays(), []
+        server = await _serve(stub, ["r1", "r2"], calls)
+        client = _pool(stub, ["r1", "r2"], mailbox="cli", fanout=1)
+        try:
+            await client.dial(_peer(base_url="http://r2"), {"kind": "ping", "n": 1})
+        finally:
+            await client.close()
+            await server.close()
+        assert [s for s in stub.sends if s[1] == "srv"] == [("http://r2", "srv")]
+
+    asyncio.run(scenario())
+
+
+def test_all_relays_failing_raises_relay_error():
+    async def scenario():
+        stub = StubRelays(r1="down", r2="down", r3="down")
+        client = _pool(stub, ["r1", "r2", "r3"], mailbox="cli")
+        try:
+            with pytest.raises(RelayError, match="all 3 relays failed"):
+                await client.dial(_peer(), {"kind": "ping", "n": 1})
+        finally:
+            await client.close()
+        # every relay was tried: two in the first fanout, then failover to the third
+        assert all(not client._is_healthy(r) for r in client.relays)
+
+    asyncio.run(scenario())
+
+
+def test_single_url_pool_interoperates_with_a_plain_relay_transport():
+    async def scenario():
+        stub, calls = StubRelays(), []
+        server = await _serve(stub, ["r1"], calls)
+        plain = RelayTransport(base_url="http://r1", mailbox="cli", poster=stub)
+        try:
+            assert (await plain.dial(server.local_address(), {"kind": "ping", "n": 3}))["n"] == 3
+        finally:
+            await plain.close()
+            await server.close()
+        assert calls == [3]
+        assert server.tag == "relay"
+        assert server.local_address().uri() == "relay://srv@http://r1"
+
+    asyncio.run(scenario())
+
+
+def test_failed_reply_does_not_stop_the_listener():
+    async def scenario():
+        stub = StubRelays()
+        server = RelayTransport(base_url="http://r1", mailbox="srv", poster=stub)
+        await server.listen(lambda request: {"kind": "pong"})
+        stub.modes["http://r1"] = "down"  # the reply send will fail
+        frame = write_frame_bytes({"kind": "ping", "_relay_rid": 7, "_relay_reply_to": "cli"})
+        await server._dispatch({"frame": base64.b64encode(frame).decode("ascii")})
+        assert not server._poll_task.done()
+        await server.close()
+
+    asyncio.run(scenario())

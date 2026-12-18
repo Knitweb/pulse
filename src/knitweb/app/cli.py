@@ -44,6 +44,7 @@ from ..ledger.finality import FinalityPolicy
 from ..ledger.node import AccountNode
 from ..p2p.node import AsyncioP2PNode, PeerAddress
 from ..p2p.owner import did_key, profile_record
+from ..p2p.relay import HttpPoster, RelayPool
 from ..token.mint import Treasury
 
 __all__ = [
@@ -363,6 +364,10 @@ class NodeConfig:
     * ``delegation`` (``--delegation``, ``PULSE_DELEGATION``): path to an owner-signed
       ``node-delegation`` (JSON) for the wallet's key. The daemon then signs its node
       profile, so its work attestations carry its owner.
+    * ``relays`` (``--relay``, ``PULSE_RELAYS`` comma-separated): mailbox relay base URLs,
+      e.g. ``https://5mart.ml``. The daemon is then also reachable through them (a
+      :class:`~knitweb.p2p.relay.RelayPool`: fanout, failover, backoff) and dials
+      ``relay://`` peers through them. One URL works like a single relay.
 
     Invalid values raise ``ValueError`` here, so the daemon does not start with them.
     """
@@ -371,9 +376,14 @@ class NodeConfig:
     witness_quorum: int | None = None
     attestations_required: int = 1
     delegation: str | None = None
+    relays: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "witnesses", tuple(self.witnesses))
+        object.__setattr__(self, "relays", tuple(self.relays))
+        for url in self.relays:
+            if not url.startswith(("https://", "http://")):
+                raise ValueError(f"relay must be an http(s) base URL, got {url!r}")
         for key in self.witnesses:
             crypto.address(key)  # raises unless lowercase 33-byte compressed hex
         if self.witness_quorum is not None and not self.witnesses:
@@ -394,6 +404,9 @@ class NodeConfig:
             "witness_quorum": _env_int(environ, "PULSE_WITNESS_QUORUM"),
             "attestations_required": _env_int(environ, "PULSE_ATTESTATIONS_REQUIRED"),
             "delegation": environ.get("PULSE_DELEGATION") or None,
+            "relays": tuple(
+                u.strip() for u in environ.get("PULSE_RELAYS", "").split(",") if u.strip()
+            ),
         }
         values.update({k: v for k, v in flags.items() if v is not None})
         return cls(**{k: v for k, v in values.items() if v is not None})
@@ -461,6 +474,7 @@ async def run_node(
     autosave_poll_s: float = 2.0,
     config: NodeConfig | None = None,
     on_start=None,
+    relay_poster: HttpPoster | None = None,
 ) -> AsyncioP2PNode:
     """Run a node daemon: serve feed sync + accept incoming Knits until ``stop``.
 
@@ -474,7 +488,8 @@ async def run_node(
     that confirms received Knits, and the treasury that releases escrowed rewards on
     work attestations. Escrowed rewards persist in ``<wallet>.escrow`` and are loaded at
     start. ``on_start(p2p)`` is called once the node listens, before ``ready``; record a
-    finished job with :func:`complete_job`.
+    finished job with :func:`complete_job`. With ``config.relays`` the daemon also listens
+    on a relay pool next to TCP (``relay_poster`` lets tests use an in-process relay).
     """
     config = NodeConfig.from_env() if config is None else config
     node = store.load_node(path)
@@ -486,6 +501,12 @@ async def run_node(
     owner = _attach_owner(p2p, config.delegation) if config.delegation else None
     await p2p.start()
     print(f"knitweb node {node.address} listening on {p2p.host}:{p2p.port}")
+    relays = None
+    if config.relays:
+        relays = RelayPool.from_urls(list(config.relays), poster=relay_poster)
+        p2p.add_transport(relays)  # relay:// peers are dialed through the pool
+        await relays.listen(p2p._dispatch, p2p._on_frame_fault)
+        print(f"  relay: {relays.local_address().uri()} ({len(config.relays)} relay(s))")
     if node.finality is None:
         print("  received credit stays pending: no witnesses configured")
     else:
@@ -503,6 +524,8 @@ async def run_node(
         saver.cancel()
         _save_state(node, path, p2p)  # final snapshot on clean shutdown
         await p2p.stop()
+        if relays is not None:
+            await relays.close()
     return p2p
 
 
@@ -687,6 +710,9 @@ def _build_parser() -> argparse.ArgumentParser:
                         "(default 1; env PULSE_ATTESTATIONS_REQUIRED)")
     n.add_argument("--delegation", default=None,
                    help="owner-signed node-delegation JSON for this wallet (env PULSE_DELEGATION)")
+    n.add_argument("--relay", action="append", default=None,
+                   help="mailbox relay base URL to be reachable through "
+                        "(repeatable; env PULSE_RELAYS)")
 
     pay = sub.add_parser("pay", help="send PLS to a running peer")
     pay.add_argument("--wallet", required=True)
@@ -772,6 +798,7 @@ def main(argv: list[str] | None = None) -> int:
                 witness_quorum=args.witness_quorum,
                 attestations_required=args.attestations_required,
                 delegation=args.delegation,
+                relays=tuple(args.relay) if args.relay else None,
             )
             asyncio.run(run_node(args.wallet, _parse_addr(args.listen), config=config))
         except (OSError, ValueError) as exc:

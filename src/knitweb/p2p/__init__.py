@@ -9,7 +9,7 @@ from .node import (
     PeerAddress,
     StaticPeerBook,
 )
-from .relay import RelayError, RelayTransport
+from .relay import RelayError, RelayPool, RelayTransport
 from .reputation import DEFAULT_BAN_THRESHOLD, Offense, PeerReputation
 from .standing import BASE_WEIGHT_BPS, PeerStanding
 from .transport import Dialer, TcpTransport, Transport, parse_peer_uri
@@ -27,6 +27,7 @@ __all__ = [
     "Dialer",
     "TcpTransport",
     "RelayTransport",
+    "RelayPool",
     "RelayError",
     "parse_peer_uri",
     "Offense",
