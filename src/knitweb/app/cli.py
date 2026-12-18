@@ -1062,12 +1062,6 @@ async def run_node(
         bond = f", keeps a bond of {config.lock_bond}" if config.lock_bond else ""
         print(f"  witnessed issuance: {len(p2p.witness_peers)} witness peer(s), attesters "
               f"need a bond of {config.attester_bond}{bond}")
-    if p2p.activation is not None:
-        for line in activation_start_lines(
-                p2p.activation, checkpoints_genesis_ms=config.checkpoint_genesis_ms,
-                epoch_ms=config.epoch_length_ms, witness_role=is_witness,
-                witness_peers=bool(p2p.witness_peers), now_ms=time.time_ns() // 1_000_000):
-            print(line)
     if duty is not None:
         role = "witness" if node.pub in config.witnesses else "observer"
         print(f"  checkpoints: epoch {config.epoch_length_ms} ms from "
@@ -1084,6 +1078,12 @@ async def run_node(
         print(f"  coop: r={c.replication}, k={c.quorum}, s={c.spot_bps} bps over "
               f"{len(config.witnesses)} witness keys")
     print(f"  owner: {owner or 'unknown (no delegation)'}")
+    if p2p.activation is not None:
+        for line in activation_start_lines(
+                p2p.activation, checkpoints_genesis_ms=config.checkpoint_genesis_ms,
+                epoch_ms=config.epoch_length_ms, witness_role=is_witness,
+                witness_peers=bool(p2p.witness_peers), now_ms=time.time_ns() // 1_000_000):
+            print(line)
     if on_start is not None:
         on_start(p2p)
     if ready is not None:
