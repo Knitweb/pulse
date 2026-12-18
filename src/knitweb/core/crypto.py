@@ -17,6 +17,7 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import re
 
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -62,6 +63,17 @@ KNOWN_SCHEMES = frozenset({SCHEME_SECP256K1_ECDSA})
 
 _FINGERPRINT_LEN = 20            # bytes of double-SHA-256 kept (cf. Bitcoin hash160)
 _ADDR_PAYLOAD_LEN = 1 + _FINGERPRINT_LEN  # scheme byte + fingerprint
+
+# One notation per key and signature. Callers key reputation, quarantine and
+# caches on the hex *string*, so the verifier only accepts the exact form this
+# module emits: a 33-byte compressed point and DER bytes, both as lowercase hex
+# with no whitespace. Format check only (no curve check); no hashed bytes change.
+_PUBKEY_HEX_RE = re.compile(r"0[23][0-9a-f]{64}")
+_SIG_HEX_RE = re.compile(r"(?:[0-9a-f]{2})+")
+
+
+def _is_canonical_pub_hex(pub_hex: object) -> bool:
+    return isinstance(pub_hex, str) and _PUBKEY_HEX_RE.fullmatch(pub_hex) is not None
 
 
 # ---------------------------------------------------------------------------
@@ -148,7 +160,17 @@ def sign(priv_hex: str, message: bytes) -> str:
 
 
 def verify(pub_hex: str, message: bytes, signature_hex: str) -> bool:
-    """Verify a DER signature hex over ``message`` against a public key."""
+    """Verify a DER signature hex over ``message`` against a public key.
+
+    Only the canonical notation is accepted: ``pub_hex`` must be a lowercase
+    33-byte compressed point and ``signature_hex`` lowercase hex. Other spellings
+    of the same key or signature (upper case, whitespace, uncompressed) return
+    False, so one key has exactly one string identity.
+    """
+    if not _is_canonical_pub_hex(pub_hex):
+        return False
+    if not isinstance(signature_hex, str) or _SIG_HEX_RE.fullmatch(signature_hex) is None:
+        return False
     try:
         pub = _load_public(pub_hex)
         digest = sha256(message)
@@ -186,11 +208,16 @@ def address(pub_hex: str, scheme: int = SCHEME_SECP256K1_ECDSA) -> str:
     (which is disabled in some OpenSSL 3 builds). The leading ``scheme`` byte makes
     the signature algorithm explicit so a post-quantum scheme can be added by
     soft-fork. Only schemes in :data:`KNOWN_SCHEMES` may be minted today.
+
+    ``pub_hex`` must be the canonical notation (lowercase, 33-byte compressed);
+    anything else raises ValueError, so a key cannot have two addresses.
     """
     if scheme not in KNOWN_SCHEMES:
         raise ValueError(f"unknown address scheme: {scheme}")
     if not 0 <= scheme <= 255:
         raise ValueError("scheme must be a single byte (0..255)")
+    if not _is_canonical_pub_hex(pub_hex):
+        raise ValueError("public key must be lowercase hex of a 33-byte compressed point")
     pub_bytes = bytes.fromhex(pub_hex)
     fingerprint = sha256(sha256(pub_bytes))[:_FINGERPRINT_LEN]
     payload = bytes([scheme]) + fingerprint
