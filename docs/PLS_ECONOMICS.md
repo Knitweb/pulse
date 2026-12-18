@@ -1,0 +1,342 @@
+# PLS economics: specification and simulation
+
+PLS is the activity unit of the Knitweb: spiders earn it for verified useful work. This document
+specifies how PLS comes into existence, how it moves and how it leaves circulation, as the code
+on `main` implements it (commit `8af2f14`, after #386, #387, #389, #391 and #393). It then
+measures the rules with a deterministic simulation (`tools/pls_sim.py`) and lists the gaps
+that matter when the PLS web grows. It is an engineering specification: it makes no
+statements about prices or value.
+
+Part of #400. Tracked in #401.
+
+## 1. Owner decisions
+
+These decisions are fixed. The table shows where the code stands on each.
+
+| Decision | In the code | Status |
+|---|---|---|
+| Jobs of the same owner may earn PLS, but only for useful data | `Treasury.reward_verified_work` does not look at owners. "Useful" is the verdict `"useful"` of a work attestation, and an attester can only produce it when `pouw.job.verify` reproduces the result (`token/mint.py`). | Implemented, with *useful* meaning *reproducible* (gap G2) |
+| Payout only after independent attestation by nodes of other owners | `Treasury.release` pays out once `attestations_required` (k) distinct known owners, each different from the consumer's and the worker's owner, have attested (#387). Attestations travel over p2p (#389); `pulse node --attestations-required` sets k (#391). | Implemented |
+| No cap per owner | There is no per-owner limit anywhere. `max_supply` and `epoch_cap` are per treasury, and the daemon sets neither. | Implemented |
+| A key that is exposed loses its PLS | No exposure record and no burn path exist in pulse or in any other Knitweb repository at the time of writing. | Not implemented (§6) |
+| Mint authority only from configured trusted authorities | vank has this for its own mint: `VANK_TRUSTED_AUTHORITIES`, fail-closed (`Knitweb/vank` `docs/MINT_TRUST.md`). For PLS, every daemon's treasury mints for its own wallet. The only configured trust anchor is the witness set (`PULSE_WITNESSES`), and it confirms received transfers, not mints. | Not implemented for PLS (gap G5) |
+
+## 2. Units and accounts
+
+- **Amounts** are integers in PLS-wei. No floats touch balances or canonical bytes.
+- **Accounts.** An account is a `Braid` of `Fiber`s, one per state. A `Fiber` holds the balances, the nonce and the CID of the previous fiber.
+- **Transfers.** Value moves only by a `Knit`: a dual-signed transfer between two accounts. A `Knit` has no fee field.
+- **Coinbase.** A reward is credited by a coinbase `Fiber` whose `knit` field is the issuance CID. The braid's spent-knit guard therefore rejects a second credit for the same issuance.
+
+## 3. Supply sources
+
+### 3.1 Reward for verified work (the only source)
+
+`Treasury.reward_verified_work(consumer, worker, escrow, job, proof, timestamp)` runs these steps:
+
+1. **Verify.** It re-executes the job with `pouw.job.verify`. This recompiles the whole asset; it does not sample. If the proof fails, nothing settles and nothing is minted.
+2. **Anti-replay.** A proof digest is rewarded at most once.
+3. **Settle.** It moves `escrow` from the consumer to the worker. This is a normal transfer: total supply does not change.
+4. **Mint into escrow.** It mints the reward into escrow:
+
+   ```
+   reward = min(escrow * rate_num // rate_den,  escrow,
+                max_supply - total_minted,       # when max_supply is set
+                epoch_cap - minted_this_epoch)   # when a Pulse with a cap is attached
+   ```
+
+   With a `PeerStanding`, the reward is multiplied by the worker's weight, at most +25%. It is then clamped again to `max_supply` and to the epoch cap, but **not to the escrow**. So for `rate_num/rate_den > 8/10` the mint exceeds the escrow (gap G10). At the default rate of 1/2 the bound holds.
+
+**Daemon defaults.** `pulse node` (`app/cli.py::run_node`) builds `Treasury(attestations_required=k)` with the default `EmissionPolicy()`:
+
+- rate 1/2;
+- no `max_supply`;
+- no `epoch_cap`;
+- no `Pulse`;
+- no standing.
+
+`complete_job` always mints to the daemon's own wallet, and its consumer is an `AccountNode` in the same process.
+
+### 3.2 Genesis balances
+
+`AccountNode(genesis_balances=...)` and `pulse wallet new --genesis` exist for development and tests only. There is no bootstrap emission.
+
+Because the reward is a fraction of the escrow, a PLS web that starts with zero supply can never mint: every escrow, and so every reward, is zero (gap G9). A `DebitWitness` takes its initial view of balances from its own `genesis` argument.
+
+### 3.3 PAR
+
+`token/par.py` mints a second symbol, PAR, under the same rules against observation bounties. It has its own supply and its own policy cap. It is out of scope here.
+
+## 4. Escrow lifecycle
+
+There are two escrows, and they behave differently.
+
+- **The consumer's job escrow** settles to the worker as soon as the worker's own node has verified the proof. The daemon path has no hold and no dispute window. The marketplace (`pouw/marketplace.py`) puts a `DisputeWindowLedger` in front of it, but that ledger records decisions only (§5).
+- **The minted reward** is held until it is attested:
+
+| State | What happens | Code |
+|---|---|---|
+| escrowed | `Issuance{worker, amount, escrow, job_digest, timestamp}` is added to `total_minted` and `total_pending` | `reward_verified_work` |
+| attested | A node of another owner re-executes the job (`attest_useful_work`) and signs `pls-work-attestation{issuance, job, job_digest, verdict: "useful", attester}`. The node sends it with its signed `node-profile` and `node-delegation`, from which `p2p/owner.py` resolves the owner `did:key`. Each attester key counts once per issuance. | #387, #389 |
+| released | Once k distinct owners have attested, a coinbase `Fiber` credits the worker and `total_pending` falls | `Treasury.release` |
+| expired | `expire_pending(now, max_age)` drops the reward and frees cap headroom. **The daemon never calls it**, so unattested rewards stay escrowed for good. | `token/mint.py` |
+| persisted | The escrow, the rewarded digests and `total_minted` are written to `<wallet>.escrow` and restored at start | #393 |
+
+**Received transfers.** A `Knit` from a remote sender is credited as pending. It becomes spendable once a quorum of the receiver's configured witnesses has attested the sender's debit. The default quorum is `⌊2n/3⌋+1` (#386, #391).
+
+A `DebitWitness` attests a debit only if the sender's balance covers it *in the witness's own view*: its genesis, plus what `fund()` added, plus the transfers it attested. Nothing in pulse calls `fund()`. So a released reward cannot be spent to a remote receiver. A probe on `8af2f14` confirms this: a worker paid escrow 100 plus mint 50 tried to send 120, and the witness refused with `overdraft: balance 0 < debit 120` (gap G6).
+
+## 5. Who mints, who attests, what they earn and risk
+
+**Who mints.** The treasury inside the worker's own daemon. There is no raw mint method, and the gates (verification, anti-replay, attestation) run on the worker's node.
+
+Nothing outside that node checks a coinbase:
+
+- `Braid.weave` and `Braid.validate` check the links, the sequence, the nonce and the spent knits;
+- they do not check balance transitions;
+- they do not check that a coinbase carries the attestations that released it.
+
+A modified node can therefore credit itself; only the witness view stands between that credit and a remote receiver (gaps G5 and G6).
+
+**Attesters on the release path** (`Treasury.release`, #389):
+
+- **Earn:** nothing.
+- **Cost:** one full recompilation of the job per attestation.
+- **Risk:** nothing. There is no bond. A node that colludes can also sign the record without re-executing: `release` checks the signature and the fields, not the work.
+- **Who they are:** the worker chooses them. Any foreign-owner attestation counts, and an owner is any `did:key` that signed a delegation. `pouw.committee.select_committee` (which accepts a personhood filter, `require_subject`) and the k-of-n verdicts in `pouw/quorum.py` are used by the marketplace, not by the release path.
+
+**Marketplace verifiers** (`pouw/marketplace.py`). `VerifierRewardLedger` credits 2% of the spider's mint to the committee. This is accounting only: nothing transfers it. It is also not deducted from the spider's mint, so paying it out would be extra issuance that `total_minted` does not count.
+
+**Slashing.**
+
+- `pouw/dispute.py` and `pouw/collateral.py` size and record slashing of worker collateral. `collateral_slashed` is a counter, though: no PLS moves, and the daemon path has no collateral at all.
+- The finality work planned in #403 (part of #400) adds slashable evidence for double and surround attestations, reusing `fabric/equivocation.py`. It is not merged at the time of writing.
+- The hook covers witness equivocation. A false `useful` attestation is a separate offence. It is objectively provable, because re-executing a deterministic job disagrees with it. But it can only be punished once attesters hold a bond (recommendation R4).
+
+## 6. Burn on exposure (owner decision, not implemented)
+
+**The rule.** When a wallet's private key is shown to be exposed, the wallet loses its PLS and stops being eligible to earn or to receive PLS. This makes a leaked, sold or delegated key worthless, which deters custodial key holding, key rental and identity farming.
+
+**The design is not settled.** Open points:
+
+- **Drain race.** Whoever sees the exposure certificate holds the key and can drain the balance. The burn must therefore freeze the balance atomically, or the rule must accept "exposed means drained".
+- **Griefing.** A leaked key lets anyone end a wallet's earnings permanently. This calls for a recovery path, such as a pre-registered successor key.
+- **Incoming transfers.** They can be rejected at the sender, which is safer, or accepted and burned.
+- **Record.** A CID-stable exposure record whose check is `d·G == pubkey`.
+- **Quantum edge.** Once secp256k1 is breakable, every public key yields its private key, and the rule would burn every wallet. It needs a trigger for migrating to post-quantum keys, or a carve-out.
+
+**In the simulation**, an exposed wallet's balance is burned, its escrowed rewards are forfeited, and the owner continues with a new key.
+
+**Limit of the rule.** It only bites keys that hold value. Attester keys hold nothing, so exposing or renting them costs nothing until attesters post a bond (R4).
+
+## 7. Sinks and fees
+
+| Flow | Effect on circulating supply | Status |
+|---|---|---|
+| `expire_pending` | none: it cancels mint that was never paid out | in code, not called by the daemon |
+| collateral slashing (`pouw/dispute.py`) | none: it is a counter, and no PLS moves | accounting only |
+| crowdfunding fee (`campaign.settlement_fee`) | none: an opt-in transfer to the campaign's `fee_payee` | implemented, per campaign |
+| verifier kickback (`VerifierRewardLedger`) | none today: it is never transferred | accounting only |
+| burn on exposure | burns the exposed balance | owner decision, not implemented |
+| transfer or attestation fees | n/a | do not exist |
+
+Circulating supply therefore only grows. Spam is limited only by p2p rate limits (`ServeBudget`, reputation, policing), not by a price.
+
+## 8. Simulation
+
+`tools/pls_sim.py` is a deterministic agent-based model: stdlib only, integer PLS-wei, one seeded `random.Random`. Run `python3 tools/pls_sim.py` for the tables below, or add `--json` for the raw runs. `tests/property/test_pls_sim.py` checks:
+
+- that the same seed gives the same bytes;
+- that every payout has at least k foreign owners;
+- that nothing is paid out without attestations;
+- that a burn lowers supply by exactly the burned balance;
+- that `circulating = initial + released - burned` in every epoch;
+- that the model's reward rule equals `EmissionPolicy.reward` on a grid;
+- that the standing path matches `Treasury` (1,250 minted for an escrow of 1,000 at rate 1/1);
+- that a ten-round self-dealing loop ends at exactly the balance the real `Treasury` produces, 57,654 PLS-wei from 1,000.
+
+### 8.1 What the model mirrors and what it assumes
+
+**Mirrored from the code:**
+
+- the reward rule and the daemon defaults;
+- the escrow, release and expiry steps;
+- release counts distinct owners other than the parties' owners;
+- the worker chooses its attesters (`selection="solicited"`);
+- an honest attestation recompiles the whole job.
+
+**Assumed:**
+
+- **Agents.** 20 consumers start with 1,000,000 PLS-wei each; the code has no bootstrap (§3.2). There are 30 workers and 20 attesters. Each consumer posts 2 jobs per epoch of 1 to 10 units at 1,000 PLS-wei per unit. Compute is valued at 800 PLS-wei per unit. Workers sell half their balance back to consumers each epoch, and a worker runs its own useful job in 20% of epochs. An unpaid honest attester re-executes a requested job with probability 30% ("altruism"). Rewards expire after 4 epochs, which the model applies although the daemon does not.
+- **The `useful` label.** Consumer jobs and workers' own jobs are useful; attack jobs are not. The protocol cannot see this label.
+- **The attack mix.** A self-dealer is one person with two wallets and five sybil owner DIDs. A colluding pair is two persons who attest each other's jobs. Each attacking person starts with 200,000 PLS-wei (1% of the initial supply) and spends 40 compute units per epoch on 4 jobs. Each job escrows the paying wallet's whole balance.
+- **Proposed variants**, which pulse does not have:
+  - `mint_base="metered"`: the mint is based on `min(escrow, units * price)`;
+  - `personhood`: the owner is the person, and a committee gives one seat per person;
+  - `selection="committee"`: k attesters are drawn per epoch;
+  - `attester_fee_bps`: a fee paid at release from the mint;
+  - `reexec_bps`: sampled re-execution.
+- **Limits.** The agents are scripted, not strategic: under a metered mint the attackers keep going although they lose compute. The model has no latency and no partitions, and it uses one parameter set. Read the numbers as mechanism comparisons, not forecasts.
+
+### 8.2 Results
+
+The tables below are the output of `python3 tools/pls_sim.py` (seed 400, 52 epochs).
+
+#### Scenarios
+
+| scenario | supply after the run | non-useful share of released mint | useful mint vs. honest run | honest rewards released | self-dealer released | pair released | burned (PLS-wei) |
+|---|---|---|---|---|---|---|---|
+| honest | 1.32x | 0.0% | 100.0% | 100.0% | - | - | 0 |
+| honest+exposure | 1.06x | 0.0% | 100.4% | 99.8% | - | - | 5269476 |
+| attack | 1.4e+22x | 100.0% | 101.1% | 99.5% | 100.0% | 100.0% | 0 |
+| attack k=3 | 4.6e+21x | 100.0% | 81.2% | 83.4% | 100.0% | 93.3% | 0 |
+| attack personhood | 9.3e+21x | 100.0% | 100.4% | 99.4% | 99.0% | 100.0% | 0 |
+| attack personhood k=3 | 1.3e+13x | 100.0% | 79.9% | 83.9% | 89.4% | 92.8% | 0 |
+| attack epoch_cap | 1.25x | 91.0% | 7.4% | 100.0% | 100.0% | 100.0% | 0 |
+| attack metered | 1.46x | 32.7% | 101.1% | 99.5% | 100.0% | 100.0% | 0 |
+| attack metered+committee+fee+personhood | 1.46x | 32.7% | 100.7% | 100.0% | 99.5% | 99.8% | 0 |
+
+`attack epoch_cap` caps the mint at 100,000 PLS-wei per epoch. `honest+exposure` exposes each key with probability 0.5% per epoch. The last row uses k=3, a 25% attester fee and 5% re-execution.
+
+#### Supply over time (circulating PLS-wei)
+
+| epoch | honest | attack | attack metered |
+|---|---|---|---|
+| 1 | 20074500 | 2.186e+07 | 20718500 |
+| 13 | 21582000 | 5.158e+11 | 22958000 |
+| 26 | 23202000 | 4.236e+17 | 25367000 |
+| 39 | 24828000 | 3.480e+23 | 27793500 |
+| 52 | 26354000 | 2.858e+29 | 30145500 |
+
+#### k and the personhood gate (attack mix)
+
+| k | personhood | non-useful share | honest released | self-dealer released | pair released |
+|---|---|---|---|---|---|
+| 1 | off | 100.0% | 99.5% | 100.0% | 100.0% |
+| 1 | on | 100.0% | 99.4% | 99.0% | 100.0% |
+| 2 | off | 100.0% | 95.2% | 100.0% | 98.1% |
+| 2 | on | 100.0% | 95.8% | 96.2% | 99.0% |
+| 3 | off | 100.0% | 83.4% | 100.0% | 93.3% |
+| 3 | on | 100.0% | 83.9% | 89.4% | 92.8% |
+| 5 | off | 100.0% | 41.2% | 100.0% | 61.8% |
+| 5 | on | 100.0% | 38.5% | 56.7% | 65.9% |
+
+#### Cost of collusion
+
+| attack | persons | k | mint base | rate | compute spent | mint gained | mint / compute cost | profit after compute | supply after the run |
+|---|---|---|---|---|---|---|---|---|---|
+| self-dealer with 5 sybil owners | 1 | 1 | escrow | 1/2 | 1.664e+06 | 9.527e+28 | 5.7e+22x | 9.527e+28 | 4.7e+21x |
+| self-dealer with 5 sybil owners | 1 | 1 | metered | 1/2 | 1.664e+06 | 1.040e+06 | 0.62x | -6.240e+05 | 1.36x |
+| colluding pair | 2 | 1 | escrow | 1/2 | 3.328e+06 | 1.905e+29 | 5.7e+22x | 1.905e+29 | 9.3e+21x |
+| colluding pair | 2 | 1 | metered | 1/2 | 3.328e+06 | 2.080e+06 | 0.62x | -1.248e+06 | 1.41x |
+| colluding ring of 4 | 4 | 3 | escrow | 1/2 | 6.656e+06 | 3.811e+29 | 5.7e+22x | 3.811e+29 | 1.8e+22x |
+| colluding ring of 4 | 4 | 3 | metered | 1/2 | 6.656e+06 | 4.160e+06 | 0.62x | -2.496e+06 | 1.47x |
+| self-dealer with 5 sybil owners | 1 | 1 | metered | 1/1 | 1.664e+06 | 2.080e+06 | 1.25x | 4.160e+05 | 1.74x |
+
+Amounts are in PLS-wei, and compute is valued at 800 PLS-wei per unit. An honest worker earns 1000 per unit from the escrow plus 500 from the mint, which is 1.88 times its compute cost.
+
+**Break-even.** Under a metered mint, self-dealing pays only if the mint per unit exceeds the compute it costs: `rate * reference_price * (1 + standing bonus) > compute_cost`. At the defaults (rate 1/2, price 1,000, cost 800) the mint per unit is 0.62x the compute cost, and the attack loses. In the last row the rate is 1/1, which also doubles the honest mint. The mint per unit is then 1.25x the compute cost: the attack is profitable again, but it grows linearly with the compute spent instead of exponentially.
+
+#### Attester participation (honest economy)
+
+| re-execution | attester fee (share of mint) | altruism | honest released | fees paid |
+|---|---|---|---|---|
+| 100.0% | 0.0% | 30.0% | 100.0% | 0 |
+| 100.0% | 0.0% | 0.0% | 0.0% | 0 |
+| 100.0% | 2.0% | 0.0% | 0.0% | 0 |
+| 100.0% | 10.0% | 0.0% | 0.0% | 0 |
+| 5.0% | 2.0% | 0.0% | 0.0% | 0 |
+| 5.0% | 10.0% | 0.0% | 100.0% | 630250 |
+
+#### Attester fees captured by sybil owners (metered mint, committee, k=1, fee 10%, 5% re-execution)
+
+| personhood | fees to the self-dealer's attesters |
+|---|---|
+| off | 19.4% |
+| on | 3.5% |
+
+#### Witness quorum (n = 7 witnesses per receiver)
+
+| quorum q | corrupt witnesses for a double spend: same set / half overlap / disjoint | corrupt witnesses for credit that does not exist | confirms with 10% of witnesses offline |
+|---|---|---|---|
+| 1 | 0 / 0 / 0 | 1 | 100.0% |
+| 4 | 1 / 0 / 0 | 4 | 99.7% |
+| 5 | 3 / 0 / 0 | 5 | 97.4% |
+| 7 | 7 / 4 / 0 | 7 | 47.8% |
+
+This table is exact, not simulated. Two receivers each trust n witnesses with quorum q and share `overlap` of them. An honest witness attests one transfer per sender nonce. A double spend then needs `max(0, 2q - 2n + overlap)` corrupt witnesses. Credit for funds that do not exist needs q corrupt witnesses in the receiver's set.
+
+#### Standing bonus versus the escrow bound
+
+| rate | escrow | mint at par | mint at full standing (+25%) |
+|---|---|---|---|
+| 1/2 | 1000 | 500 | 625 |
+| 4/5 | 1000 | 800 | 1000 |
+| 1/1 | 1000 | 1000 | 1250 |
+
+## 9. Gaps
+
+Ordered by impact on a large PLS web.
+
+- **G1: the mint scales with escrow, not with work, and an owner's own escrow is free.** Same-owner jobs are eligible (owner decision). The escrow returns to the same owner, and a job's escrow is whatever its consumer sets. So the mint per job is bounded by the owner's balance, not by the compute spent.
+  - Measured with the real code: two wallets of one owner and one sybil attester turn 1,000 PLS-wei into 57,654 in ten jobs.
+  - In the simulation, one self-dealer with 1% of the supply multiplies the circulating supply by 1.4e22 in 52 epochs. 100% of the released mint is then for work without outside demand.
+  - Metering the mint (R1) removes the exponential growth. Self-dealing still pays whenever `rate * reference_price * (1 + standing bonus) > compute_cost` (§8.2, cost of collusion).
+- **G2: attestation checks reproducibility, not usefulness.** A job that nobody needs still reproduces, so honest attesters attest it.
+  - Raising k does not change the non-useful share: it stays at 100% for k = 1, 2, 3 and 5.
+  - Without personhood, raising k hurts honest workers but not the self-dealer, whose sybils always attest. At k=5, 41.2% of honest rewards are released against 100% of the self-dealer's.
+- **G3: owners cost nothing.** An owner is any `did:key` that signed a delegation, and the worker chooses its attesters. The `personhood/` gate (one anchor per person and scope) and `select_committee(require_subject=...)` exist, but neither is on the release path.
+  - The gate removes the self-dealer's advantage: at k=5 its released share falls from 100% to 56.7%, close to honest workers.
+  - It cuts the sybil share of attester fees from 19.4% to 3.5%.
+  - It does not stop a ring of real persons (61.8% versus 65.9% released at k=5), nor the non-useful share.
+- **G4: attesters are unpaid and unbonded, and an attestation costs a full recompilation.**
+  - With no altruism, no honest reward is released (0.0%).
+  - A fee taken from the mint cannot pay for full re-execution. At the modelled cost, one attester needs `compute_cost / (rate * price)` = 160% of the mint per job. A 10% fee still releases 0.0%.
+  - With 5% sampled re-execution, a 10% fee releases 100.0%.
+  - A false attestation costs nothing.
+- **G5: there is no PLS mint authority and no shared view of supply.** Every daemon mints for its own wallet. `total_minted`, `max_supply` and the epoch cap are per treasury. Braids do not check coinbase provenance, and the coinbase does not carry its attestations. This falls short of the owner decision that mint authority comes only from configured trusted authorities.
+- **G6: released PLS is not final for remote receivers.** Witnesses only know genesis and the transfers they witnessed, and `fund()` has no caller. In fact, nothing in `src/` constructs a `DebitWitness` or calls `attest_debit`; only tests do. A pulse daemon consumes `knit-debit` attestations but never produces them, so remote confirmation depends on witness processes that pulse does not ship. The escrow settlement in `reward_verified_work` is also an unwitnessed local transfer.
+- **G7: witness sets are per receiver.** Quorum intersection holds only inside one set.
+  - With the default q=5 of n=7, a double spend between receivers with the same set needs 3 corrupt witnesses. With half overlap or with disjoint sets it needs 0.
+  - `--witness-quorum 1` needs 0 even for the same set.
+  - Every successful double spend adds its amount to the supply that receivers see.
+- **G8: no sink, no fees, no spam pricing.** Circulating supply only grows; slashing and the verifier kickback are counters. The daemon never expires escrow, so the escrow file grows without bound.
+- **G9: no bootstrap.** Issuance is a fraction of escrow, so a PLS web with zero supply never mints. Genesis balances are for development only.
+- **G10: discrepancies between docstrings and code.**
+  - The standing bonus is not clamped to the escrow: at rate 1/1, an escrow of 1,000 mints 1,250.
+  - `pouw.job.verify` is documented as sampled re-execution but recompiles everything.
+  - The verifier kickback is not deducted from the spider's mint.
+- **G11: an epoch cap bounds supply but does not stop capture.** Turned on alone (100,000 PLS-wei per epoch), it holds supply growth at 1.25x. The attack jobs then take 91.0% of the released mint, and useful mint falls to 7.4% of the honest run.
+
+## 10. Recommendations
+
+These are proposed follow-up changes and are not implemented here. Each keeps the owner decisions: same-owner jobs still earn, there is no cap per owner, and payout still needs independent attestation.
+
+1. **R1: base the mint on metered work.** Mint on `rate * min(escrow, metered_units * reference_price)` for every job, with the reference price carried in the signed Beat like `epoch_mint_cap`. This addresses G1 and G11.
+   - Measured on the attack mix: supply after 52 epochs falls from 1.4e22x to 1.46x.
+   - The attacker's mint per unit of compute cost falls from 5.7e22x to 0.62x, so self-dealing loses 38% of the compute it spends.
+   - Useful mint is unchanged (101.1% of the honest run).
+   - The non-useful share falls from 100% to 32.7%, which is the scripted attackers' share of compute.
+   - **Condition.** A rational attacker stops only while `rate * reference_price * (1 + standing bonus) < compute_cost`. At rate 1/1 the metered self-dealer earns 1.25x its compute cost. Supply then grows linearly with that compute (1.74x in 52 epochs, including the doubled honest mint), not exponentially.
+   - So under R1 the subsidy alone must never pay for compute: workers have to cover their costs from outside demand, through the escrow.
+   - It needs a work metric per job class.
+2. **R2: make issuance verifiable outside the worker's node, and give each PLS web one witness set.** Publish a release record: the issuance, its k attestations and the owner records. The configured witnesses, as the trusted authorities, `fund()` a coinbase only after checking that record. Use one witness set per PLS web with `q >= ⌊2n/3⌋+1` instead of a set per receiver. This addresses G5, G6 and G7.
+   - Pulse also needs to ship the witness role itself. Today a daemon never acts as a witness (G6).
+   - Without R2, released PLS cannot reach finality at all, and a double spend between receivers with disjoint sets needs 0 corrupt witnesses.
+   - With one set (n=7, q=5) a double spend needs 3, and credit that does not exist needs 5.
+3. **R3: bind owners to personhood and let a committee choose attesters.** `owner_of` resolves to a personhood subject. A reward's attesters are drawn by `select_committee`, one seat per person, instead of being chosen by the worker. This addresses G3.
+   - Measured: at k=5 the sybil-backed self-dealer's released share falls from 100% to 56.7%, close to honest workers.
+   - The sybil share of attester fees falls from 19.4% to 3.5%.
+   - On its own it leaves the non-useful share at 100%, so it needs R1.
+4. **R4: pay and bond attesters.** Add a verification fee, paid at release and sized to k times the cost of sampled re-execution, instead of a full recompilation. Attesters post a bond, slashed through the finality slashing hook planned in #403 when a `useful` attestation provably fails re-execution. With a bond, burn on exposure also reaches attester keys. This addresses G4.
+   - Measured with no altruism: honest rewards released go from 0.0% to 100.0% with 5% re-execution and a 10% fee at k=1.
+   - Full re-execution cannot be funded from the mint.
+   - **Sizing rule.** A paid attester covers its cost when `fee_bps >= k * reexec_bps * compute_cost / (rate * price)`. For k=3, 5% re-execution and 800/500 this gives 24%, hence the 25% below.
+   - R1, R3 and R4 together at k=3 with a 25% fee release 100.0% of honest rewards, with useful mint at 100.7% of the honest run.
+5. **R5: clamp the standing bonus to the escrow.** This fixes the first item of G10. Measured: at rate 1/1 an escrow of 1,000 mints 1,000 instead of 1,250. There is no change at the default rate of 1/2.
+
+**Not measured, still open:**
+
+- transfer and attestation fees, and spam pricing (G8);
+- a bootstrap rule that is not a privileged allocation (G9);
+- the design of burn on exposure (§6). In the simulation, exposing each key with probability 0.5% per epoch burns 5,269,476 PLS-wei, which brings supply growth from 1.32x down to 1.06x.
