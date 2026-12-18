@@ -31,8 +31,8 @@ class DevnetConfig:
             raise ValueError("nodes must be in 2..32")
         if not 0 <= self.relays <= 2:
             raise ValueError("relays must be in 0..2")
-        if not 0 <= self.coop_committee <= self.nodes:
-            raise ValueError("coop_committee must be in 0..nodes (0: no beacon)")
+        if self.coop_committee < 0:
+            raise ValueError("coop_committee must be >= 0 (0: no beacon)")
         if not 0 <= self.witness_quorum <= self.nodes:
             raise ValueError("witness_quorum must be in 0..nodes (0: supermajority)")
         if (self.attestations_required < 1 or self.reconcile_s < 1 or self.autosave_s <= 0

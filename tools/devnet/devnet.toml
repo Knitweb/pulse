@@ -12,5 +12,5 @@ anti_entropy = false       # full-sync backstop; off, so convergence must come f
 dial_timeout_s = 2         # connect and reply deadline of each fabric dial (library default 5/10)
 coop = false               # cooperative verification in each fabric (docs/COOPERATIVE_VERIFICATION.md)
 coop_epoch_s = 5           # its epoch (wall clock): shares and batches go out, windows close
-coop_committee = 4         # nodes whose secrets make the beacon (#440); 0: no beacon
+coop_committee = 4         # nodes whose secrets make the beacon (#440; all if fewer); 0: none
 plugins = []               # modules each node imports first (tools/devnet/providers.py)
