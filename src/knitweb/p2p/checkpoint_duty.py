@@ -158,6 +158,7 @@ class CheckpointDuty:
 
     async def tick(self, now_ms: int) -> Optional[Attestation]:
         """One epoch's step at ``now_ms``. Returns this daemon's vote, if it cast one."""
+        self.p2p.advance_bond_terms()   # a no-op unless the dynamic bond is on (KIP-0004)
         self.snapshot_step(now_ms)
         await self.share_verification(now_ms)
         await self.gossip_evidence()

@@ -20,7 +20,7 @@ area below is present, and that every KIP is listed with its real status.
 | Light proofs | `docs/LIGHT_CLIENT.md` | none | `src/knitweb/fabric/finality_proof.py`, `web/lightnode.js` | `spec/vectors/v3/finality_proofs.json` | Executable. No daemon request serves a proof yet |
 | State snapshots and fast sync | `docs/FAST_SYNC.md` | none | `src/knitweb/fabric/state_snapshot.py`, `src/knitweb/p2p/fastsync.py`, `src/knitweb/fabric/finality_proof.py` | none | Specified, with the wire kinds in `spec/openapi/pulse-node-v1.yaml`. Python tests, a fuzz target and a devnet scenario pin it. No vectors and no JavaScript verifier yet, and the protocol note in the document is not a KIP. The checkpoint record is unchanged |
 | Receipts | `docs/PLS_ECONOMICS.md` | `docs/kip/KIP-0003-query-receipts-and-fees.md` | `src/knitweb/token/query_fees.py` | none | Specified, library only. No vectors, no JavaScript verifier, and `pulse node` does not use it yet |
-| PLS economics | `docs/PLS_ECONOMICS.md` | none | `src/knitweb/token/mint.py`, `src/knitweb/token/issuance.py`, `src/knitweb/ledger/lock.py` | none | Specified and simulated (`tools/pls_sim.py`). No vectors. Open owner decisions are listed in the document |
+| PLS economics | `docs/PLS_ECONOMICS.md` | `docs/kip/KIP-0004-dynamic-attester-bond.md` | `src/knitweb/token/mint.py`, `src/knitweb/token/issuance.py`, `src/knitweb/ledger/lock.py`, `src/knitweb/token/bond_policy.py` | none | Specified and simulated (`tools/pls_sim.py`). No vectors. Open owner decisions are listed in the document |
 
 **Status words.** *Executable*: a spec document, the code and released vectors exist, and both the
 Python runner (`tests/test_conformance_vectors.py`) and the JavaScript runner
@@ -35,6 +35,7 @@ area. *Specified*: a document and code, with Python tests and no vectors.
 | `docs/kip/KIP-0001-canonical-encoding-and-cids.md` | Canonical encoding and CIDs | Draft |
 | `docs/kip/KIP-0002-low-s-signature-activation.md` | Low-s signatures and their activation | Draft |
 | `docs/kip/KIP-0003-query-receipts-and-fees.md` | Query receipts and query fees | Draft |
+| `docs/kip/KIP-0004-dynamic-attester-bond.md` | Dynamic attester bond and lock duration | Accepted |
 
 ## Vector sets
 
