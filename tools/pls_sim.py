@@ -12,7 +12,10 @@ What the model mirrors from the code (``main`` at 8af2f14):
 * the escrow lifecycle: the consumer's escrow settles to the worker, the bounded reward is minted
   into escrow, ``Treasury.release`` pays it out once ``k`` distinct known owners other than the
   consumer's and the worker's owner have attested, ``expire_pending`` drops it otherwise;
-* the daemon defaults (``app/cli.py::run_node``): rate 1/2, no ``max_supply``, no ``epoch_cap``;
+* the reward rule of ``pulse node`` (``app/cli.py::run_node``): rate 1/2, no ``max_supply``, no
+  ``epoch_cap``, and since #409 a metered base ``min(escrow, units * unit_price)``
+  (``mint_base="metered"``). ``mint_base="escrow"`` is the rule before #409, which
+  ``EmissionPolicy()`` without a ``unit_price`` still applies;
 * attesters recompile the whole job (``pouw.job.verify``), so one honest attestation costs as
   much compute as the work itself (``reexec_bps = 10000``). An attester that colludes signs the
   record without re-executing: ``Treasury.release`` checks the signature and the fields only;
@@ -28,9 +31,10 @@ What the model assumes (not in the code):
   escrowed rewards are forfeited and its owner continues under a new key.
 * a bootstrap balance for consumers. The code has no bootstrap: genesis balances are dev/test
   only, and with zero supply every escrow, and so every mint, is zero.
-* the proposed variants behind the recommendations: ``mint_base="metered"``,
-  ``selection="committee"``, ``attester_fee_bps`` paid at release, and ``personhood`` (owner =
-  person, one committee seat per person). None of them exists in pulse.
+* the proposed variants behind the recommendations: ``selection="committee"``,
+  ``attester_fee_bps`` paid at release, and ``personhood`` (owner = person, one committee seat
+  per person). The model's work unit is abstract: ``unit_price`` is set to the market
+  ``price`` per unit, where pulse meters bytes of verified output.
 
 Stdlib only, integer PLS-wei for every amount, one seeded ``random.Random`` per run.
 """
@@ -135,7 +139,8 @@ class Params:
     k: int = 1  # Treasury(attestations_required=k)
     personhood: bool = False  # owner = person (one seat per person) instead of did:key
     selection: str = "solicited"  # "solicited" (code) or "committee" (proposed)
-    mint_base: str = "escrow"  # "escrow" (code) or "metered": min(escrow, units * price)
+    mint_base: str = "escrow"  # "escrow" (before #409) or "metered": min(escrow, units * unit_price)
+    unit_price: int = 1_000  # PLS-wei of mint base per work unit when metered
     rate_num: int = 1
     rate_den: int = 2
     max_supply: int | None = None
@@ -284,7 +289,7 @@ class Sim:
         p = self.p
         consumer.balance -= escrow  # settle: a conservation-preserving Knit transfer
         worker.balance += escrow
-        base = escrow if p.mint_base == "escrow" else min(escrow, units * p.price)
+        base = escrow if p.mint_base == "escrow" else min(escrow, units * p.unit_price)
         remaining = None if p.epoch_cap is None else p.epoch_cap - self.epoch_minted
         amount = policy_reward(base, self.m["minted"], rate_num=p.rate_num, rate_den=p.rate_den,
                                max_supply=p.max_supply, epoch_remaining=remaining)

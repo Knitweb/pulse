@@ -153,6 +153,10 @@ class ObservationTreasury:
         self, policy: EmissionPolicy | None = None, pulse: Pulse | None = None
     ) -> None:
         self.policy = policy or EmissionPolicy()
+        if self.policy.unit_price is not None:
+            # An observation has no metered work units (#409); refuse here rather than
+            # after the bounty escrow has already moved.
+            raise ValueError("ObservationTreasury needs an unmetered EmissionPolicy (unit_price=None)")
         self.pulse = pulse
         self.total_minted = 0
         self.issuances: list[ParIssuance] = []

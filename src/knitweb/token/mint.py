@@ -12,6 +12,11 @@ provable:
   * **Bounded.** The minted reward never exceeds the escrow the consumer actually
     spent (mint ≤ proven economic demand), and total native issuance never exceeds
     an optional hard ``max_supply`` cap.
+  * **Metered.** With :attr:`EmissionPolicy.unit_price` set, as ``pulse node`` sets it, the
+    mint is also bounded by the work done: ``min(escrow, metered_units * unit_price)``,
+    where :func:`metered_units` is the size of the output re-execution reproduces. An
+    escrow the consumer chooses (for example its own, on a same-owner job) then no longer
+    raises the mint beyond the data the job produced.
   * **Conserved + auditable.** Each mint is a *coinbase* Fiber appended to the
     worker's Braid, tagged with the issuance CID — so the Braid's existing
     spent-knit guard makes a given issuance un-replayable (no double-mint), and the
@@ -51,6 +56,7 @@ __all__ = [
     "Issuance",
     "Treasury",
     "attest_useful_work",
+    "metered_units",
 ]
 
 NATIVE = "PLS"
@@ -71,12 +77,22 @@ class EmissionPolicy:
     epoch). ``None`` (default) means epoch issuance is unbounded — behaviour is then
     identical to the pre-epoch policy. Binding a cap to the heartbeat is how the
     Pulse governs the money supply: activity (Beats) gates issuance rate.
+
+    ``unit_price`` (PLS-wei per metered work unit) bases the mint on measured work: the
+    mint base is :meth:`mint_bound` ``= min(escrow, work_units * unit_price)`` instead of
+    the escrow, so the reward is ``rate * min(escrow, work_units * unit_price)``. A consumer
+    can then no longer raise the mint by choosing a larger escrow, which matters for jobs
+    whose consumer and worker share an owner: the escrow comes back to that owner. Self-
+    dealing stays unprofitable while ``rate * unit_price * (1 + standing bonus)`` is below
+    the compute cost of one unit. ``None`` (the default here) keeps the escrow as the base;
+    ``pulse node`` sets a unit price (``--mint-unit-price``).
     """
 
     rate_num: int = 1
     rate_den: int = 2
     max_supply: int | None = None
     epoch_cap: int | None = None
+    unit_price: int | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -98,32 +114,59 @@ class EmissionPolicy:
                 raise TypeError("epoch_cap must be int")
             if self.epoch_cap < 0:
                 raise ValueError("epoch_cap must be non-negative")
+        if self.unit_price is not None:
+            if not isinstance(self.unit_price, int) or isinstance(self.unit_price, bool):
+                raise TypeError("unit_price must be int")
+            if self.unit_price < 0:
+                raise ValueError("unit_price must be non-negative")
+
+    def mint_bound(self, escrow: int, work_units: int | None = None) -> int:
+        """The most a job may mint before the rate: the escrow, or the metered work.
+
+        Without ``unit_price`` this is ``escrow``. With it, ``work_units`` is required and the
+        bound is ``min(escrow, work_units * unit_price)``.
+        """
+        if self.unit_price is None:
+            return escrow
+        if not isinstance(work_units, int) or isinstance(work_units, bool):
+            raise TypeError("a metered policy needs work_units (int)")
+        if work_units < 0:
+            raise ValueError("work_units must be non-negative")
+        return min(escrow, work_units * self.unit_price)
 
     def reward(
-        self, escrow: int, already_minted: int, epoch_remaining: int | None = None
+        self,
+        escrow: int,
+        already_minted: int,
+        epoch_remaining: int | None = None,
+        *,
+        work_units: int | None = None,
     ) -> int:
         """The bounded reward for a job whose consumer spent ``escrow`` pulses.
 
         ``epoch_remaining`` (when not ``None``) is the PLS-wei still mintable in the
         current Pulse epoch; the reward is additionally clamped to it. ``None`` leaves
         the result unchanged, so a treasury without epoch binding behaves exactly as
-        before (this method is a pure superset of the prior bound).
+        before (this method is a pure superset of the prior bound). ``work_units`` is the
+        job's metered work; it is required when ``unit_price`` is set (:meth:`mint_bound`).
         """
         if escrow <= 0:
             return 0
-        r = (escrow * self.rate_num) // self.rate_den
-        return self.clamp(r, escrow, already_minted, epoch_remaining)
+        bound = self.mint_bound(escrow, work_units)
+        r = (bound * self.rate_num) // self.rate_den
+        return self.clamp(r, bound, already_minted, epoch_remaining)
 
     def clamp(
-        self, amount: int, escrow: int, already_minted: int, epoch_remaining: int | None = None
+        self, amount: int, bound: int, already_minted: int, epoch_remaining: int | None = None
     ) -> int:
         """``amount`` within every bound of :meth:`reward`.
 
-        The bounds are the escrow consumed (mint ≤ proven demand), the ``max_supply``
-        headroom and, when not ``None``, the PLS-wei still mintable in the epoch. A treasury
-        applies this again after the standing bonus, so a boosted reward never exceeds them.
+        The bounds are ``bound`` (the escrow consumed, or :meth:`mint_bound` for a metered
+        policy), the ``max_supply`` headroom and, when not ``None``, the PLS-wei still
+        mintable in the epoch. A treasury applies this again after the standing bonus, so a
+        boosted reward never exceeds them.
         """
-        amount = min(amount, max(0, escrow))  # demand bound: never mint more than the escrow
+        amount = min(amount, max(0, bound))  # demand and work bound
         if self.max_supply is not None:
             amount = min(amount, max(0, self.max_supply - already_minted))
         if epoch_remaining is not None:
@@ -160,6 +203,18 @@ class Issuance:
     @property
     def cid(self) -> str:
         return canonical.cid(self.to_record())
+
+
+def metered_units(proof: WorkProof) -> int:
+    """The metered work of a verified job: the size in bytes of its output.
+
+    :func:`~knitweb.pouw.job.verify` recompiles the job and accepts the proof only when the
+    output is byte-identical, so every attester reproduces this number from the job itself;
+    a worker cannot claim more. It grows with the data the job produced. It is a first,
+    job-class-independent metric: a job class whose compute is not proportional to its
+    output needs its own metric.
+    """
+    return len(proof.bytecode)
 
 
 def attest_useful_work(
@@ -259,7 +314,8 @@ class Treasury:
            "no infinite mint" soundness requirement. A duplicate ⇒ None, no-op.
         3. **Settle** the consumer's ``escrow`` to the worker (a normal Knit
            transfer — conservation-preserving, no issuance).
-        4. **Mint** the bounded reward into escrow for the worker, record it.
+        4. **Mint** the bounded reward into escrow for the worker, record it. With a
+           ``unit_price`` the base is ``min(escrow, metered_units(proof) * unit_price)``.
 
         When ``standing`` is supplied, the policy's base reward is scaled by the
         worker's :meth:`~knitweb.p2p.standing.PeerStanding.apply_weight` before
@@ -301,9 +357,9 @@ class Treasury:
         if escrow > 0:
             consumer.transfer_to(worker, NATIVE, escrow, timestamp)
 
-        # 4. bounded mint — Pulse-gated. The epoch is derived from the injected
-        #    timestamp; when both a Pulse and an epoch_cap are set, the reward is
-        #    additionally clamped to the supply still mintable in this epoch.
+        # 4. bounded mint — Pulse-gated and, with a unit price, metered. The epoch is
+        #    derived from the injected timestamp; when both a Pulse and an epoch_cap are
+        #    set, the reward is additionally clamped to the supply still mintable in it.
         epoch = self.pulse.epoch_at(timestamp) if self.pulse is not None else None
         epoch_remaining = None
         if epoch is not None:
@@ -315,15 +371,17 @@ class Treasury:
                 epoch_cap = self.policy.epoch_cap
             if epoch_cap is not None:
                 epoch_remaining = epoch_cap - self._epoch_minted.get(epoch, 0)
-        amount = self.policy.reward(escrow, self.total_minted, epoch_remaining)
+        units = metered_units(proof)
+        bound = self.policy.mint_bound(escrow, units)
+        amount = self.policy.reward(escrow, self.total_minted, epoch_remaining, work_units=units)
 
         # Standing bonus: sustained streak earns a loyalty premium above the base
         # policy reward. Clamp again after boosting, so the bonus can never push the
-        # mint past the escrow, the supply cap or the epoch budget.
+        # mint past the escrow (or metered work), the supply cap or the epoch budget.
         if standing is not None and amount > 0:
             amount = self.policy.clamp(
                 standing.apply_weight(worker.address, amount),
-                escrow, self.total_minted, epoch_remaining,
+                bound, self.total_minted, epoch_remaining,
             )
 
         issuance = Issuance(

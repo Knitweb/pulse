@@ -15,7 +15,7 @@ These decisions are fixed. The table shows where the code stands on each.
 
 | Decision | In the code | Status |
 |---|---|---|
-| Jobs of the same owner may earn PLS, but only for useful data | `Treasury.reward_verified_work` does not look at owners. "Useful" is the verdict `"useful"` of a work attestation, and an attester can only produce it when `pouw.job.verify` reproduces the result (`token/mint.py`). | Implemented, with *useful* meaning *reproducible* (gap G2) |
+| Jobs of the same owner may earn PLS, but only for useful data | `Treasury.reward_verified_work` does not look at owners. "Useful" is the verdict `"useful"` of a work attestation, and an attester can only produce it when `pouw.job.verify` reproduces the result (`token/mint.py`). Since #409, `pulse node` also bases the mint on the data a job produced: the bytes of its verified output, not the escrow. | Implemented, with *useful* meaning *reproducible* (gap G2) |
 | Payout only after independent attestation by nodes of other owners | `Treasury.release` pays out once `attestations_required` (k) distinct known owners, each different from the consumer's and the worker's owner, have attested (#387). Attestations travel over p2p (#389); `pulse node --attestations-required` sets k (#391). | Implemented |
 | No cap per owner | There is no per-owner limit anywhere. `max_supply` and `epoch_cap` are per treasury, and the daemon sets neither. | Implemented |
 | A key that is exposed loses its PLS | No exposure record and no burn path exist in pulse or in any other Knitweb repository at the time of writing. | Not implemented (§6) |
@@ -40,16 +40,23 @@ These decisions are fixed. The table shows where the code stands on each.
 4. **Mint into escrow.** It mints the reward into escrow:
 
    ```
-   reward = min(escrow * rate_num // rate_den,  escrow,
+   base   = min(escrow, metered_units * unit_price)  # when unit_price is set (#409)
+          = escrow                                  # otherwise
+   reward = min(base * rate_num // rate_den,  base,
                 max_supply - total_minted,       # when max_supply is set
                 epoch_cap - minted_this_epoch)   # when a Pulse with a cap is attached
    ```
 
-   With a `PeerStanding`, the reward is multiplied by the worker's weight, at most +25%. It is then clamped again (`EmissionPolicy.clamp`) to the escrow, to `max_supply` and to the epoch cap, so the mint never exceeds the escrow at any rate. Before #413 the escrow bound was missing here: at rate 1/1, an escrow of 1,000 minted 1,250.
+   `metered_units(proof)` is the size in bytes of the job's output. `pouw.job.verify` accepts a proof only when re-execution reproduces that output byte for byte, so every attester recomputes the units from the job and a worker cannot claim more. With a unit price, a larger escrow no longer raises the mint: the base is capped by the work done. That includes same-owner jobs, whose escrow returns to the same owner. They still earn, with no cap per owner, but only for the data they produce.
 
-**Daemon defaults.** `pulse node` (`app/cli.py::run_node`) builds `Treasury(attestations_required=k)` with the default `EmissionPolicy()`:
+   The job poster chooses the asset, and so the output size: padding an asset raises the base byte for byte. A metered mint therefore does not make self-dealing unprofitable by itself. It turns a free, geometric loop into one that pays per verified byte: the total mint is at most `rate * unit_price * 1.25 * bytes compiled`. Whether that bites depends on `unit_price` against the real compute cost of a byte (§8.2, cost of collusion). A byte of a SynapticCompile job costs very little to produce.
+
+   With a `PeerStanding`, the reward is multiplied by the worker's weight, at most +25%. It is then clamped again (`EmissionPolicy.clamp`) to the base, to `max_supply` and to the epoch cap, so the mint never exceeds the escrow, or the metered work, at any rate. Before #413 the escrow bound was missing here: at rate 1/1, an escrow of 1,000 minted 1,250.
+
+**Daemon defaults.** `pulse node` (`app/cli.py::run_node`) builds `Treasury(EmissionPolicy(unit_price=mint_unit_price), attestations_required=k)`:
 
 - rate 1/2;
+- `mint_unit_price` 1 PLS-wei per byte of verified output (`--mint-unit-price`, `PULSE_MINT_UNIT_PRICE`; `DEFAULT_MINT_UNIT_PRICE` in `app/cli.py`). This is the smallest non-zero price: a job mints at most half its output size in PLS-wei. A PLS web that wants a larger work subsidy raises it, keeping `rate * unit_price * (1 + standing bonus)` below the compute cost of one byte (§8.2, cost of collusion);
 - no `max_supply`;
 - no `epoch_cap`;
 - no `Pulse`;
@@ -159,7 +166,7 @@ Circulating supply therefore only grows. Spam is limited only by p2p rate limits
 
 **Mirrored from the code:**
 
-- the reward rule and the daemon defaults;
+- the reward rule and the daemon defaults. Rows marked `metered` follow `pulse node` since #409. The other rows use the escrow base that `EmissionPolicy()` still applies without a `unit_price`. The model's work unit is abstract, and its `unit_price` equals the market price per unit;
 - the escrow, release and expiry steps;
 - release counts distinct owners other than the parties' owners;
 - the worker chooses its attesters (`selection="solicited"`);
@@ -235,7 +242,7 @@ The tables below are the output of `python3 tools/pls_sim.py` (seed 400, 52 epoc
 
 Amounts are in PLS-wei, and compute is valued at 800 PLS-wei per unit. An honest worker earns 1000 per unit from the escrow plus 500 from the mint, which is 1.88 times its compute cost.
 
-**Break-even.** Under a metered mint, self-dealing pays only if the mint per unit exceeds the compute it costs: `rate * reference_price * (1 + standing bonus) > compute_cost`. At the defaults (rate 1/2, price 1,000, cost 800) the mint per unit is 0.62x the compute cost, and the attack loses. In the last row the rate is 1/1, which also doubles the honest mint. The mint per unit is then 1.25x the compute cost: the attack is profitable again, but it grows linearly with the compute spent instead of exponentially.
+**Break-even.** Under a metered mint, self-dealing pays only if the mint per unit exceeds the compute it costs: `rate * unit_price * (1 + standing bonus) > compute_cost`. At the defaults (rate 1/2, price 1,000, cost 800) the mint per unit is 0.62x the compute cost, and the attack loses. In the last row the rate is 1/1, which also doubles the honest mint. The mint per unit is then 1.25x the compute cost: the attack is profitable again, but it grows linearly with the compute spent instead of exponentially.
 
 #### Attester participation (honest economy)
 
@@ -281,7 +288,8 @@ Ordered by impact on a large PLS web.
 - **G1: the mint scales with escrow, not with work, and an owner's own escrow is free.** Same-owner jobs are eligible (owner decision). The escrow returns to the same owner, and a job's escrow is whatever its consumer sets. So the mint per job is bounded by the owner's balance, not by the compute spent.
   - Measured with the real code: two wallets of one owner and one sybil attester turn 1,000 PLS-wei into 57,654 in ten jobs.
   - In the simulation, one self-dealer with 1% of the supply multiplies the circulating supply by 1.4e22 in 52 epochs. 100% of the released mint is then for work without outside demand.
-  - Metering the mint (R1) removes the exponential growth. Self-dealing still pays whenever `rate * reference_price * (1 + standing bonus) > compute_cost` (§8.2, cost of collusion).
+  - Metering the mint (R1, done for `pulse node` in #409) removes the exponential growth. With the same real loop, one-source assets and a unit price of 1 per byte, each job mints half its output size: 1,000 PLS-wei grow to 1,320 in ten jobs, instead of 57,654. The dealer picks the output size, though: a padded asset mints half its bytes again, so the loop is now paid per verified byte, not stopped.
+  - Self-dealing still pays whenever `rate * unit_price * (1 + standing bonus) > compute_cost` (§8.2, cost of collusion).
 - **G2: attestation checks reproducibility, not usefulness.** A job that nobody needs still reproduces, so honest attesters attest it.
   - Raising k does not change the non-useful share: it stays at 100% for k = 1, 2, 3 and 5.
   - Without personhood, raising k hurts honest workers but not the self-dealer, whose sybils always attest. At k=5, 41.2% of honest rewards are released against 100% of the self-dealer's.
@@ -312,14 +320,15 @@ Ordered by impact on a large PLS web.
 
 These are proposed follow-up changes and are not implemented here. Each keeps the owner decisions: same-owner jobs still earn, there is no cap per owner, and payout still needs independent attestation.
 
-1. **R1: base the mint on metered work.** Mint on `rate * min(escrow, metered_units * reference_price)` for every job, with the reference price carried in the signed Beat like `epoch_mint_cap`. This addresses G1 and G11.
+1. **R1: base the mint on metered work.** Done for `pulse node` in #409. It mints on `rate * min(escrow, metered_units * unit_price)` for every job; `metered_units` is the size of the verified output. This addresses G1 and G11. Still open:
+   - carrying the unit price in the signed Beat, like `epoch_mint_cap`, so it is consensus-visible;
+   - a work metric per job class.
    - Measured on the attack mix: supply after 52 epochs falls from 1.4e22x to 1.46x.
    - The attacker's mint per unit of compute cost falls from 5.7e22x to 0.62x, so self-dealing loses 38% of the compute it spends.
    - Useful mint is unchanged (101.1% of the honest run).
    - The non-useful share falls from 100% to 32.7%, which is the scripted attackers' share of compute.
-   - **Condition.** A rational attacker stops only while `rate * reference_price * (1 + standing bonus) < compute_cost`. At rate 1/1 the metered self-dealer earns 1.25x its compute cost. Supply then grows linearly with that compute (1.74x in 52 epochs, including the doubled honest mint), not exponentially.
+   - **Condition.** A rational attacker stops only while `rate * unit_price * (1 + standing bonus) < compute_cost`. At rate 1/1 the metered self-dealer earns 1.25x its compute cost. Supply then grows linearly with that compute (1.74x in 52 epochs, including the doubled honest mint), not exponentially.
    - So under R1 the subsidy alone must never pay for compute: workers have to cover their costs from outside demand, through the escrow.
-   - It needs a work metric per job class.
 2. **R2: make issuance verifiable outside the worker's node, and give each PLS web one witness set.** Publish a release record: the issuance, its k attestations and the owner records. The configured witnesses, as the trusted authorities, `fund()` a coinbase only after checking that record. Use one witness set per PLS web with `q >= ⌊2n/3⌋+1` instead of a set per receiver. This addresses G5, G6 and G7.
    - Pulse also needs to ship the witness role itself. Today a daemon never acts as a witness (G6).
    - Without R2, released PLS cannot reach finality at all, and a double spend between receivers with disjoint sets needs 0 corrupt witnesses.
