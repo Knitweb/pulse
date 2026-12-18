@@ -22,6 +22,8 @@ class DevnetConfig:
     dial_timeout_s: int = 2
     coop: bool = False
     coop_epoch_s: int = 5
+    checkpoints: bool = False
+    epoch_ms: int = 1000
     plugins: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
@@ -36,6 +38,8 @@ class DevnetConfig:
                 or self.dial_timeout_s < 1 or self.coop_epoch_s < 1):
             raise ValueError("attestations_required, reconcile_s, autosave_s, "
                              "dial_timeout_s and coop_epoch_s must be positive")
+        if self.epoch_ms < 100:
+            raise ValueError("epoch_ms must be at least 100")
 
     @property
     def names(self) -> list[str]:

@@ -219,6 +219,9 @@ class DebitWitness:
         self._attested: dict[tuple, DebitAttestation] = {}
         self._issued: dict[str, DebitAttestation] = {}   # issuance CID -> its credit
         self._issued_work: dict[str, str] = {}           # job digest -> issuance CID
+        # issuance CID -> what a peer that missed the credit needs to check it (#447): the
+        # issuance record and the settlement Knit, as the caller passed them.
+        self._sources: dict[str, dict] = {}
         self.minted = 0                                  # PLS-wei credited by issuance
 
     def fund(self, pub: str, symbol: str, amount: int) -> None:
@@ -237,6 +240,7 @@ class DebitWitness:
         amount: int,
         settlement: Knit | None = None,
         symbol: str = "PLS",
+        source: dict | None = None,
     ) -> DebitAttestation:
         """Credit minted PLS to ``to_pub`` in this view and sign the ``issuance-credit``.
 
@@ -246,7 +250,8 @@ class DebitWitness:
         because an escrow nobody can confirm proves no demand. Crediting the same issuance
         again returns the same attestation. A second issuance for a ``job_digest`` already
         credited is refused: one piece of work mints once across the PLS web, also when a
-        worker replays it at several of its nodes.
+        worker replays it at several of its nodes. ``source`` (a canonical map) is kept with
+        the credit, so this witness can serve it to a peer that missed it (:meth:`issued`).
         """
         previous = self._issued.get(issuance)
         if previous is not None:
@@ -269,7 +274,30 @@ class DebitWitness:
         att = DebitAttestation(record, self.pub, crypto.sign(self.priv, canonical.encode(record)))
         self._issued[issuance] = att
         self._issued_work[job_digest] = issuance
+        if source is not None:
+            self._sources[issuance] = source
         return att
+
+    def issued(self, issuance: str) -> "tuple[DebitAttestation, dict | None] | None":
+        """This witness's credit for ``issuance`` and the source kept with it, or ``None``."""
+        att = self._issued.get(issuance)
+        return None if att is None else (att, self._sources.get(issuance))
+
+    def debit_at(self, from_pub: str, network: int, from_nonce: int) -> "DebitAttestation | None":
+        """This witness's ``knit-debit`` attestation for one sender nonce, if it signed one."""
+        return self._attested.get((from_pub, network, from_nonce))
+
+    def issued_for(self, pub: str, limit: int = 64) -> list[str]:
+        """The newest ``limit`` issuance CIDs credited to ``pub`` or settled from it."""
+        out: list[str] = []
+        for cid in reversed(self._issued):
+            settlement = (self._sources.get(cid) or {}).get("settlement")
+            payer = settlement.get("from") if isinstance(settlement, dict) else None
+            if self._issued[cid].record["to"] == pub or payer == pub:
+                out.append(cid)
+                if len(out) >= limit:
+                    break
+        return out
 
     def to_record(self) -> dict:
         """This view as a canonical record (no private key): balances, nonces, signed slots."""
@@ -281,8 +309,9 @@ class DebitWitness:
             "balances": [[pub, blob.normalize(bal)] for pub, bal in sorted(self._balances.items())],
             "nonces": [[pub, n] for pub, n in sorted(self._nonces.items())],
             "debits": [[att.record, att.sig] for _, att in sorted(self._attested.items())],
-            "issued": [[cid, work_of[cid], att.record, att.sig]
-                       for cid, att in sorted(self._issued.items())],
+            "issued": [[cid, work_of[cid], att.record, att.sig,
+                        *([self._sources[cid]] if cid in self._sources else [])]
+                       for cid, att in self._issued.items()],   # credit order
             "minted": self.minted,
             "genesis": [[pub, blob.normalize(bal)] for pub, bal in sorted((self.genesis or {}).items())],
             "funded": self.funded,
@@ -311,13 +340,15 @@ class DebitWitness:
             if rec.get("kind") != DEBIT_KIND or not att.verify():
                 raise ValueError("a saved debit attestation does not verify")
             witness._attested[(rec["from"], rec["network"], rec["from_nonce"])] = att
-        for cid, digest, rec, sig in record.get("issued") or []:
+        for cid, digest, rec, sig, *source in record.get("issued") or []:
             att = DebitAttestation(rec, witness.pub, sig)
             if rec.get("kind") != ISSUANCE_CREDIT_KIND or rec.get("issuance") != cid \
                     or not att.verify():
                 raise ValueError("a saved issuance credit does not verify")
             witness._issued[cid] = att
             witness._issued_work[digest] = cid
+            if source and isinstance(source[0], dict):   # kept since #447
+                witness._sources[cid] = source[0]
         minted = record.get("minted", 0)
         if not isinstance(minted, int) or isinstance(minted, bool) or minted < 0:
             raise ValueError("minted must be a non-negative int")

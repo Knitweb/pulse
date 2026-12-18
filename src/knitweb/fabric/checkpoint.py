@@ -237,6 +237,10 @@ class FinalityGadget:
         self.votes: dict[str, dict[str, Attestation]] = {}
         # (source cid, target cid) -> keys that voted for that link (target descends from source).
         self.links: dict[tuple[str, str], set[str]] = {}
+        # The same links with each key's vote, and the sources linked to each target: what a
+        # peer that missed epochs is sent to replay the justification (:meth:`justifying_votes`).
+        self.link_votes: dict[tuple[str, str], dict[str, Attestation]] = {}
+        self.sources: dict[str, set[str]] = {}
         self.justified: set[str] = {genesis.cid}
         self.finalised: set[str] = {genesis.cid}
         self.evidence: dict[str, VoteSlashing] = {}   # offending key -> first verified evidence
@@ -393,9 +397,33 @@ class FinalityGadget:
                 break
         kept[key] = vote
         if self.is_ancestor(source.cid, target.cid):   # a link across forks never counts
-            self.links.setdefault((source.cid, target.cid), set()).add(vote.author_pub)
+            link = (source.cid, target.cid)
+            self.links.setdefault(link, set()).add(vote.author_pub)
+            self.link_votes.setdefault(link, {})[vote.author_pub] = vote
+            self.sources.setdefault(target.cid, set()).add(source.cid)
             self._update()
         return status
+
+    def justifying_votes(self, cid: str) -> list[Attestation]:
+        """Votes of one quorum link that justifies checkpoint ``cid`` (empty if none does).
+
+        The link is from a justified source, the parent first (that link also finalises the
+        parent), and the votes are a smallest prefix (by key) that still makes a quorum of every
+        live set. A peer replaying them with :meth:`add_vote` justifies ``cid`` as well, and
+        checks every signature and the quorum itself.
+        """
+        cp = self.checkpoints.get(cid)
+        parent = cp.parent if cp is not None else None
+        for source in sorted(self.sources.get(cid, ()), key=lambda s: (s != parent, s)):
+            if source not in self.justified:
+                continue
+            votes = self.link_votes.get((source, cid), {})
+            chosen: set[str] = set()
+            for key in sorted(votes):
+                chosen.add(key)
+                if self._supermajority(source, chosen):
+                    return [votes[k] for k in sorted(chosen)]
+        return []
 
     def observe_debit(
         self, attestation: Attestation, *, index: bool, reporter: str = ""

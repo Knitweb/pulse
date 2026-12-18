@@ -215,6 +215,11 @@ class AsyncioP2PNode(BaseNode):
         self._answered: dict[str, set[str]] = {}         # subject -> witness peers that answered
         self._chase_task: "asyncio.Task | None" = None
         self._send_lock = asyncio.Lock()   # one outgoing Knit at a time (nonce order)
+        # Catch-up (#447): the highest source epoch peers voted from, which tells the epoch
+        # loop this node is behind, and the credit fetches of a witness that missed claims.
+        self.sync_hint = 0
+        self._credit_tasks: dict[str, asyncio.Task] = {}
+        self._credit_asked: dict[str, float] = {}   # pub -> loop time of the last fetch
         # Locks and attester bonds (#439). ``bonds`` (a ``BondView``) holds the bond proofs this
         # node knows; ``lock_book`` the locks of a witness daemon; ``own_locks`` this node's own
         # locks (CID -> _OwnLock). With ``bond_amount`` the node keeps that much locked as its
@@ -1149,9 +1154,13 @@ class AsyncioP2PNode(BaseNode):
         try:
             claim = attestation_from_record(msg.get("claim"))
             credit = witness_claim(self.debit_witness, claim, check)
-        except (WireError, ClaimError) as exc:
+        except WireError as exc:
             return self._error("bad-claim", str(exc))
-        except FinalityError as exc:
+        except ClaimError as exc:   # the web may have credited it while this view could not
+            self._want_credits(_claim_parties(msg.get("claim")))
+            return self._error("bad-claim", str(exc))
+        except FinalityError as exc:   # a short view: fetch what it missed, answer next round
+            self._want_credits(_claim_parties(msg.get("claim")))
             return self._error("refused", str(exc))
         return self._witness_reply(credit)
 
@@ -1160,10 +1169,12 @@ class AsyncioP2PNode(BaseNode):
         if self.debit_witness is None:
             return self._error("not-a-witness", "this node is not a witness of the web")
         try:
-            att = self.debit_witness.attest_debit(knit_from_record(msg.get("knit")))
+            knit = knit_from_record(msg.get("knit"))
+            att = self.debit_witness.attest_debit(knit)
         except WireError as exc:
             return self._error("bad-knit", str(exc))
-        except FinalityError as exc:
+        except FinalityError as exc:   # a short view: fetch credits it missed, answer next round
+            self._want_credits([knit.from_pub])
             return self._error("refused", str(exc))
         return self._witness_reply(att)
 
@@ -1504,6 +1515,9 @@ class AsyncioP2PNode(BaseNode):
             status = gadget.add_vote(att, checkpoints, reporter=self._reporter_id)
         except CheckpointError as exc:
             return self._error("bad-attestation", str(exc))
+        source = att.record["source"]["epoch"]
+        if source > gadget.last_justified.epoch:   # a peer is ahead: catch up (#447)
+            self.sync_hint = max(self.sync_hint, source)
         self._sync_witness_policy()
         return {"kind": "attestation-ack", "subject": att.record["target"]["cid"],
                 "status": status}
@@ -1566,6 +1580,69 @@ class AsyncioP2PNode(BaseNode):
             return self._error("persist-failed", str(exc))
         return {"kind": "slashing-ack", "witness": evidence.author_pub}
 
+    # -- catch-up from peers (#447) -----------------------------------------
+
+    def _handle_checkpoint_sync(self, msg: dict) -> dict:
+        """Serve the finalised chain above a peer's last finalised checkpoint."""
+        if self.gadget is None:
+            return self._error("unknown-subject", "this node tracks no checkpoints")
+        from .catchup import sync_reply
+
+        return sync_reply(self.gadget, msg)
+
+    def _handle_claim_request(self, msg: dict) -> dict:
+        """As a witness: list the credits held for a key, or serve one credit."""
+        from .catchup import claim_reply
+
+        return claim_reply(self.debit_witness, msg)
+
+    async def catch_up_checkpoints(self, timeout_s: float = 2.0) -> bool:
+        """Pull the finalised chain from the checkpoint peers; True if this node advanced."""
+        if self.gadget is None:
+            return False
+        from .catchup import catch_up
+
+        return await catch_up(self, list(self.checkpoint_peers), timeout_s=timeout_s)
+
+    def _credit_peers(self) -> list[PeerAddress]:
+        own = self.address.uri() if self.port else None
+        peers = {p.uri(): p for p in [*self.witness_peers, *self.checkpoint_peers]}
+        return [p for uri, p in peers.items() if uri != own]
+
+    def _want_credits(self, pubs) -> None:
+        """Fetch, in the background, the credits for ``pubs`` this witness's view lacks.
+
+        A key is fetched at most once per ``CREDIT_FETCH_INTERVAL_S``, and never twice at once,
+        so a refusal that repeats every chase round costs one listing per interval.
+        """
+        if self.debit_witness is None:
+            return
+        peers = self._credit_peers()
+        if not peers:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        for pub in pubs:
+            task = self._credit_tasks.get(pub)
+            last = self._credit_asked.get(pub)
+            if (task is not None and not task.done()) or \
+                    (last is not None and loop.time() - last < CREDIT_FETCH_INTERVAL_S):
+                continue
+            self._credit_asked[pub] = loop.time()
+            self._credit_tasks[pub] = loop.create_task(self.fetch_credits(pub, peers))
+
+    async def fetch_credits(self, pub: str, peers: "list[PeerAddress] | None" = None) -> int:
+        """Fetch and check the credits for ``pub`` this witness lacks; return those credited."""
+        from .catchup import fetch_credits
+
+        try:
+            return await fetch_credits(self, pub, self._credit_peers() if peers is None else peers)
+        except (OSError, ValueError) as exc:   # a failed save: the next refusal tries again
+            print(f"  credit fetch for {pub[:16]} failed: {exc}")
+            return 0
+
     # -- transport --------------------------------------------------------
 
     def _id_signing_key(self) -> "str | None":
@@ -1618,12 +1695,27 @@ class AsyncioP2PNode(BaseNode):
             return self._handle_slashing_evidence(msg)
         elif kind == "record-state":
             return self._serve_record_state(msg)
+        elif kind == "checkpoint-sync":
+            return self._handle_checkpoint_sync(msg)
+        elif kind == "claim-request":
+            return self._handle_claim_request(msg)
         elif kind == PEER_EXCHANGE_KIND:
             return self._handle_peer_exchange(msg, source_id)
         return self._error("unknown-kind", str(kind))
 
 
 BOND_MARGIN = 2   # epochs before a bond ends at which workers stop counting it (#439)
+CREDIT_FETCH_INTERVAL_S = 2.0   # at most one credit fetch per key in this time (#447)
+
+
+def _claim_parties(record) -> list[str]:
+    """The worker's and the consumer's keys of a release-claim wire map (best effort)."""
+    rec = record.get("record") if isinstance(record, dict) else None
+    if not isinstance(rec, dict):
+        return []
+    settlement = rec.get("settlement")
+    keys = [rec.get("worker_pub"), settlement.get("from") if isinstance(settlement, dict) else None]
+    return [k for k in keys if isinstance(k, str)]
 
 
 def _claim_order(claim: Attestation) -> tuple:

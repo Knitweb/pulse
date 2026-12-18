@@ -438,9 +438,9 @@ These are proposed follow-up changes and are not implemented here. Each keeps th
      - The reward becomes spendable at a quorum of `issuance-credit` records.
      - Measured on the real witnesses (n=7, q=5): a double spend needs 3 corrupt witnesses instead of 0, and so does issuing one piece of work twice.
      - The lock and the bond are done in #436, and served by `pulse node` in #439. Witnessed issuance now needs `--checkpoints`, so the genesis checkpoint enforces one set per web whenever it is on.
+     - A witness that missed a claim fetches the credit from its peers and checks a witness quorum of credits and debits. A restarted daemon catches up on finalised checkpoints from its peers and votes again (#447).
      - Still open:
        - a units claim that is false while the digest is right is not yet `false-work` evidence;
-       - a witness that missed a claim catches up only while the worker's daemon runs;
        - with zero witnessed supply nothing can mint (G9).
 3. **R3: bind owners to personhood and let a committee choose attesters.** Done, opt-in, in #411 (§4.1). This addresses G3.
    - Measured with a metered mint at k=5: the worker's choice gives honest workers 41.2% against 100% for the self-dealer. A committee of m=7 persons gives 72.1% against 76.4%. The self-dealer's lead over honest workers is gone, and honest release rises.

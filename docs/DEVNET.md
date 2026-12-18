@@ -52,8 +52,16 @@ anti_entropy = false       # full-sync backstop
 coop = false               # cooperative verification in each fabric
 coop_epoch_s = 5           # its epoch: batches go out once per epoch
 dial_timeout_s = 2         # connect and reply deadline of each fabric dial (#405)
+checkpoints = false        # finality gadget; the node wallet keys are the witness set (#447)
+epoch_ms = 1000            # checkpoint epoch length
 plugins = []               # modules each node imports first (see "Adding a check")
 ```
+
+With `checkpoints = true` each node runs the finality gadget and votes with its peers through
+the chaos proxy. The node wallet keys are then the witness set, so the harness-held witness keys,
+`pay` and `attest` do not apply. Each node's `status` carries a `checkpoints` section: the last
+finalised and justified epochs, per witness key the highest epoch a link with its vote justified
+(`voted`), and the keys with evidence.
 
 ## Chaos controls
 
