@@ -83,11 +83,12 @@ def counted_bond(locks: Iterable["Lock"], schedule, min_bond: int, epoch: int = 
 
     Without a ``schedule`` (the dynamic bond of KIP-0004 is off) every lock counts by its amount,
     as before, if their sum reaches ``min_bond``. With one, a lock that names ``terms_epoch`` counts
-    iff its amount met the requirement of **that** epoch (:meth:`BondSchedule.qualifies`), whatever
-    the requirement is now, and the locks without ``terms_epoch`` (made before the dynamic bond, or
-    before its activation) keep the static rule: they count together if their sum reaches
-    ``min_bond``, until ``lock_max`` epochs after the activation (:meth:`BondSchedule.legacy_counts`
-    at ``epoch``). Returns 0 when nothing counts.
+    by its amount: a witness quorum checked it against the terms of that epoch when it was locked
+    (:meth:`BondSchedule.check_lock`), and a later change of the requirement, or a copy of the terms
+    that is behind, never un-bonds it. The locks without ``terms_epoch`` (made before the activation)
+    keep the static rule, counting together if their sum reaches ``min_bond``, until ``lock_max``
+    epochs after the activation (:meth:`BondSchedule.legacy_counts` at ``epoch``). Returns 0 when
+    nothing counts.
     """
     locks = list(locks)
     if schedule is None:
@@ -95,8 +96,7 @@ def counted_bond(locks: Iterable["Lock"], schedule, min_bond: int, epoch: int = 
         return total if total >= min_bond else 0
     legacy = (sum(lock.amount for lock in locks if lock.terms_epoch is None)
               if schedule.legacy_counts(epoch) else 0)
-    dynamic = sum(lock.amount for lock in locks if lock.terms_epoch is not None
-                  and schedule.qualifies(lock.amount, lock.terms_epoch))
+    dynamic = sum(lock.amount for lock in locks if lock.terms_epoch is not None)
     return legacy + dynamic if (dynamic or legacy >= min_bond) else 0
 
 

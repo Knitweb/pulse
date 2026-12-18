@@ -473,7 +473,7 @@ class NodeConfig:
       comma-separated) sets the constants of :class:`~knitweb.token.bond_policy.BondParams`:
       ``c_num``, ``c_den`` (default 2/1), ``demand_window``, ``risk_window``, ``latency_window``
       (8 epochs each), ``floor`` (1000), ``cap`` (100000000), ``max_step_bps`` (1000),
-      ``lock_min`` (2), ``lock_max`` (100), ``sample_size`` (2), ``attesters`` (3), ``ref_units``
+      ``lock_min`` (4), ``lock_max`` (100), ``sample_size`` (2), ``attesters`` (3), ``ref_units``
       (64), ``ref_bad`` (1) and ``terms_tolerance`` (2). They are placeholders chosen so that
       ``tools/pls_sim.py`` is stable; with ``dynamic_bond_epoch`` unset, nothing changes.
     * ``attestations_required`` (``--attestations-required``,

@@ -299,21 +299,23 @@ def test_a_lock_keeps_the_terms_it_was_made_under():
     assert not sched.qualifies(low - 1, 3)
     assert not sched.qualifies(high, 99)               # an epoch not folded has no terms
     terms = sched.current
-    assert terms.effective_lock_epochs(BOND_MARGIN) == terms.lock_epochs + BOND_MARGIN
+    assert terms.effective_lock_epochs(BOND_MARGIN) == terms.lock_epochs + 2 * BOND_MARGIN
 
 
 @pytest.mark.property
-def test_counted_bond_follows_each_locks_own_terms():
+def test_a_terms_bond_counts_by_its_amount_because_the_witnesses_checked_it_at_lock_time():
     sched = _risen_schedule()
     low, high = sched.required_at(3), sched.required_at(9)
     mk = lambda amount, te: Lock("o", amount, ATTESTER_BOND, 50, 0, TS, terms_epoch=te)  # noqa: E731
-    live = [mk(low, 3), mk(high, 9), mk(1, 9)]
-    assert counted_bond(live, sched, 1) == low + high          # the 1-PLS-wei lock counts nowhere
-    assert counted_bond([mk(1, 9)], sched, 1) == 0
+    assert counted_bond([mk(low, 3), mk(high, 9)], sched, 1) == low + high
+    assert counted_bond([mk(1, 9)], sched, 1) == 1           # admission was the check, not this
+    assert sched.qualifies(low, 3) and not sched.qualifies(1, 9)   # the rule the witnesses apply
     legacy = Lock("o", 5, ATTESTER_BOND, 50, 0, TS)            # no terms: the static rule
     assert counted_bond([legacy], sched, 5) == 5 and counted_bond([legacy], sched, 6) == 0
     assert counted_bond([legacy, mk(low, 3)], sched, 6) == 5 + low
     assert counted_bond([mk(1, 9)], None, 1) == 1              # dynamic off: a plain amount
+    behind = bp.BondSchedule(bp.BondParams(activation_epoch=1))   # a node that folded nothing
+    assert behind.terms_at(9) is None and counted_bond([mk(low, 9)], behind, 1) == low
 
 
 @pytest.mark.property

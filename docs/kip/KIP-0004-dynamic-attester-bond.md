@@ -91,10 +91,19 @@ long time would otherwise keep a bond of 1 alive for ever.
 
 **In the daemon.** `--dynamic-bond-epoch N` turns it on from finalised epoch `N` (it needs
 `--checkpoints`). A daemon with `--lock-bond M` then locks `required_bond` plus 20% (at most `M`,
-which is the operator's ceiling) until `T + lock_epochs + BOND_MARGIN`, under the latest folded
-epoch `T`, and renews as before. `--bond-epochs` is not used then. Before the activation it locks
-a static bond that ends when the grandfathering ends. `node-status` (a read-only wire request)
-answers the finalised epoch and the terms in force, with `terms_cid`.
+which is the operator's ceiling) until `T + lock_epochs + 2 * BOND_MARGIN`, under the latest folded
+epoch `T >= 1`, and renews as before. Workers stop counting a bond `BOND_MARGIN` epochs before it
+ends and the renewal is locked an epoch before that, so a bond counts for `lock_epochs` and the next
+one overlaps it. `--bond-epochs` is not used then. Before the activation the daemon locks a static
+bond that ends when the grandfathering ends. `node-status` (a read-only wire request) answers the
+finalised epoch and the terms in force, with `terms_cid`.
+
+A daemon that is **not** a witness folds no statistics, because it witnesses no settlement. It
+therefore asks its witness peers (`node-status`) and acts only on the newest terms that a witness
+quorum reports identically (same `terms_cid`). A witness uses its own terms. A bond counts by its
+amount once it is proven (a witness quorum debited it): the check against the terms of
+`terms_epoch` is made by the witnesses when they debit the lock, and a node whose own terms are
+behind never un-bonds it.
 
 **Constants** (`BondParams`; set with `--bond-param NAME=VALUE`, repeatable). Every web daemon must
 use the same values. They are placeholders.
@@ -106,7 +115,7 @@ use the same values. They are placeholders.
 | `floor` | 1,000 | smallest required bond (PLS-wei); above zero, so something is always burnable |
 | `cap` | 100,000,000 | largest required bond |
 | `max_step_bps` | 1,000 | most the bond and the duration move per epoch (10%), at least one unit |
-| `lock_min`, `lock_max` | 2, 100 | bounds of the lock epochs (the evidence window) |
+| `lock_min`, `lock_max` | 4, 100 | bounds of the lock epochs: how long a bond counts. Short terms mean a renewal every few epochs, so the floor is not 2 |
 | `sample_size`, `attesters` | 2, 3 | `s` and `k` of the detection probability |
 | `ref_units`, `ref_bad` | 64, 1 | `n` and the false units of the reference lie |
 | `terms_tolerance` | 2 | most epochs old a `terms_epoch` may be at a witness |
@@ -118,12 +127,20 @@ below the floor of the dynamic terms would otherwise count.
 **Not committed yet (OPEN).** The statistics are **not** committed in a finalised checkpoint: the
 epoch `state` is a payload-free marker. Nothing makes two nodes agree on the terms except that every
 witness folds the same witnessed settlements. The fold in `bond_policy.py` is the deterministic
-reference, and `terms_cid` in `node-status` lets operators compare nodes. A node that missed
+reference, and `terms_cid` in `node-status` lets operators compare nodes. A witness puts a settlement into the
+epoch it has finalised when the claim arrives, so a claim that lands on an epoch boundary can be
+folded one epoch apart at two witnesses, and their terms differ by a few percent for a while; the 20%
+headroom of a daemon's bond is there for that, and a witness quorum still decides. A node that missed
 settlements (credits fetched by catch-up are not counted) can hold different terms: it then
 refuses a bond that others accept, or the reverse, until it folds the same. A witness quorum still
 decides whether a bond is debited, so a divergent minority cannot bond or un-bond anyone. The
 latency statistic is a proxy (issuance time to witnessed credit, in epochs): the factor 2 and
-`lock_min` cover the leg that it does not measure, from the credit to a proof. Committing the
+`lock_min` cover the leg that it does not measure, from the credit to a proof. **`lock_epochs` is how
+long a bond counts. It does not lengthen the evidence window**: after the last attestation that a
+worker counts, the bond is still locked `BOND_MARGIN + 1` epochs, as with a static bond, and an
+attester that stops renewing is exposed for only that long. A longer window needs workers to stop
+counting a bond `lock_epochs` before it ends, which needs `lock_epochs` in the lock or its proof.
+Committing the
 terms or the statistics in the checkpoint `state` needs a KIP of its own, with vectors.
 
 ## Test vectors
@@ -161,8 +178,14 @@ which bonds count.
   bounds it, and it falls back at the same rate.
 - **Static bond of 1.** A bond of 1 that was made before the activation counts for `lock_max`
   epochs after it, and not for ever.
-- **A bond that the witnesses refuse has taken its nonce.** The daemon therefore checks its own terms
-  one epoch ahead before it signs, and locks nothing when the terms would be refused.
+- **A bond that the witnesses refuse has taken its nonce.** The daemon therefore checks its terms
+  one epoch ahead before it signs, and locks nothing when they would be refused. A witness that sees
+  a lock more than `terms_tolerance` epochs after its `terms_epoch`, or that has not folded it yet,
+  refuses it, and then lags that sender's nonces even though a quorum debited the lock. The
+  tolerance is a trade between this and how stale terms may be.
+- **`node-status` is unsigned.** A non-witness daemon acts only on terms that a quorum of its
+  configured witness peers reports identically. An attacker who controls its connections to
+  those peers can still feed it terms that the witnesses refuse. Signing the reply needs a KIP.
 - **Terms not committed.** See OPEN above.
 
 ## Owner decisions

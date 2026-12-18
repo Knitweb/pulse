@@ -120,9 +120,10 @@ class BondParams:
       of the required bond. The floor is above zero, so a bond can always burn something.
     * ``max_step_bps`` (*x*, default 1,000: 10%): the most the bond and the duration change per
       epoch.
-    * ``lock_min`` (default 2) and ``lock_max`` (*E_max*, default 100): bounds of the lock
-      duration in finalised epochs. 2 is the evidence window; a daemon adds the node's
-      ``BOND_MARGIN`` on top (:meth:`BondTerms.effective_lock_epochs`).
+    * ``lock_min`` (default 4) and ``lock_max`` (*E_max*, default 100): bounds of the lock
+      duration in finalised epochs: how long a bond counts. A daemon locks it for that plus twice
+      the node's ``BOND_MARGIN`` (:meth:`BondTerms.effective_lock_epochs`): workers stop counting a
+      bond ``BOND_MARGIN`` epochs before it ends, and the next bond is locked an epoch before that.
     * ``sample_size`` (*s*, default 2), ``attesters`` (*k*, default 3), ``ref_units`` (*n*, default
       64) and ``ref_bad`` (default 1): the sampled re-execution that prices detection, the row
       ``s = 2, k = 3`` of the #452 table. One false unit is the smallest lie, so it has the lowest
@@ -142,7 +143,7 @@ class BondParams:
     floor: int = 1_000
     cap: int = 100_000_000
     max_step_bps: int = 1_000
-    lock_min: int = 2
+    lock_min: int = 4
     lock_max: int = 100
     sample_size: int = 2
     attesters: int = 3
@@ -245,8 +246,10 @@ class BondTerms:
     p_detect_ppm: int
 
     def effective_lock_epochs(self, margin: int) -> int:
-        """The term a daemon locks: the evidence window plus the node's ``BOND_MARGIN``."""
-        return self.lock_epochs + margin
+        """The term a daemon locks: the epochs the bond counts, plus ``margin`` twice. Workers stop
+        counting a bond ``margin`` epochs before its ``until``, and the renewal is locked ``margin``
+        epochs before that, so a bond counts for ``lock_epochs`` and the next one overlaps it."""
+        return self.lock_epochs + 2 * margin
 
     def to_record(self) -> dict:
         """A canonical-encodable map that operators can compare across nodes. ``demand`` is a
@@ -415,22 +418,24 @@ class BondSchedule:
         return required is not None and amount >= required
 
     def check_lock(self, *, amount: int, until: int, terms_epoch: Optional[int],
-                   finalised_epoch: int) -> Optional[str]:
+                   finalised_epoch: int, folded: Optional[BondTerms] = None) -> Optional[str]:
         """Why a witness at ``finalised_epoch`` refuses a new attester bond, or ``None`` to accept.
 
         Terms are folded through ``finalised_epoch - 1`` (an epoch's stats close when the next
         one is finalised), so a daemon locks under the latest folded epoch. A witness accepts a
         ``terms_epoch`` that it has folded and that is at most ``terms_tolerance`` epochs old.
+        ``folded`` is for a daemon that is not a witness: the terms that a witness quorum
+        reported, which it checks in place of its own (it folds no statistics).
         """
         if not self.active(finalised_epoch):
             return None if terms_epoch is None else "dynamic bond terms are not active yet"
         if terms_epoch is None:
             return "an attester bond needs terms_epoch since the dynamic bond activated"
-        if terms_epoch > self.as_of or terms_epoch > finalised_epoch:
+        if terms_epoch > finalised_epoch or (folded is None and terms_epoch > self.as_of):
             return f"terms epoch {terms_epoch} is not folded here yet"
         if finalised_epoch - terms_epoch > self.params.terms_tolerance:
             return f"terms epoch {terms_epoch} is older than {self.params.terms_tolerance} epochs"
-        terms = self.terms_at(terms_epoch)
+        terms = folded if folded is not None else self.terms_at(terms_epoch)
         if terms is None:
             return f"no terms are kept for epoch {terms_epoch}"
         if amount < terms.required_bond:

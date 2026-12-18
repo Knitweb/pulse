@@ -1340,6 +1340,47 @@ class AsyncioP2PNode(BaseNode):
         self._kick_witnesses()
         return lock
 
+    def _is_witness(self) -> bool:
+        policy = self.account.finality if self.account is not None else None
+        return policy is not None and self.account.pub in policy.witnesses
+
+    async def _quorum_terms(self):
+        """The newest bond terms that a witness quorum reports as active, or ``None``.
+
+        A daemon that is not a witness folds no statistics, so it reads ``node-status`` of the
+        witness peers. Replies are grouped by ``terms_cid``: the terms count only if a quorum
+        of the web's witnesses (their addresses are the witness keys) returns the same record.
+        """
+        from ..token.bond_policy import BondTerms  # deferred: token imports p2p
+
+        policy = self.account.finality if self.account is not None else None
+        if policy is None:
+            return None
+        replies = await asyncio.gather(
+            *(self._roundtrip(peer, {"kind": "node-status"}) for peer in self.witness_peers),
+            return_exceptions=True)
+        groups: dict[str, list[dict]] = {}
+        for reply in replies:
+            bond = reply.get("bond") if isinstance(reply, dict) else None
+            if (isinstance(bond, dict) and reply.get("kind") == "node-status-reply"
+                    and bond.get("mode") == "dynamic" and bond.get("active") is True
+                    and isinstance(bond.get("terms_cid"), str)):
+                groups.setdefault(bond["terms_cid"], []).append(bond)
+        best = None
+        for group in groups.values():
+            if len(group) >= policy.required and (
+                    best is None or group[0]["as_of_epoch"] > best[0]["as_of_epoch"]):
+                best = group
+        if best is None:
+            return None
+        b = best[0]
+        try:
+            return BondTerms(as_of_epoch=b["as_of_epoch"], required_bond=b["required_bond"],
+                             lock_epochs=b["lock_epochs"], demand=int(b["demand"]),
+                             reward_at_risk=b["reward_at_risk"], p_detect_ppm=b["p_detect_ppm"])
+        except (KeyError, TypeError, ValueError):
+            return None
+
     async def keep_bond(self, timestamp: int | None = None) -> "Lock | None":
         """Lock a new bond of ``bond_amount`` before the own bond stops counting.
 
@@ -1365,7 +1406,11 @@ class AsyncioP2PNode(BaseNode):
         if dynamic:
             # Dynamic terms (KIP-0004): lock what the latest folded epoch requires, with some
             # headroom, if the operator's ceiling (``bond_amount``) and the balance allow it.
-            terms = schedule.current
+            # A witness reads its own terms. Any other daemon folds nothing (it witnesses no
+            # settlement), so it asks the witnesses and acts only on terms that a quorum shares.
+            terms = schedule.current if self._is_witness() else await self._quorum_terms()
+            if terms is None or terms.as_of_epoch < 1:   # epoch 0 is genesis: no terms are kept
+                return None
             amount = terms.required_bond + terms.required_bond * BOND_HEADROOM_BPS // 10_000
             amount = min(amount, self.bond_amount)
             if amount < terms.required_bond or account.balance() < amount:
@@ -1374,7 +1419,7 @@ class AsyncioP2PNode(BaseNode):
             # A witness that is one epoch ahead must still accept these terms: a lock that the
             # witnesses refuse has taken its nonce and cannot be taken back.
             if schedule.check_lock(amount=amount, until=until, terms_epoch=terms.as_of_epoch,
-                                   finalised_epoch=epoch + 1) is not None:
+                                   finalised_epoch=epoch + 1, folded=terms) is not None:
                 return None
             return await self.lock_bond(amount, until, timestamp, terms_epoch=terms.as_of_epoch)
         if account.balance() < self.bond_amount:

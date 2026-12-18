@@ -598,7 +598,7 @@ without `--dynamic-bond-epoch` (`docs/FINALITY.md`).
   a bond too small. The numbers are the first table of §8.2 "Dynamic attester bond".
 - **Open.** The statistics are not committed in a finalised checkpoint (the epoch `state` is a
   payload-free marker), so nodes agree on the terms only because they fold the same witnessed
-  settlements. `node-status` returns `terms_cid` so that operators can compare. Credits fetched by
+  settlements, and a claim on an epoch boundary can be folded one epoch apart at two witnesses. `node-status` returns `terms_cid` so that operators can compare. Credits fetched by
   catch-up are not counted. The constants are placeholders chosen so that the simulation is stable.
   The latency is a proxy, covered by the factor 2 and `lock_min`.
 

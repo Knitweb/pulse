@@ -16,9 +16,15 @@ from knitweb.core import canonical
 from knitweb.p2p.node import BOND_MARGIN
 from knitweb.token.mint import NATIVE, attest_useful_work
 
-from .test_daemon_witnessed_issuance import NAMES, Web, _job, _until
+from .test_daemon_witnessed_issuance import EPOCH_MS, NAMES, Web, _job, _until
 
-PARAMS = ("floor=6", "cap=40", "lock_min=10", "lock_max=12", "max_step_bps=2500")
+EPOCH_S = EPOCH_MS / 1000
+
+# Epochs of 150 ms and a loop that sleeps in between: a witness can be two epochs ahead of the
+# daemon that signs a lock, so the test allows terms up to 4 epochs old. A real web has epochs of
+# minutes, and the default tolerance is 2.
+PARAMS = ("floor=6", "cap=40", "lock_min=3", "lock_max=4", "max_step_bps=2500",
+          "terms_tolerance=4")
 
 
 class DynamicWeb(Web):
@@ -53,18 +59,24 @@ def test_the_attester_locks_the_required_bond_and_the_witnesses_agree_on_the_ter
             await _until(lambda: dynamic_bond() is not None, timeout=30)
             lock = dynamic_bond()
             assert lock.amount == 7
-            assert lock.until == lock.terms_epoch + 10 + BOND_MARGIN
+            assert lock.until == lock.terms_epoch + 3 + 2 * BOND_MARGIN
             assert att.bonded(att.account.pub)
             await _until(lambda: lock.cid in web["hub"].lock_book.locks)
+            # Over about ten epochs the daemon renews as the old bond runs out, and does not
+            # lock a new bond every tick: a few live bonds at a time, all proven.
+            for _ in range(10):
+                await asyncio.sleep(EPOCH_S)
+                live = [o for o in att.own_locks.values() if not o.released]
+                assert len(live) <= 6 and att.account.balance(NATIVE) >= 0
+            await _until(lambda: att.bonded(att.account.pub))
+            quiet = min(web[n].bond_schedule.as_of for n in NAMES)   # folded before the job
 
             # One job through the bonded attester: the stats of the epoch it settles in.
             iss = web.complete(job, proof)
             work = attest_useful_work(job, proof, iss, att.account.priv)
             assert await att.send_attestation(hub.address, work) == "released"
             await _until(lambda: not hub.treasury.awaiting_witness)
-            await _until(lambda: all(web[n].bond_stats is not None and any(
-                s.reward_at_risk for s in web[n].bond_stats.stats_through(10**6))
-                for n in NAMES))
+            await _until(lambda: all(web[n].debit_witness.minted == iss.amount for n in NAMES))
 
             # A static bond (no terms_epoch) is refused once the dynamic bond is active: the
             # witnesses never debit it, so the bond never proves.
@@ -77,10 +89,12 @@ def test_the_attester_locks_the_required_bond_and_the_witnesses_agree_on_the_ter
             status = await _status(att, hub.address)
             assert status["bond"]["mode"] == "dynamic" and status["bond"]["active"]
             assert status["bond"]["required_bond"] >= 6
-            await _until(lambda: len({web[n].bond_schedule.as_of for n in NAMES}) == 1
-                         and web["hub"].bond_schedule.as_of >= 3, timeout=30)
-            epoch = min(web[n].bond_schedule.as_of for n in NAMES)
-            cids = {canonical.cid(web[n].bond_schedule.terms_at(epoch).to_record())
+            # Every daemon folded the same quiet epochs the same way. An epoch with a job in it
+            # can differ at an epoch boundary (a witness buckets a claim by its own finalised
+            # epoch: the OPEN gap of KIP-0004), so the terms are compared before the job.
+            await _until(lambda: min(web[n].bond_schedule.as_of for n in NAMES) > quiet,
+                         timeout=30)
+            cids = {canonical.cid(web[n].bond_schedule.terms_at(quiet).to_record())
                     for n in NAMES}
             assert len(cids) == 1
         finally:
@@ -101,6 +115,47 @@ def test_a_daemon_without_the_flag_answers_node_status_with_the_static_rules(tmp
             assert status["bond"]["mode"] == "static" and not status["bond"]["active"]
             assert status["bond"]["required_bond"] == 1 and status["bond"]["lock_epochs"] == 100
             assert web["hub"].bond_schedule is None
+        finally:
+            await web.stop()
+
+    asyncio.run(scenario())
+
+
+class NonWitnessWeb(DynamicWeb):
+    """Three witnesses (hub, payee, w4); the attester is an ordinary daemon of the web."""
+
+    def config(self, n):
+        cfg = super().config(n)
+        witness_names = [m for m in NAMES if m != "att"]
+        peers = tuple(f"127.0.0.1:{self.ports[m]}" for m in witness_names)
+        return dataclasses.replace(
+            cfg, witnesses=tuple(self.pubs[m] for m in witness_names), witness_peers=peers)
+
+
+@pytest.mark.interop
+def test_an_attester_that_is_not_a_witness_locks_the_terms_that_a_witness_quorum_reports(tmp_path):
+    web = NonWitnessWeb(tmp_path, att_funds=50, bond=10)
+
+    async def scenario():
+        for n in NAMES:
+            await web.start(n)
+        att = web["att"]
+        try:
+            assert not att._is_witness() and web["hub"]._is_witness()
+            terms = None
+            for _ in range(200):
+                terms = await att._quorum_terms()
+                if terms is not None and terms.as_of_epoch >= 1:
+                    break
+                await asyncio.sleep(0.05)
+            assert terms is not None and terms.required_bond == 6
+            # Its own schedule folds nothing, yet it locks under the witnesses' terms and they
+            # debit the lock: the bond proves and counts.
+            await _until(lambda: any(o.proven and o.lock.terms_epoch is not None
+                                     for o in att.own_locks.values()), timeout=30)
+            assert att.bonded(att.account.pub)
+            assert all(not o.proven or o.lock.amount == 7 for o in att.own_locks.values()
+                       if o.lock.terms_epoch is not None)
         finally:
             await web.stop()
 

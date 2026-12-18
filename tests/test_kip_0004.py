@@ -111,3 +111,30 @@ def test_the_environment_and_the_command_line_set_the_same_config():
     assert NodeConfig.from_env({"PULSE_WITNESSES": key, "PULSE_CHECKPOINTS": "1",
                                 "PULSE_CHECKPOINT_GENESIS_MS": "0"}).dynamic_bond_epoch is None
     assert hasattr(cli, "main")
+
+
+def _main_config(monkeypatch, *flags):
+    """The NodeConfig that ``pulse node`` builds from ``flags``, without running a node."""
+    seen = {}
+
+    async def fake_run_node(wallet, listen, config=None, **kw):
+        seen["config"] = config
+
+    monkeypatch.setattr(cli, "run_node", fake_run_node)
+    key = crypto.generate_keypair()[1]
+    argv = ["node", "--wallet", "w.cbor", "--listen", "127.0.0.1:0", "--witness", key, "--checkpoints",
+            "--checkpoint-genesis-ms", "0", *flags]
+    cli.main(argv)
+    return seen["config"]
+
+
+def test_pulse_node_flags_reach_the_config_and_absent_flags_leave_it_off(monkeypatch):
+    off = _main_config(monkeypatch)
+    assert off.dynamic_bond_epoch is None and off.bond_params == () and off.bond_policy() is None
+    on = _main_config(monkeypatch, "--dynamic-bond-epoch", "9",
+                      "--bond-param", "floor=10", "--bond-param", "cap=100")
+    assert on.dynamic_bond_epoch == 9 and on.bond_params == ("floor=10", "cap=100")
+    assert (on.bond_policy().floor, on.bond_policy().cap) == (10, 100)
+    with pytest.raises(SystemExit, match="floor"):
+        _main_config(monkeypatch, "--dynamic-bond-epoch", "9", "--attester-bond", "50",
+                     "--bond-param", "floor=10")
