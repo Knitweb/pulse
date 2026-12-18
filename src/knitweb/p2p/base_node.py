@@ -36,7 +36,7 @@ from . import identity
 from .anti_entropy import AntiEntropy, Backoff
 from .metrics import Metrics
 from .peer_identity_gate import PeerIdentityGate
-from .relay import ENVELOPE_ID_PROOF_KEY, ENVELOPE_PEER_KEY
+from .relay import ENVELOPE_ID_PROOF_KEY, ENVELOPE_ID_SESSION_KEY, ENVELOPE_PEER_KEY
 from .reputation import (
     DEFAULT_REPUTATION_DECAY_PER_ROUND,
     Offense,
@@ -100,6 +100,11 @@ class BaseNode:
         self.identity_gate = PeerIdentityGate(
             self.reputation, proof_window_s=self._id_proof_window_s
         )
+        # Peer sessions (#443), dialing side: pairwise keys by peer address. Kept
+        # half as long as the receiver keeps its side, so a full proof renews the
+        # receiver's session before it expires.
+        self._id_sessions = identity.SessionKeys(ttl=identity.DEFAULT_SESSION_TTL_S // 2)
+        self._id_network: "tuple[str, str] | None" = None
         # Integer-only observability over the wire path (frames in/out,
         # malformed/oversized frames, banned-peer refusals, …). Node-local
         # bookkeeping only: it touches no signed record and no hash path, so a
@@ -326,6 +331,14 @@ class BaseNode:
             # from one proven identity collapse to ONE source group.
             source_id = verdict.rep_key if verdict is not None else carrier_id
             out = self._route(msg.get("kind"), msg, source_id)
+            # Peer sessions (#443): tell the dialer our identity key when its full
+            # proof opened a session, or "" when its session proof failed.
+            if verdict is not None and verdict.session is not None and isinstance(out, dict):
+                network = self._id_network_identity()
+                out = dict(out)
+                out[ENVELOPE_ID_SESSION_KEY] = (
+                    network[1] if verdict.session and network is not None else ""
+                )
         except self._dispatch_errors as exc:
             # A forged author signature surfaces here as a routing error mentioning
             # "signature"; with a positively-identified sender it is a graded
@@ -407,11 +420,13 @@ class BaseNode:
             if raw_proof is not None
             else None
         )
+        network = self._id_network_identity()
         return self.identity_gate.resolve(
             carrier_id,
             proof=proof,
             now=self._id_proof_now(),
             binding=self._id_proof_binding(body),
+            own_key=network[0] if network is not None else None,
         )
 
     def _resolve_peer_id(self, carrier_id, raw_proof) -> "str | None":
@@ -459,7 +474,7 @@ class BaseNode:
             return None
         return identity.network_signing_key(financial)
 
-    def _stamp_id_proof(self, request: dict) -> dict:
+    def _stamp_id_proof(self, request: dict, peer=None) -> dict:
         """Attach an OPTIONAL fresh identity proof to an outbound ``request``.
 
         Returns ``request`` unchanged when this node is keyless. Otherwise returns
@@ -473,17 +488,60 @@ class BaseNode:
         namespace — it never enters the canonical/hashed bytes the carrier frames,
         so a Knit's CID is unchanged whether or not a proof is attached, and the
         financial public key never appears anywhere in the dispatched envelope.
+
+        With ``peer`` and a live session for it (#443), the proof is a session proof:
+        an HMAC under the pairwise key over the same bytes, so neither side spends an
+        ECDSA operation on it.
         """
         signing_key = self._id_network_signing_key()
         if signing_key is None:
             return request
         binding = self._id_proof_binding(request)
-        proof = identity.make_id_proof(
-            signing_key, timestamp=self._id_proof_now(), binding=binding
-        )
+        now = self._id_proof_now()
+        session = self._id_sessions.get(peer.uri(), now=now) if peer is not None else None
+        if session is not None:
+            # Peer sessions (#443): an HMAC under the pairwise key, no signature.
+            proof = identity.make_session_proof(
+                session, self._id_network_identity()[1], timestamp=now, binding=binding
+            )
+        else:
+            proof = identity.make_id_proof(signing_key, timestamp=now, binding=binding)
         stamped = dict(request)
         stamped[ENVELOPE_ID_PROOF_KEY] = identity.id_proof_to_record(proof)
         return stamped
+
+    def _id_network_identity(self) -> "tuple[str, str] | None":
+        """This node's identity (private, public) key pair, or None when keyless.
+
+        The public key is derived once per private key, not per request.
+        """
+        priv = self._id_network_signing_key()
+        if priv is None:
+            return None
+        if self._id_network is None or self._id_network[0] != priv:
+            self._id_network = (priv, crypto.public_from_private(priv))
+        return self._id_network
+
+    async def _dial_with_id(self, peer, msg: dict) -> dict:
+        """Dial ``peer`` with an identity proof and keep any session it offers (#443).
+
+        A reply carrying the receiver's identity key opens a session for ``peer``;
+        an empty one (our session proof failed there) drops it, so the next request
+        carries a full proof again.
+        """
+        resp = await self.dialer.dial(peer, self._stamp_id_proof(msg, peer))
+        if isinstance(resp, dict) and ENVELOPE_ID_SESSION_KEY in resp:
+            offered = resp.pop(ENVELOPE_ID_SESSION_KEY)
+            name, now = peer.uri(), self._id_proof_now()
+            network = self._id_network_identity()
+            if not (isinstance(offered, str) and offered and network is not None):
+                self._id_sessions.drop(name)
+            elif self._id_sessions.get(name, now=now) is None:
+                # Concurrent dials may all carry full proofs: derive the key once.
+                key = identity.session_key(network[0], offered)
+                if key is not None:
+                    self._id_sessions.put(name, key, now=now)
+        return resp
 
     def _on_frame_fault(self, peer_id: str, exc: WireError) -> dict:
         """Carrier callback: a malformed/oversized frame from an identified peer.

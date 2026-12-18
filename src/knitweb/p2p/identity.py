@@ -28,6 +28,7 @@ no Knit's CID changes because of anything here. Values are bytes/str/int only.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import os
 from dataclasses import dataclass
 
@@ -54,6 +55,12 @@ __all__ = [
     "id_proof_to_record",
     "id_proof_from_record",
     "SeenProofCache",
+    "SESSION_TAG",
+    "DEFAULT_SESSION_TTL_S",
+    "DEFAULT_SESSION_CAP",
+    "session_key",
+    "make_session_proof",
+    "SessionKeys",
 ]
 
 # The order N of the secp256k1 group. A private scalar is a non-zero integer in
@@ -106,6 +113,15 @@ NODE_PEER_PREFIX = "node:"
 # proof stops being replayable shortly after it is seen. A pure integer policy
 # knob; it touches no canonical/hashed/signed-record bytes.
 DEFAULT_PROOF_WINDOW_S = 60
+
+# Peer sessions (#443). After one full proof, two nodes share a pairwise key: the
+# ECDH of their identity keys, hashed under this tag. Later requests carry an HMAC
+# under that key instead of an ECDSA signature. A receiver keeps a session for
+# ``DEFAULT_SESSION_TTL_S`` seconds after the last full proof, and at most
+# ``DEFAULT_SESSION_CAP`` sessions (oldest evicted first).
+SESSION_TAG = b"knitweb-p2p-identity-session:v1|"
+DEFAULT_SESSION_TTL_S = 600
+DEFAULT_SESSION_CAP = 1024
 
 
 @dataclass(frozen=True)
@@ -273,6 +289,8 @@ class PiggybackProof:
     ``binding`` is the connection/body context the proof is tied to (#90; empty
     bytes for an unbound proof); ``sig`` is the DER-encoded ECDSA signature (hex)
     over ``PIGGYBACK_TAG || timestamp || len(binding) || binding || nonce``.
+    A session proof (#443) carries ``mac``, an HMAC-SHA256 over the same bytes under
+    the pairwise session key, and an empty ``sig``.
     Immutable, integers/bytes/str only.
     """
 
@@ -281,6 +299,7 @@ class PiggybackProof:
     timestamp: int
     sig: str
     binding: bytes = b""
+    mac: bytes = b""
 
     def message(self) -> bytes:
         """The exact bytes this proof signs (tag, timestamp, binding, nonce)."""
@@ -329,12 +348,55 @@ def make_id_proof(
     )
 
 
+def session_key(own_priv: str, peer_pub: str) -> bytes | None:
+    """The pairwise session key of two identity keys (#443), or None.
+
+    ``sha256(SESSION_TAG || x)``, where ``x`` is the ECDH x-coordinate of
+    ``own_priv · peer_pub``; both sides derive the same key. A non-canonical or
+    invalid ``peer_pub`` (#384) gives None.
+    """
+    shared = crypto.shared_secret(own_priv, peer_pub)
+    return None if shared is None else crypto.sha256(SESSION_TAG + shared)
+
+
+def _session_mac(key: bytes, message: bytes) -> bytes:
+    return hmac.new(key, message, hashlib.sha256).digest()
+
+
+def make_session_proof(
+    key: bytes,
+    pubkey: str,
+    *,
+    nonce: bytes | None = None,
+    timestamp: int,
+    binding: bytes = b"",
+) -> PiggybackProof:
+    """A session proof (#443): the piggyback message, authenticated by HMAC.
+
+    ``key`` is the pairwise :func:`session_key`; ``pubkey`` is the sender's identity
+    public key. Same nonce, timestamp and binding rules as :func:`make_id_proof`,
+    but no ECDSA signature.
+    """
+    if nonce is None:
+        nonce = os.urandom(NONCE_LEN)
+    message = _piggyback_message(bytes(nonce), timestamp, bytes(binding))
+    return PiggybackProof(
+        pubkey=pubkey,
+        nonce=bytes(nonce),
+        timestamp=timestamp,
+        sig="",
+        binding=bytes(binding),
+        mac=_session_mac(key, message),
+    )
+
+
 def verify_id_proof(
     proof: PiggybackProof,
     *,
     now: int,
     window: int = DEFAULT_PROOF_WINDOW_S,
     binding: bytes = b"",
+    session: bytes | None = None,
 ) -> str | None:
     """Check a piggybacked ``proof`` against the verifier's clock and binding.
 
@@ -358,6 +420,11 @@ def verify_id_proof(
     accepted at most once even on its own binding) is the seen-proof cache owned by
     :class:`SeenProofCache` / the connection gate, which is stateful and so lives
     outside this pure function.
+
+    A session proof (``proof.mac`` set, #443) is checked against ``session``, the
+    pairwise key the caller holds for ``proof.pubkey``, instead of by ECDSA. With no
+    ``session`` it fails. Binding, freshness and the caller's replay cache apply
+    exactly as for a signed proof.
     """
     if not isinstance(now, int) or isinstance(now, bool):
         raise TypeError("now must be int")
@@ -366,6 +433,12 @@ def verify_id_proof(
     if proof.binding != bytes(binding):
         return None
     if abs(now - proof.timestamp) > window:
+        return None
+    if proof.mac:
+        if session is not None and hmac.compare_digest(
+            _session_mac(session, proof.message()), proof.mac
+        ):
+            return node_peer_id(proof.pubkey)
         return None
     if crypto.verify(proof.pubkey, proof.message(), proof.sig):
         return node_peer_id(proof.pubkey)
@@ -393,6 +466,8 @@ def id_proof_to_record(proof: PiggybackProof) -> dict:
     }
     if proof.binding:
         record["bind"] = proof.binding
+    if proof.mac:
+        record["mac"] = proof.mac
     return record
 
 
@@ -416,7 +491,10 @@ def id_proof_from_record(record) -> PiggybackProof | None:
     timestamp = record.get("ts")
     sig = record.get("sig")
     binding = record.get("bind", b"")
+    mac = record.get("mac", b"")
     if not isinstance(pubkey, str) or not isinstance(sig, str):
+        return None
+    if not isinstance(mac, (bytes, bytearray)) or len(mac) not in (0, 32):
         return None
     if not isinstance(nonce, (bytes, bytearray)):
         return None
@@ -430,6 +508,7 @@ def id_proof_from_record(record) -> PiggybackProof | None:
         timestamp=timestamp,
         sig=sig,
         binding=bytes(binding),
+        mac=bytes(mac),
     )
 
 
@@ -512,3 +591,46 @@ class SeenProofCache:
 
     def __len__(self) -> int:
         return len(self._seen)
+
+
+class SessionKeys:
+    """Pairwise session keys (#443), each kept ``ttl`` seconds after it was last put.
+
+    Keyed by a string (the peer's identity public key on the receiving side, the
+    peer's address on the dialing side). At most ``capacity`` entries; the least
+    recently put is evicted first. The clock is passed in, as elsewhere here.
+    """
+
+    def __init__(
+        self, *, ttl: int = DEFAULT_SESSION_TTL_S, capacity: int = DEFAULT_SESSION_CAP
+    ) -> None:
+        if not isinstance(ttl, int) or isinstance(ttl, bool) or ttl < 0:
+            raise ValueError("ttl must be an int >= 0")
+        if not isinstance(capacity, int) or isinstance(capacity, bool) or capacity < 1:
+            raise ValueError("capacity must be an int >= 1")
+        self._ttl = ttl
+        self._capacity = capacity
+        self._keys: "dict[str, tuple[bytes, int]]" = {}
+
+    def get(self, name: str, *, now: int) -> bytes | None:
+        """The live key for ``name``, or None (an expired entry is dropped)."""
+        entry = self._keys.get(name)
+        if entry is None:
+            return None
+        if now >= entry[1]:
+            del self._keys[name]
+            return None
+        return entry[0]
+
+    def put(self, name: str, key: bytes, *, now: int) -> None:
+        """Keep ``key`` for ``name`` until ``now + ttl``."""
+        self._keys.pop(name, None)
+        while len(self._keys) >= self._capacity:
+            del self._keys[next(iter(self._keys))]
+        self._keys[name] = (key, now + self._ttl)
+
+    def drop(self, name: str) -> None:
+        self._keys.pop(name, None)
+
+    def __len__(self) -> int:
+        return len(self._keys)
