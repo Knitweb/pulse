@@ -1,0 +1,10 @@
+-- scenario 3: a node dies and comes back via snapshot, not replay --
+starting a 4-node devnet, checkpoints every 300 ms, a snapshot every 5 epoch(s)
+sent 80 real payer transfers; every daemon witnessed each one
+killed node n4 (pid 5670) with SIGKILL -- no clean shutdown
+the other 3 nodes kept finalising without it: now at epoch 5 or later
+30 epochs finalised; a snapshot of a finalised checkpoint after the transfers is now offered by every live node
+a late joiner reaches the identical witness view (7 state items) two ways over the real wire protocol against the 3 live daemons:
+  full replay:  112 ms, 95,031 bytes (chain 54,373 B + records behind it 40,658 B)
+  fast sync:    7 ms, 15,302 bytes (snapshot 8,314 B anchored at epoch 30 in 1 chunk(s), tail 6,988 B)
+  fast sync moved 16% of the replay's bytes in 6% of its time

@@ -1,0 +1,12 @@
+{
+  "client_balance_after": 9993000,
+  "client_balance_before": 10000000,
+  "queries": 7,
+  "server_balance_after": 7000,
+  "server_balance_before": 0,
+  "settled_amount": 7000,
+  "settlement_knit_id": "bafyreiecfdcx5qbg6acwopyicnftrjgpidrchbcafn3kjksqt5n7rtdphi",
+  "supply_after": 10000000,
+  "supply_before": 10000000,
+  "total_minted": 0
+}

@@ -1,0 +1,9 @@
+-- scenario 1: finality under partition and recovery --
+starting a 7-node devnet, real finality checkpoints every 400 ms (quorum 5 of 7)
+finality established: every node has finalised epoch 2 or later
+partitioning the network: majority side ['n1', 'n2', 'n3', 'n4', 'n5'] (5 of 7 nodes, meets the quorum) vs minority side ['n6', 'n7'] (2 node(s))
+while partitioned: majority side finalised 2 more epoch(s), now at {'n1': 4, 'n2': 4, 'n3': 4, 'n4': 4, 'n5': 4}; minority side made no progress, flat at {'n6': 2, 'n7': 2}
+partition healed
+minority caught up: every minority node is now finalised at epoch 6 or later (it had missed up to 4)
+the minority's votes now justify checkpoints past epoch 4 on the majority side; slashing evidence per node: {'n1': 0, 'n2': 0, 'n3': 0, 'n4': 0, 'n5': 0, 'n6': 0, 'n7': 0}
+final epoch across all 7 nodes once healed: {'n1': 6, 'n2': 6, 'n3': 6, 'n4': 6, 'n5': 6, 'n6': 6, 'n7': 6}
