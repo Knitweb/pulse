@@ -149,7 +149,9 @@ def test_a_coop_daemon_answers_record_state(tmp_path):
         await asyncio.wait_for(ready.wait(), timeout=5)
         daemon = live[0]
         good = _envelope(4)
-        assert daemon.coop.receive(*good).state == coop.RECEIVED   # waits for the beacon (#431)
+        first = daemon.coop.receive(*good)
+        # It waits for the beacon (#431), unless the 5 % spot check picked it.
+        assert first.state == coop.RECEIVED or first.checked
         assert daemon.coop.receive(*good, force=True).state == coop.SAMPLED
         async with AsyncioP2PNode() as client:
             state = await client.query_record_state(daemon.address, canonical.cid(good[1]))
