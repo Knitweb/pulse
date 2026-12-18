@@ -37,6 +37,10 @@ class Braid:
     def head(self) -> Fiber:
         return self.fibers[-1]
 
+    def contains_knit(self, knit_id: str) -> bool:
+        """True iff a Fiber in this Braid was caused by ``knit_id``."""
+        return knit_id in self._spent_knits
+
     def weave(self, fiber: Fiber) -> Fiber:
         """Append ``fiber`` to the chain after checking all Braid invariants."""
         head = self.head

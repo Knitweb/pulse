@@ -53,11 +53,11 @@ def test_daemon_autopersists_received_knit_without_clean_shutdown(tmp_path):
             await asyncio.sleep(0.05)  # let the autosave loop run a poll
             # Read the file as if the daemon crashed NOW (no clean shutdown):
             persisted = store.load_node(payee_path)
-            assert persisted.balance("PLS") == 30   # received knit already on disk
+            assert persisted.pending_balance("PLS") == 30   # received knit already on disk
         finally:
             stop.set()
             await saver
             await server.stop()
 
     asyncio.run(scenario())
-    assert cli.cmd_balance(payee_path) == 30
+    assert store.load_node(payee_path).pending_balance("PLS") == 30

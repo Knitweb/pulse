@@ -272,16 +272,19 @@ async def cmd_pay(
 
 
 def _autosave_once(node: AccountNode, path: str, last_cid: str | None) -> str:
-    """Persist ``node`` iff its braid head changed since ``last_cid``; return the new head.
+    """Persist ``node`` iff its state changed since ``last_cid``; return the new state key.
 
-    The braid head CID advances whenever a Knit is applied (sent or received), so this
-    snapshots exactly when state changed and is a no-op otherwise. Pure + deterministic —
-    the daemon's autosave loop is just this called on a timer.
+    The key is the braid head CID, which advances whenever a Knit is applied (sent or
+    confirmed), plus the ids of pending received Knits when there are any. So this snapshots
+    exactly when state changed and is a no-op otherwise. Pure + deterministic — the daemon's
+    autosave loop is just this called on a timer.
     """
-    head = node.braid.head.cid
-    if head != last_cid:
+    key = node.braid.head.cid
+    if node.pending:
+        key += "+" + ",".join(sorted(node.pending))
+    if key != last_cid:
         store.save_node(node, path)
-    return head
+    return key
 
 
 async def _autosave_loop(
@@ -577,7 +580,9 @@ def main(argv: list[str] | None = None) -> int:
         addr, pub = cmd_address(args.wallet)
         print(f"{addr}\n{pub}")
     elif args.cmd == "balance":
-        print(cmd_balance(args.wallet, args.symbol))
+        pending = store.load_node(args.wallet).pending_balance(args.symbol)
+        confirmed = cmd_balance(args.wallet, args.symbol)
+        print(f"{confirmed} (+{pending} pending confirmation)" if pending else confirmed)
     elif args.cmd == "node":
         asyncio.run(run_node(args.wallet, _parse_addr(args.listen)))
     elif args.cmd == "pay":

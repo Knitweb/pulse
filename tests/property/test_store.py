@@ -138,7 +138,7 @@ def test_double_spend_guard_survives_restart(tmp_path):
     b = AccountNode()
     knit = b.accept(a.propose(b.pub, "PLS", 30, timestamp=1))
     a.apply_sent(knit)
-    b.apply_received(knit)
+    b.apply_received(knit, sender=a)      # local sender: the debit is observed directly
     p = str(tmp_path / "b.cbor")
     store.save_node(b, p)
 

@@ -100,7 +100,9 @@ def test_pay_over_p2p_persists_both_sides(tmp_path):
 
     # Both sides persisted and value conserved.
     assert cli.cmd_balance(payer_path) == 70
-    assert cli.cmd_balance(payee_path) == 30
+    # received over p2p: pending until a witness quorum confirms the payer's debit
+    assert cli.cmd_balance(payee_path) == 0
+    assert store.load_node(payee_path).pending_balance("PLS") == 30
 
 
 @pytest.mark.interop

@@ -5,14 +5,20 @@ proposes and signs Knits as a sender, accepts and signs them as a receiver, and
 applies them to its own Braid. There is no peer-to-peer wiring here — that arrives
 in the P2P layer (L2); the value of this layer is that the economic rules are
 provable in isolation.
+
+**Finality.** Only confirmed balance is spendable. A received Knit is credited at once
+only when the sender's debit is directly observable (a local sender, as in
+:meth:`AccountNode.transfer_to`). Otherwise it waits in :attr:`AccountNode.pending` until
+:meth:`AccountNode.confirm_received` sees a witness quorum (:mod:`knitweb.ledger.finality`).
 """
 
 from __future__ import annotations
 
 from ..core import crypto
 from . import knitweb as kw
-from .braid import Braid
+from .braid import Braid, BraidError
 from .fiber import genesis_fiber
+from .finality import FinalityError, FinalityPolicy, count_confirmations
 from .knit import MAINNET, Knit, build, sign_from, sign_to
 
 __all__ = ["AccountNode"]
@@ -26,6 +32,7 @@ class AccountNode:
         genesis_balances: dict[str, int] | None = None,
         network: int = MAINNET,
         bound_subject: str | None = None,
+        finality: FinalityPolicy | None = None,
     ) -> None:
         if priv is None or pub is None:
             priv, pub = crypto.generate_keypair()
@@ -34,6 +41,10 @@ class AccountNode:
         self.network = network
         self.address = crypto.address(pub)
         self.braid = Braid(genesis_fiber(pub, genesis_balances))
+        # Witness set + quorum that confirms remotely received Knits (None: none can confirm).
+        self.finality = finality
+        # Received Knits whose sender debit is not yet confirmed: knit id -> Knit.
+        self.pending: dict[str, Knit] = {}
         self.bound_subject: str | None = None
         if bound_subject is not None:
             self.bind_subject(bound_subject)
@@ -90,7 +101,12 @@ class AccountNode:
         return self.braid.head.nonce
 
     def balance(self, symbol: str = "PLS") -> int:
+        """Confirmed (spendable) balance."""
         return self.braid.head.balance(symbol)
+
+    def pending_balance(self, symbol: str = "PLS") -> int:
+        """Received but not yet confirmed; not spendable."""
+        return sum(k.amount for k in self.pending.values() if k.symbol == symbol)
 
     # -- the two-party transfer handshake ---------------------------------
 
@@ -113,10 +129,40 @@ class AccountNode:
         next_fiber = kw.apply_to_sender(self.braid.head, knit, self.network)
         self.braid.weave(next_fiber)
 
-    def apply_received(self, knit: Knit) -> None:
-        """Apply an incoming Knit to this (receiver) node's Braid."""
-        next_fiber = kw.apply_to_receiver(self.braid.head, knit, self.network)
-        self.braid.weave(next_fiber)
+    def apply_received(self, knit: Knit, *, sender: "AccountNode | None" = None) -> None:
+        """Receive an incoming, fully-signed Knit.
+
+        If ``sender`` is a local node whose Braid shows the matching debit, the credit is
+        confirmed at once. Otherwise the Knit is held in :attr:`pending` (counted by
+        :meth:`pending_balance`, not spendable) until :meth:`confirm_received`.
+        """
+        next_fiber = kw.apply_to_receiver(self.braid.head, knit, self.network)  # validates
+        if self.braid.contains_knit(knit.id) or knit.id in self.pending:
+            raise BraidError(f"knit already applied (double-spend): {knit.id}")
+        if sender is not None and _debit_observed(sender, knit):
+            self.braid.weave(next_fiber)
+        else:
+            self.pending[knit.id] = knit
+
+    def confirm_received(self, knit_id: str, attestations) -> None:
+        """Confirm a pending Knit with witness attestations of the sender's debit.
+
+        Needs :attr:`finality` and at least its quorum of distinct trusted witnesses
+        (:func:`knitweb.ledger.finality.count_confirmations`). Raises
+        :class:`~knitweb.ledger.finality.FinalityError` otherwise; the Knit stays pending.
+        """
+        knit = self.pending.get(knit_id)
+        if knit is None:
+            raise FinalityError("no pending knit with this id")
+        if self.finality is None:
+            raise FinalityError("no witness set configured: received credit stays pending")
+        confirmed = count_confirmations(knit, attestations, self.finality)
+        if confirmed < self.finality.required:
+            raise FinalityError(
+                f"{confirmed} of {self.finality.required} witness confirmations"
+            )
+        self.braid.weave(kw.apply_to_receiver(self.braid.head, knit, self.network))
+        del self.pending[knit_id]
 
     # -- convenience: full transfer between two local nodes ---------------
 
@@ -134,5 +180,23 @@ class AccountNode:
         if not ok:
             raise ValueError(f"refusing to apply invalid knit: {reason}")
         self.apply_sent(signed)
-        receiver.apply_received(signed)
+        receiver.apply_received(signed, sender=self)
         return signed
+
+
+def _debit_observed(sender: AccountNode, knit: Knit) -> bool:
+    """True iff ``sender``'s Braid holds the Fiber that debited ``knit``."""
+    if sender.pub != knit.from_pub or sender.network != knit.network:
+        return False
+    fibers = sender.braid.fibers
+    for i in range(len(fibers) - 1, 0, -1):
+        after, before = fibers[i], fibers[i - 1]
+        if after.knit != knit.id:
+            continue
+        return (
+            after.prev == before.cid
+            and before.nonce == knit.from_nonce
+            and after.nonce == knit.from_nonce + 1
+            and before.balance(knit.symbol) - after.balance(knit.symbol) == knit.amount
+        )
+    return False
