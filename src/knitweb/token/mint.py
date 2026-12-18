@@ -264,6 +264,16 @@ def attest_useful_work(
     return attest(record, attester_priv, author_field="attester")
 
 
+def _sample_counts(sample, beacon, sample_size) -> bool:
+    """True iff a signed ``sample`` meets the web's size and its epoch has a seed (#448)."""
+    if beacon is None or sample_size is None or not isinstance(sample, dict):
+        return False
+    size, blocks = sample.get("size"), sample.get("blocks")
+    if not (_is_int(size) and _is_int(blocks) and blocks > 0 and size >= min(sample_size, blocks)):
+        return False
+    return beacon(sample.get("epoch")) is not None
+
+
 def attest_sampled_work(
     job: SynapticCompileJob,
     issuance: Issuance,
@@ -368,6 +378,7 @@ def counted_attestations(
     units: int | None = None,
     bonded: Callable[[str], bool] | None = None,
     beacon: Callable[[int], bytes | None] | None = None,
+    sample_size: int | None = None,
 ) -> dict[str, Attestation]:
     """The work attestations that count toward a release, one per owner (#387, #411).
 
@@ -377,7 +388,9 @@ def counted_attestations(
     ``members`` when given). With ``bonded`` only an attesting key for which it is true counts:
     under witnessed issuance that is a key holding a live attester bond (#439).
     A sampled attestation (one with a ``sample``, #448) counts only with a ``beacon`` that has the
-    seed of its epoch, because only then can a false sampled unit be proven against it.
+    seed of its epoch, because only then can a false sampled unit be proven against it, and
+    only with the web's ``sample_size``: it must re-execute at least that many units (all of a
+    smaller job), so an attester cannot vouch for a sample of its own choosing.
     Returns owner -> the attestation of its smallest attesting key.
     Malformed entries are skipped. :meth:`Treasury.release` and the witnesses' claim check
     (:func:`knitweb.token.issuance.verify_claim`) count the same way.
@@ -406,9 +419,8 @@ def counted_attestations(
             if bonded is not None and not bonded(att.author_pub):
                 continue  # no bond: nothing to burn if this attestation is false
             sample = record.get("sample")
-            if sample is not None and (beacon is None or not isinstance(sample, dict)
-                                       or beacon(sample.get("epoch")) is None):
-                continue  # a sample nobody can check against a seed proves nothing
+            if sample is not None and not _sample_counts(sample, beacon, sample_size):
+                continue  # a sample nobody can check, or smaller than the web's, proves little
             if att.verify(author_field="attester"):
                 kept = owners.get(owner)
                 if kept is None or att.author_pub < kept.author_pub:
@@ -491,6 +503,7 @@ class Treasury:
         # ``unit_beacon(epoch)``: the seed of an epoch's work samples (#448). Without it a
         # sampled attestation does not count (``counted_attestations``).
         self.unit_beacon: Callable[[int], bytes | None] | None = None
+        self.unit_sample_size: int | None = None   # units each sampled attester re-executes
         self.policy = policy or EmissionPolicy()
         # The Pulse binds issuance to the heartbeat: the epoch a mint falls in is
         # derived from its (injected) timestamp via ``pulse.epoch_at``. ``None``
@@ -743,6 +756,7 @@ class Treasury:
             attestations, issuance_cid=issuance_cid, job_cid=entry.job_cid,
             job_digest=issuance.job_digest, owner_of=owner_of, excluded=excluded,
             members=members, bonded=self.bonded, beacon=self.unit_beacon,
+            sample_size=self.unit_sample_size,
         )
         k = self.attestations_required
         if len(owners) < k:

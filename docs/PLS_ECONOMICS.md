@@ -506,7 +506,11 @@ These are proposed follow-up changes and are not implemented here. Each keeps th
      - `attest_sampled_work` re-executes `s` units, drawn from a beacon seed, the job, the attester's key and the root, and signs the root and the sample. Each attester draws its own sample.
      - A false `units` claim is `false-work` evidence over one unit in the attester's own sample (`fabric.equivocation.prove_false_units`, docs/FINALITY.md). An honest attester is never reportable.
      - The seed comes from `seed(epoch) -> bytes | None` (`pouw.units.Beacon`). The commit-reveal beacon of #438 can supply it; checkpoint CIDs cannot, because they are predictable. Without a seed an attester re-executes the whole job, and a sampled attestation counts nowhere (`counted_attestations(beacon=...)`).
-     - Limits: synaptic compile interns terms over the whole bundle, so its attester still compiles once; the sample saves what it hashes and receives. Job classes with independent units save compute in proportion to `s / n`. Neither `pulse node` nor the witnesses' claim check passes a beacon yet.
+     - A sampled attestation counts only with the web's sample size (`Treasury.unit_sample_size`), so an attester cannot pick a smaller sample.
+     - Limits:
+       - Synaptic compile interns terms over the whole bundle, so its attester still compiles once; the sample saves what it hashes and receives. Job classes with independent units save compute in proportion to `s / n`.
+       - The attestation names its epoch. The detection numbers hold only for an epoch whose seed was unknown when the root and the attesters were fixed. Under solicited selection a worker that knows the seed could ask only attesters whose samples miss its false units. Fixing the epoch (the first beacon epoch after the escrow, with a freshness window) comes with wiring #438.
+       - Neither `pulse node` nor the witnesses' claim check passes a beacon yet.
      - Measured in §8 ("Sampled re-execution"): at a 10% fee, re-executing 2 of 16–160 blocks releases 90.5% of honest rewards, and catches 7 false units of 64 with 20.8% per attester (50.4% with k = 3).
    - Measured with no altruism: honest rewards released go from 0.0% to 100.0% with 5% re-execution and a 10% fee at k=1.
    - Full re-execution cannot be funded from the mint.

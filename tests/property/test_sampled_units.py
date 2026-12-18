@@ -256,8 +256,21 @@ def test_a_sampled_attestation_counts_only_with_a_seed_for_its_epoch():
     kw = dict(issuance_cid=iss.cid, job_cid=job.cid, job_digest=proof.digest,
               owner_of=owner_of, excluded=set(), units=tree.units)
     assert counted_attestations([att], **kw) == {}
-    assert counted_attestations([att], beacon=U.no_beacon, **kw) == {}
-    assert list(counted_attestations([att], beacon=beacon, **kw)) == ["did:owner"]
+    assert counted_attestations([att], beacon=U.no_beacon, sample_size=4, **kw) == {}
+    assert counted_attestations([att], beacon=beacon, **kw) == {}       # the web sets no size
+    assert counted_attestations([att], beacon=beacon, sample_size=5, **kw) == {}   # too small
+    assert list(counted_attestations([att], beacon=beacon, sample_size=4, **kw)) == ["did:owner"]
+    # A job with fewer units than the size: a sample of all of them counts.
+    small, small_proof = _job(sources=2)
+    tiny = U.UnitTree(U.blocks_of(small_proof.bytecode))
+    assert tiny.blocks < 4
+    iss_s = _issuance(small_proof)
+    att_s = attest_sampled_work(small, iss_s, _commit(tiny, small_proof), tiny.reveal, priv,
+                                beacon=beacon, epoch=7, size=tiny.blocks)
+    owner_of_s = {att_s.record["attester"]: "did:owner"}
+    assert list(counted_attestations(
+        [att_s], issuance_cid=iss_s.cid, job_cid=small.cid, job_digest=small_proof.digest,
+        owner_of=owner_of_s, excluded=set(), beacon=beacon, sample_size=8)) == ["did:owner"]
 
 
 def _pls_sim():

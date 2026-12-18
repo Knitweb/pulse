@@ -198,7 +198,12 @@ the job record, one unit's index, weight, digest and path, and the beacon seed o
 - The seed must be the beacon's: `verify_vote_slashing(..., beacon=...)` and
   `FinalityGadget(unit_beacon=...)` take `seed(epoch) -> bytes | None`. Without one, such
   evidence does not verify, and a sampled attestation does not count toward k
-  (`counted_attestations(beacon=...)`, `Treasury.unit_beacon`).
+  (`counted_attestations(beacon=..., sample_size=...)`, `Treasury.unit_beacon` and
+  `unit_sample_size`). It also counts only if it re-executed at least the web's sample size.
+- The epoch is not yet fixed by the protocol: the attestation names it. The detection numbers
+  hold only for an epoch whose seed was unknown when the root and the attesters were fixed,
+  for example the first beacon epoch after the escrow, with a freshness window at the
+  witnesses. That rule comes with wiring the beacon of #438.
 - An honest attester re-executed every unit of its sample before it signed, and nobody can open
   another leaf under the same root, so it is never reported. An attester whose sample missed a
   false unit is not reportable over it.
