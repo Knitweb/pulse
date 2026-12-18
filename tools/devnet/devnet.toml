@@ -1,0 +1,12 @@
+# Local devnet: pulse node daemons, a chaos proxy and mailbox relays on 127.0.0.1.
+# Every key is optional; these are the defaults. See docs/DEVNET.md.
+
+nodes = 5                  # pulse node daemons (n1..nN)
+relays = 1                 # local mailbox relays every daemon also listens on (0..2)
+genesis = 1000             # dev-only PLS of each harness payer wallet
+witness_quorum = 0         # 0: the default supermajority, floor(2n/3)+1 of n witnesses
+attestations_required = 1  # independent owners that release an escrowed reward
+autosave_s = 2.0           # daemon autosave poll (the pulse node default)
+reconcile_s = 1            # Erlay reconcile cadence of each node's fabric, in seconds
+anti_entropy = false       # full-sync backstop; off, so convergence must come from reconcile
+plugins = []               # modules each node imports first (tools/devnet/providers.py)
