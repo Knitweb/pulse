@@ -215,6 +215,8 @@ class Devnet:
             "coop": cfg.coop,
             "coop_epoch_s": cfg.coop_epoch_s,
             "coop_keys": sorted(n["pub"] for n in self.state["nodes"].values()),
+            "coop_committee": sorted(n["pub"] for n in self.state["nodes"].values())[
+                :cfg.coop_committee],
             "dial_timeout_s": cfg.dial_timeout_s,
             "skew_s": node.get("skew_s", 0),
             "plugins": list(cfg.plugins),
