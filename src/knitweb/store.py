@@ -42,6 +42,8 @@ __all__ = [
     "load_node",
     "save_escrow",
     "load_escrow",
+    "save_witness_memory",
+    "load_witness_memory",
     "StoreError",
 ]
 
@@ -266,6 +268,30 @@ def save_escrow(treasury, path: str, owners=()) -> None:
         **treasury.escrow_record(),
         "owners": [[profile, delegation] for profile, delegation in owners],
     })
+
+
+def save_witness_memory(path: str, last: tuple[int, int]) -> None:
+    """Persist a checkpoint witness's last signed ``(source epoch, target epoch)``.
+
+    Written before a vote leaves the daemon, so a restart never signs a slashable vote
+    (:class:`knitweb.fabric.checkpoint.CheckpointWitness`).
+    """
+    source, target = last
+    _write_atomic(path, {"kind": "checkpoint-witness", "v": _VERSION,
+                         "source": source, "target": target})
+
+
+def load_witness_memory(path: str) -> tuple[int, int] | None:
+    """The persisted ``(source epoch, target epoch)``, or ``None`` when there is no file."""
+    if not os.path.exists(path):
+        return None
+    rec = _read(path)
+    if not isinstance(rec, dict) or rec.get("kind") != "checkpoint-witness":
+        raise StoreError("not a checkpoint witness record")
+    source, target = rec.get("source"), rec.get("target")
+    if not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in (source, target)):
+        raise StoreError("invalid checkpoint witness record")
+    return source, target
 
 
 def load_escrow(path: str, treasury, worker: AccountNode) -> list[tuple[dict, dict]]:

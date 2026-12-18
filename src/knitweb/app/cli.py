@@ -40,12 +40,15 @@ from ..edge.runtime import EdgeBundle
 from ..fabric.web import Web, Edge
 from ..core.pulse import Pulse, Beat
 from ..lens import KnitwebLensAdapter
+from ..fabric.checkpoint import CheckpointWitness, FinalityGadget
 from ..ledger.finality import FinalityPolicy
 from ..ledger.node import AccountNode
+from ..p2p.checkpoint_duty import CheckpointDuty, genesis_checkpoint
 from ..p2p.node import AsyncioP2PNode, PeerAddress
 from ..p2p.bootstrap import check_region, order_relays, verify_registry
 from ..p2p.owner import did_key, profile_record
 from ..p2p.relay import HttpPoster, RelayPool
+from ..p2p.transport import parse_peer_uri
 from ..token.mint import Treasury
 
 __all__ = [
@@ -284,6 +287,11 @@ def _escrow_path(wallet_path: str) -> str:
     return wallet_path + ".escrow"
 
 
+def _witness_path(wallet_path: str) -> str:
+    """Where a daemon keeps its checkpoint witness's last vote (slashing protection)."""
+    return wallet_path + ".checkpoint"
+
+
 def _escrow_state(p2p: "AsyncioP2PNode | None") -> dict | None:
     """The daemon's escrow snapshot body, or ``None`` while its treasury is unused."""
     treasury = getattr(p2p, "treasury", None)
@@ -341,6 +349,24 @@ async def _autosave_loop(
             pass
 
 
+def _env_bool(environ, name: str) -> bool | None:
+    value = environ.get(name, "").strip().lower()
+    if not value:
+        return None
+    if value in ("1", "true", "yes", "on"):
+        return True
+    if value in ("0", "false", "no", "off"):
+        return False
+    raise ValueError(f"{name} must be 1/0, true/false, yes/no or on/off, got {value!r}")
+
+
+def _checkpoint_peer(value: str) -> PeerAddress:
+    """A checkpoint peer: ``HOST:PORT`` or a peer URI (``tcp://…``, ``relay://…``)."""
+    if "://" in value:
+        return parse_peer_uri(value)
+    return PeerAddress(*_parse_addr(value))
+
+
 def _env_int(environ, name: str) -> int | None:
     value = environ.get(name, "").strip()
     if not value:
@@ -377,6 +403,15 @@ class NodeConfig:
     * ``region`` (``--region``, ``PULSE_REGION``): this node's self-declared coarse
       region, ``EU`` or ``EU-NL``. Registry relays in the same country, then the same
       continent, are tried first. Optional; never looked up from an IP address.
+    * ``checkpoints`` (``--checkpoints``, ``PULSE_CHECKPOINTS``; default off): run the
+      finality gadget (``docs/FINALITY.md``). Its witness set is ``witnesses`` with
+      ``witness_quorum``, and received Knits are then counted against the set of the latest
+      finalised checkpoint. It needs ``checkpoint_genesis_ms``
+      (``--checkpoint-genesis-ms``, ``PULSE_CHECKPOINT_GENESIS_MS``), the genesis time in ms
+      that all daemons of the web share. ``epoch_ms`` (``--epoch-ms``, ``PULSE_EPOCH_MS``;
+      default 60000) is the epoch length. ``checkpoint_peers`` (``--checkpoint-peer``,
+      ``PULSE_CHECKPOINT_PEERS`` comma-separated; ``HOST:PORT`` or a peer URI) receive this
+      daemon's votes and slashing evidence. A daemon whose wallet key is a witness votes.
 
     Invalid values raise ``ValueError`` here, so the daemon does not start with them.
     """
@@ -389,6 +424,10 @@ class NodeConfig:
     bootstrap: str | None = None
     bootstrap_publisher: str | None = None
     region: str | None = None
+    checkpoints: bool = False
+    epoch_ms: int | None = None
+    checkpoint_genesis_ms: int | None = None
+    checkpoint_peers: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "witnesses", tuple(self.witnesses))
@@ -410,6 +449,31 @@ class NodeConfig:
         k = self.attestations_required
         if not isinstance(k, int) or isinstance(k, bool) or k < 1:
             raise ValueError("attestations_required must be an integer >= 1")
+        self._check_checkpoints()
+
+    def _check_checkpoints(self) -> None:
+        object.__setattr__(self, "checkpoint_peers", tuple(self.checkpoint_peers))
+        if not isinstance(self.checkpoints, bool):
+            raise ValueError("checkpoints must be a bool")
+        if not self.checkpoints:
+            if (self.epoch_ms is not None or self.checkpoint_genesis_ms is not None
+                    or self.checkpoint_peers):
+                raise ValueError("epoch, genesis and checkpoint peers need --checkpoints")
+            return
+        if not self.witnesses:
+            raise ValueError("checkpoints need witness keys (--witness)")
+        g = self.checkpoint_genesis_ms
+        if not isinstance(g, int) or isinstance(g, bool) or g < 0:
+            raise ValueError("checkpoints need a shared genesis time in ms (>= 0)")
+        e = self.epoch_ms
+        if e is not None and (not isinstance(e, int) or isinstance(e, bool) or e < 1):
+            raise ValueError("epoch_ms must be an integer >= 1")
+        for peer in self.checkpoint_peers:
+            _checkpoint_peer(peer)  # raises unless HOST:PORT or a peer URI
+
+    @property
+    def epoch_length_ms(self) -> int:
+        return 60_000 if self.epoch_ms is None else self.epoch_ms
 
     @classmethod
     def from_env(cls, environ=None, **flags) -> "NodeConfig":
@@ -428,6 +492,13 @@ class NodeConfig:
             "bootstrap": environ.get("PULSE_BOOTSTRAP") or None,
             "bootstrap_publisher": environ.get("PULSE_BOOTSTRAP_PUBLISHER") or None,
             "region": environ.get("PULSE_REGION") or None,
+            "checkpoints": _env_bool(environ, "PULSE_CHECKPOINTS"),
+            "epoch_ms": _env_int(environ, "PULSE_EPOCH_MS"),
+            "checkpoint_genesis_ms": _env_int(environ, "PULSE_CHECKPOINT_GENESIS_MS"),
+            "checkpoint_peers": tuple(
+                u.strip() for u in environ.get("PULSE_CHECKPOINT_PEERS", "").split(",")
+                if u.strip()
+            ),
         }
         values.update({k: v for k, v in flags.items() if v is not None})
         return cls(**{k: v for k, v in values.items() if v is not None})
@@ -515,6 +586,8 @@ async def run_node(
     config: NodeConfig | None = None,
     on_start=None,
     relay_poster: HttpPoster | None = None,
+    on_slash=None,
+    checkpoint_state=None,
 ) -> AsyncioP2PNode:
     """Run a node daemon: serve feed sync + accept incoming Knits until ``stop``.
 
@@ -534,14 +607,37 @@ async def run_node(
     finished job with :func:`complete_job`. With relays (``config.relays`` and the
     bootstrap registry, see :meth:`NodeConfig.relay_urls`) the daemon also listens
     on a relay pool next to TCP (``relay_poster`` lets tests use an in-process relay).
+
+    With ``config.checkpoints`` the daemon runs a finality gadget and an epoch loop
+    (:class:`~knitweb.p2p.checkpoint_duty.CheckpointDuty`). ``on_slash(evidence)`` is the
+    gadget's hook for verified slashing evidence (a ``VoteSlashing``), and
+    ``checkpoint_state(epoch)`` gives each epoch's state CID (default: a marker without payload).
+    The witness's last vote persists in ``<wallet>.checkpoint``.
     """
     config = NodeConfig.from_env() if config is None else config
     relay_urls = config.relay_urls()  # a bad bootstrap registry stops the start here
     node = store.load_node(path)
     node.finality = config.finality()
     treasury = Treasury(attestations_required=config.attestations_required)
-    p2p = AsyncioP2PNode(account=node, host=listen[0], port=listen[1], treasury=treasury)
+    gadget = None
+    if config.checkpoints:
+        genesis = genesis_checkpoint(node.network, config.witnesses, config.witness_quorum,
+                                     config.checkpoint_genesis_ms, config.epoch_length_ms)
+        gadget = FinalityGadget(genesis, config.witnesses, config.witness_quorum,
+                                network=node.network, on_slash=on_slash)
+    p2p = AsyncioP2PNode(account=node, host=listen[0], port=listen[1], treasury=treasury,
+                         gadget=gadget)
     p2p.persist = lambda: _save_state(node, path, p2p)  # before every acknowledgement
+    p2p.checkpoint_peers = [_checkpoint_peer(peer) for peer in config.checkpoint_peers]
+    duty = None
+    if gadget is not None:
+        witness = CheckpointWitness(node.priv, network=node.network)
+        witness.last = store.load_witness_memory(_witness_path(path))
+        duty = CheckpointDuty(
+            p2p, genesis_ms=config.checkpoint_genesis_ms, epoch_ms=config.epoch_length_ms,
+            witness=witness, state=checkpoint_state,
+            persist=lambda last: store.save_witness_memory(_witness_path(path), last),
+        )
     for profile, delegation in store.load_escrow(_escrow_path(path), treasury, node):
         p2p.learn_owner(profile, delegation)  # re-verified; expired records drop out
     owner = _attach_owner(p2p, config.delegation) if config.delegation else None
@@ -558,6 +654,10 @@ async def run_node(
         print("  received credit stays pending: no witnesses configured")
     else:
         print(f"  witnesses: {len(config.witnesses)}, quorum {node.finality.required}")
+    if duty is not None:
+        role = "witness" if node.pub in config.witnesses else "observer"
+        print(f"  checkpoints: epoch {config.epoch_length_ms} ms from "
+              f"{config.checkpoint_genesis_ms}, {role}, {len(p2p.checkpoint_peers)} peer(s)")
     print(f"  owner: {owner or 'unknown (no delegation)'}")
     if on_start is not None:
         on_start(p2p)
@@ -565,10 +665,13 @@ async def run_node(
         ready.set()
     stop = stop or asyncio.Event()
     saver = asyncio.create_task(_autosave_loop(node, path, stop, autosave_poll_s, p2p))
+    epochs = asyncio.create_task(duty.run(stop)) if duty is not None else None
     try:
         await stop.wait()
     finally:
         saver.cancel()
+        if epochs is not None:
+            epochs.cancel()
         _save_state(node, path, p2p)  # final snapshot on clean shutdown
         await p2p.stop()
         if relays is not None:
@@ -769,6 +872,17 @@ def _build_parser() -> argparse.ArgumentParser:
     n.add_argument("--region", default=None,
                    help="this node's coarse region, e.g. EU or EU-NL; same-region relays "
                         "first (optional; env PULSE_REGION)")
+    n.add_argument("--checkpoints", action="store_true", default=None,
+                   help="run the finality gadget over the --witness set "
+                        "(default off; env PULSE_CHECKPOINTS)")
+    n.add_argument("--epoch-ms", type=int, default=None,
+                   help="checkpoint epoch length in ms (default 60000; env PULSE_EPOCH_MS)")
+    n.add_argument("--checkpoint-genesis-ms", type=int, default=None,
+                   help="genesis time in ms shared by all daemons of the web "
+                        "(env PULSE_CHECKPOINT_GENESIS_MS)")
+    n.add_argument("--checkpoint-peer", action="append", default=None,
+                   help="HOST:PORT or peer URI that receives checkpoint votes and slashing "
+                        "evidence (repeatable; env PULSE_CHECKPOINT_PEERS)")
 
     pay = sub.add_parser("pay", help="send PLS to a running peer")
     pay.add_argument("--wallet", required=True)
@@ -858,6 +972,10 @@ def main(argv: list[str] | None = None) -> int:
                 bootstrap=args.bootstrap,
                 bootstrap_publisher=args.bootstrap_publisher,
                 region=args.region,
+                checkpoints=args.checkpoints,
+                epoch_ms=args.epoch_ms,
+                checkpoint_genesis_ms=args.checkpoint_genesis_ms,
+                checkpoint_peers=tuple(args.checkpoint_peer) if args.checkpoint_peer else None,
             )
             asyncio.run(run_node(args.wallet, _parse_addr(args.listen), config=config))
         except (OSError, ValueError) as exc:
