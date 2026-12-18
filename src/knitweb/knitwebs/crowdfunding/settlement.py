@@ -258,7 +258,7 @@ class SettlementSession:
         if not ok:
             raise EscrowError(f"refusing to apply invalid knit: {reason}")
         self._escrow.apply_sent(signed)
-        payee.apply_received(signed)
+        payee.apply_received(signed, sender=self._escrow)
         self._cursor += 1
         self._knits.append(signed)
         if self.is_complete() and self._applied is not None:
@@ -354,7 +354,7 @@ class RefundClaimDesk:
             if not ok:
                 raise EscrowError(f"refusing to apply invalid knit: {reason}")
             self._escrow.apply_sent(signed)
-            payee.apply_received(signed)
+            payee.apply_received(signed, sender=self._escrow)
             self._claimed.add(self._key(pledge_cid))
             knits.append(signed)
         return knits

@@ -22,6 +22,7 @@ from knitweb.core import crypto
 from knitweb.core.pulse import Pulse
 from knitweb.fabric.items import checkpoint, web_state_root
 from knitweb.fabric.web import Web
+from knitweb.ledger.finality import DebitWitness, FinalityPolicy
 from knitweb.ledger.node import AccountNode
 from knitweb.p2p.node import AsyncioP2PNode, PeerAddress
 from knitweb.pouw.job import SynapticCompileJob, execute
@@ -49,8 +50,17 @@ async def main() -> None:
     finally:
         await server.stop()
     print(f"2. p2p pay  Alice -> Bob 20 PLS over the wire (knit {knit.id[:18]}…)  "
-          f"=> Alice={alice.balance('PLS')}  Bob={bob.balance('PLS')}")
-    assert alice.balance("PLS") == 80 and bob.balance("PLS") == 20
+          f"=> Alice={alice.balance('PLS')}  Bob={bob.balance('PLS')} "
+          f"(+{bob.pending_balance('PLS')} pending)")
+    assert alice.balance("PLS") == 80 and bob.pending_balance("PLS") == 20
+
+    #    Bob's credit is provisional until a witness quorum confirms Alice's debit.
+    witnesses = [DebitWitness(crypto.generate_keypair()[0], genesis={alice.pub: {"PLS": 100}})
+                 for _ in range(3)]
+    bob.finality = FinalityPolicy([w.pub for w in witnesses])
+    bob.confirm_received(knit.id, [w.attest_debit(knit) for w in witnesses])
+    print(f"   confirm  3 witnesses attest the debit  => Bob={bob.balance('PLS')}")
+    assert bob.balance("PLS") == 20
 
     # 3. PoUW: Bob earns PLS by compiling a provenance-verified OriginTrail asset to
     #    signed synaptic bytecode; a verifier re-executes; escrow settles + bounded mint.

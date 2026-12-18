@@ -4,6 +4,7 @@ import pytest
 
 from knitweb.fabric.feed import Feed
 from knitweb.core import crypto
+from knitweb.ledger.finality import DebitWitness, FinalityPolicy
 from knitweb.ledger.node import AccountNode
 from knitweb.p2p import AsyncioP2PNode, FeedConflictError, P2PError, PeerAddress
 from knitweb.p2p.wire import feed_head_from_record, feed_head_to_record
@@ -92,7 +93,13 @@ def test_knit_completes_over_asyncio_wire_and_braids_validate():
         assert knit.from_pub == alice.pub
         assert knit.to_pub == bob.pub
         assert alice.balance("PLS") == 75
-        assert bob.balance("PLS") == 25
+        # a remotely received credit stays pending until witnesses confirm the debit
+        assert bob.balance("PLS") == 0 and bob.pending_balance("PLS") == 25
+        witnesses = [DebitWitness(crypto.generate_keypair()[0], genesis={alice.pub: {"PLS": 100}})
+                     for _ in range(3)]
+        bob.finality = FinalityPolicy([w.pub for w in witnesses])
+        bob.confirm_received(knit.id, [w.attest_debit(knit) for w in witnesses])
+        assert bob.balance("PLS") == 25 and bob.pending_balance("PLS") == 0
         assert alice.braid.validate()
         assert bob.braid.validate()
 

@@ -188,6 +188,14 @@ sync, equivocation gossip, PEX, and a two-party Knit (payment) handshake.
   applying the Knit locally only after the peer finalizes the identical Knit.
   `_handle_knit_proposal` / `_handle_knit_finalize` are the server side, with
   per-sender-nonce replay protection (`_seen_incoming_nonces`).
+- **Provisional credit** — the receiver cannot see the sender's balance, so a
+  finalized incoming Knit is held in `AccountNode.pending` (`pending_balance`),
+  not in the spendable balance. `confirm_received(knit_id, attestations)` moves
+  it to the Braid once a quorum of trusted witnesses (`ledger/finality.py`:
+  `FinalityPolicy`, default quorum `⌊2n/3⌋ + 1`) has signed `knit-debit`
+  attestations. A `DebitWitness` attests at most one Knit per sender nonce and
+  only when its view of the sender's balance covers the amount. Witness
+  attestations are not yet carried by a wire message; callers pass them in.
 
 ### FabricNode (`fabric/node.py`)
 

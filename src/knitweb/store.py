@@ -177,6 +177,7 @@ def save_node(node: AccountNode, path: str) -> None:
         "network": node.network,
         "head": node.braid.head.cid,
         "fibers": [f.to_record() for f in node.braid.fibers],
+        "pending": [_knit_record(k) for k in node.pending.values()],
     })
 
 
@@ -207,4 +208,21 @@ def load_node(path: str) -> AccountNode:
     if rec.get("head") != braid.head.cid:
         raise StoreError("node snapshot head CID mismatch")
     node.braid = braid
+    for krec in rec.get("pending") or []:  # absent in older snapshots
+        try:
+            node.apply_received(_knit_from_record(krec))  # re-validated, stays pending
+        except ValueError as exc:
+            raise StoreError(f"invalid pending knit in node snapshot: {exc}") from exc
     return node
+
+
+def _knit_record(knit) -> dict:
+    from .p2p.wire import knit_to_record  # local: store stays importable without p2p
+
+    return knit_to_record(knit)
+
+
+def _knit_from_record(record):
+    from .p2p.wire import knit_from_record
+
+    return knit_from_record(record)
