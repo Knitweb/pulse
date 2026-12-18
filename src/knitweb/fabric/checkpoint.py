@@ -18,7 +18,9 @@ sign votes that are provably slashable. The spec and the safety argument are in
   (the checkpoint of the next epoch whose ``parent`` it is).
 * Two different votes for one target epoch, or a vote whose span surrounds another, by the same
   key are slashable. :class:`FinalityGadget` detects them and keeps a
-  :class:`~.equivocation.VoteSlashing` record that anyone can verify.
+  :class:`~.equivocation.VoteSlashing` record that anyone can verify. Two ``knit-debit``
+  attestations by one witness for one sender nonce naming different Knits are slashable too
+  (:meth:`FinalityGadget.observe_debit`).
 
 **Witness-set changes happen only at finalised checkpoints.** A set declared in checkpoint ``f``
 takes effect alone only once a checkpoint at or above ``f`` is finalised. Until then a link above
@@ -32,6 +34,7 @@ the order in which votes arrive, and adding votes can only add to them.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Callable, Iterable, Optional
 
 from ..core import canonical, crypto
@@ -41,6 +44,7 @@ from .attest import Attestation
 from .equivocation import (
     VOTE_KIND,
     VoteSlashing,
+    debit_slot,
     prove_vote_slashing,
     verify_vote_slashing,
     vote_epochs,
@@ -110,7 +114,7 @@ class Checkpoint:
             record["witnesses"] = list(self.witnesses)
         return record
 
-    @property
+    @cached_property
     def cid(self) -> str:
         return canonical.cid(self.to_record())
 
@@ -194,7 +198,8 @@ class FinalityGadget:
     ``witnesses``/``quorum`` are the initial witness set (``quorum=None``: ``⌊2n/3⌋ + 1``). A set
     declared by a checkpoint always uses the default quorum. ``on_slash(evidence)`` is called once
     per offending key when evidence first verifies; it is the hook for an economic penalty, which
-    this module does not apply.
+    this module does not apply. ``evidence`` is a :class:`~.equivocation.VoteSlashing`;
+    ``evidence.offence`` is ``"double-vote"``, ``"surround-vote"`` or ``"double-debit"``.
     """
 
     def __init__(
@@ -222,6 +227,8 @@ class FinalityGadget:
         self.justified: set[str] = {genesis.cid}
         self.finalised: set[str] = {genesis.cid}
         self.evidence: dict[str, VoteSlashing] = {}   # offending key -> first verified evidence
+        # (witness key, from, network, from_nonce) -> the first knit-debit attestation indexed.
+        self.debits: dict[tuple[str, str, int, int], Attestation] = {}
         # Keys of the initial set and of every declared set; votes from other keys are refused.
         self.known_keys: set[str] = set(self.initial.witnesses)
         self.declared: dict[str, FinalityPolicy] = {}   # checkpoint cid -> the set it declares
@@ -252,6 +259,17 @@ class FinalityGadget:
         while cp.epoch > a.epoch:
             cp = self.checkpoints[cp.parent]
         return cp.cid == ancestor
+
+    def path(self, target: Checkpoint, since: Checkpoint) -> list[Checkpoint]:
+        """``target``'s chain above ``since.epoch``, oldest first (records a receiver may lack)."""
+        chain, cp = [], target
+        while cp.epoch > since.epoch:
+            chain.append(cp)
+            parent = self.checkpoints.get(cp.parent)
+            if parent is None:
+                break
+            cp = parent
+        return chain[::-1]
 
     def conflicting(self, a: str, b: str) -> bool:
         """True iff neither checkpoint is an ancestor of the other (they are on different forks)."""
@@ -365,6 +383,35 @@ class FinalityGadget:
             self.links.setdefault((source.cid, target.cid), set()).add(vote.author_pub)
             self._update()
         return status
+
+    def observe_debit(
+        self, attestation: Attestation, *, index: bool, reporter: str = ""
+    ) -> Optional[VoteSlashing]:
+        """Check a ``knit-debit`` attestation by a known witness against the one indexed earlier.
+
+        Returns the evidence (and slashes the key) when this attestation and the indexed one
+        name different Knits for the same ``(from, network, from_nonce)``. Otherwise it indexes
+        the attestation when ``index`` is true and none is indexed for that slot yet, and
+        returns None. The caller chooses which slots to index (a node indexes the slots of the
+        Knits it holds pending), which keeps the index bounded. Malformed or unsigned
+        attestations and keys outside every known witness set are ignored.
+        """
+        slot = debit_slot(attestation.record)
+        if slot is None or attestation.author_pub not in self.known_keys:
+            return None
+        attestation = Attestation(attestation.record, attestation.author_pub, attestation.sig)
+        if not attestation.verify(author_field="witness"):
+            return None
+        key = (attestation.author_pub, *slot)
+        earlier = self.debits.get(key)
+        if earlier is None:
+            if index:
+                self.debits[key] = attestation
+            return None
+        evidence = prove_vote_slashing(earlier, attestation, reporter)
+        if evidence is not None:
+            self._slash(evidence)
+        return evidence
 
     def add_evidence(self, evidence: VoteSlashing) -> bool:
         """Accept evidence from elsewhere. True iff it verifies for a witness of this web."""
