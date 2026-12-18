@@ -1182,11 +1182,12 @@ Get-Content -Wait C:\ProgramData\knitweb\wnw-spider.log</div>
   function queryProposedSlice() {
     const rows = document.getElementById('proposal-rows').textContent;
     const bytes = document.getElementById('proposal-bytes').textContent;
-    document.getElementById('proposal-results').innerHTML = `
+    const out = document.getElementById('proposal-results');
+    out.innerHTML = `
       <p class="eyebrow" style="margin:0 0 8px">accepted slice preview</p>
       <div class="result-card">
         <h3>Execution plan</h3>
-        <p>Accepted estimate: ${rows} rows, ${bytes}. WNW would now fetch detail cards from narrow-web peers first, then call wider web or LLM fallback only for unresolved fields.</p>
+        <p>Accepted estimate: <span data-slot="rows"></span> rows, <span data-slot="bytes"></span>. WNW would now fetch detail cards from narrow-web peers first, then call wider web or LLM fallback only for unresolved fields.</p>
         <table class="mini-table"><tr><td>stage 1</td><td>local facts + peer fabric</td></tr><tr><td>stage 2</td><td>provenance check</td></tr><tr><td>stage 3</td><td>detail-card table</td></tr></table>
       </div>
       <div class="result-card">
@@ -1194,6 +1195,8 @@ Get-Content -Wait C:\ProgramData\knitweb\wnw-spider.log</div>
         <p>The LLM receives bounded fact slices and citations, not a vague open-web prompt. Token and byte cost are predictable after the initial scan.</p>
         <table class="mini-table"><tr><td>context mode</td><td>P2P connected LLM</td></tr><tr><td>query surface</td><td>narrow web first</td></tr></table>
       </div>`;
+    out.querySelector('[data-slot="rows"]').textContent = rows;
+    out.querySelector('[data-slot="bytes"]').textContent = bytes;
   }
 
   function copyRelayLines() {
