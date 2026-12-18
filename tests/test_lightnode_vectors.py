@@ -57,6 +57,22 @@ def test_secp256k1_vectors(vec):
     assert crypto.verify(vec["pub"], bytes.fromhex(vec["msg"]), vec["sig"]) is vec["valid"]
 
 
+NONCANONICAL = [v for v in V["secp256k1"] if "noncanonical" in v]
+
+
+def test_noncanonical_notation_vectors_are_present():
+    # The JS suite checks these same entries; losing them would hide a divergence.
+    assert {v["noncanonical"] for v in NONCANONICAL} == {"pub", "sig"}
+    assert all(v["valid"] is False for v in NONCANONICAL)
+
+
+@pytest.mark.parametrize("vec", [v for v in NONCANONICAL if v["noncanonical"] == "pub"],
+                         ids=lambda v: v["name"])
+def test_noncanonical_pub_has_no_address(vec):
+    with pytest.raises(ValueError):
+        crypto.address(vec["pub"])
+
+
 def test_real_ops_feed_head_verifies():
     assert FeedHead(**V["feed_head"]["head"]).verify()
 

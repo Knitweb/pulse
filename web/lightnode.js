@@ -328,8 +328,16 @@ export function secp256k1VerifyDigest(pub, digest, der) {
   const zi = inv(R[2], P);
   return md(R[0] * zi % P * zi % P, N) === r;
 }
-/** knitweb.core.crypto.verify twin: hex pubkey, message bytes, hex DER signature. */
+// One notation per key and signature, as in knitweb.core.crypto: a 33-byte
+// compressed point and DER bytes, both lowercase hex without whitespace.
+const PUBKEY_HEX = /^0[23][0-9a-f]{64}$/;
+const SIG_HEX = /^(?:[0-9a-f]{2})+$/;
+/** knitweb.core.crypto.verify twin: hex pubkey, message bytes, hex DER signature.
+ * Other spellings of the same key or signature (upper case, whitespace,
+ * uncompressed) return false, exactly like crypto.verify. */
 export async function secp256k1Verify(pubHex, msg, sigHex) {
+  if (typeof pubHex !== 'string' || !PUBKEY_HEX.test(pubHex)) return false;
+  if (typeof sigHex !== 'string' || !SIG_HEX.test(sigHex)) return false;
   try { return secp256k1VerifyDigest(unhex(pubHex), await sha256(msg), unhex(sigHex)); }
   catch { return false; }
 }

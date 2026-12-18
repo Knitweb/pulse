@@ -10,7 +10,9 @@ Writes ``tests/fixtures/lightnode_vectors.json`` and a tiny signed feed under
 
 ECDSA signing is randomised, so the signature vectors are *frozen*: re-running
 this script produces different (equally valid) signatures. Only re-run it when
-the vector set itself must change.
+the vector set itself must change. The non-canonical notation cases are derived
+from the frozen ``valid`` vector (:func:`noncanonical_secp_vectors`), so they can
+be added to an existing fixture without re-signing anything.
 
 Values that JSON cannot carry are tagged: ``{"$bytes": "<hex>"}`` for byte
 strings and ``{"$int": "<decimal>"}`` for integers outside the 53-bit range.
@@ -88,12 +90,42 @@ def secp_vectors() -> list[dict]:
     msg = canonical.encode({"ns": "lightnode-test", "n": 7})
     sig = crypto.sign(priv, msg)
     tampered = canonical.encode({"ns": "lightnode-test", "n": 8})
-    return [
+    base = [
         {"name": "valid", "pub": pub, "msg": msg.hex(), "sig": sig, "valid": True},
         {"name": "tampered_msg", "pub": pub, "msg": tampered.hex(), "sig": sig, "valid": False},
         {"name": "wrong_key", "pub": other_pub, "msg": msg.hex(), "sig": sig, "valid": False},
         {"name": "truncated_sig", "pub": pub, "msg": msg.hex(), "sig": sig[:-2], "valid": False},
     ]
+    return base + noncanonical_secp_vectors(base[0])
+
+
+def noncanonical_secp_vectors(valid: dict) -> list[dict]:
+    """Other spellings of the ``valid`` vector's key and signature (#384, #397).
+
+    Same key, message and signature bytes, written in a notation ``crypto`` does
+    not emit. ``crypto.verify`` and the light node's ``secp256k1Verify`` must both
+    refuse every one. ``noncanonical`` says which field is respelled. Derived from
+    the frozen ``valid`` vector, so they can be added without re-signing.
+    """
+    pub, sig = valid["pub"], valid["sig"]
+    point = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256K1(), bytes.fromhex(pub))
+    uncompressed = point.public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    respelled = [
+        ("pub_upper", "pub", pub.upper()),
+        ("pub_mixed_case", "pub", pub[:34] + pub[34:].upper()),
+        ("pub_uncompressed", "pub", uncompressed.hex()),
+        ("pub_spaced", "pub", " ".join(pub[i:i + 2] for i in range(0, len(pub), 2))),
+        ("pub_trailing_newline", "pub", pub + "\n"),
+        ("sig_upper", "sig", sig.upper()),
+        ("sig_trailing_newline", "sig", sig + "\n"),
+    ]
+    out = []
+    for name, field, value in respelled:
+        assert value != valid[field], name
+        vec = dict(valid, name=name, valid=False, noncanonical=field)
+        vec[field] = value
+        out.append(vec)
+    return out
 
 
 # A real, public head of the FinField ops feed (frozen) — a live-data vector.
