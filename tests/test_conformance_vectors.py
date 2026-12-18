@@ -48,7 +48,7 @@ MANIFESTS = {v: docs.pop("manifest.json") for v, docs in SETS.items()}
 _EFFECTIVE = {case["id"]: (v, case) for v, docs in SETS.items() for doc in docs.values() for case in doc["cases"]}
 CASES = list(_EFFECTIVE.values())
 OPS = {
-    "encode", "encode_reject", "decode_reject", "cid_of_bytes", "address", "verify", "canonical_signature",
+    "encode", "encode_reject", "decode_reject", "decode_accept", "cid_of_bytes", "address", "verify", "canonical_signature",
     "node_record", "check_record", "attestation", "cid_of_record", "vote_epochs", "slashable_offence",
     "vote_slashing",
 }
@@ -78,6 +78,14 @@ def untag(v):
     return v
 
 
+def cbor_bytes(spec) -> bytes:
+    """The ``cbor`` of a case: hex, or ``{"$repeat": {head, fill, count}}`` for input too big to write out."""
+    if isinstance(spec, str):
+        return bytes.fromhex(spec)
+    rep = spec["$repeat"]
+    return bytes.fromhex(rep["head"]) + bytes.fromhex(rep["fill"]) * rep["count"]
+
+
 def accepted(case) -> bool:
     return case["expect"] in ("accept", "accept-for-now")
 
@@ -101,7 +109,15 @@ def run_encode_reject(case):
 
 def run_decode_reject(case):
     with pytest.raises(canonical.CanonicalError):
-        canonical.decode(bytes.fromhex(case["cbor"]))
+        canonical.decode(cbor_bytes(case["cbor"]))
+
+
+def run_decode_accept(case):
+    body = cbor_bytes(case["cbor"])
+    value = canonical.decode(body)
+    kind = {bytes: "bytes", str: "text", list: "array", dict: "map"}[type(value)]
+    assert (kind, len(value)) == (case["check"]["type"], case["check"]["length"])
+    assert canonical.encode(value) == body
 
 
 def run_cid_of_bytes(case):
@@ -257,7 +273,8 @@ def test_manifest_matches_the_files(version):
 def test_case_counts_by_op():
     counts = Counter(case["op"] for _, case in CASES)
     # every layer is covered: a regression to one empty suite must not pass silently
-    assert all(counts[op] >= 5 for op in OPS if op not in {"cid_of_record"}), counts
+    assert all(counts[op] >= 5 for op in OPS if op not in {"cid_of_record", "decode_accept"}), counts
+    assert counts["decode_accept"] >= 4
     assert counts["decode_reject"] >= 50 and counts["encode_reject"] >= 15
 
 

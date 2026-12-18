@@ -77,7 +77,13 @@ const b64 = bytes => { let s = ''; for (const x of bytes) s += String.fromCharCo
  * JS numbers must be safe integers; use BigInt for the 64-bit range. */
 
 export class CanonicalError extends Error {}
+// Decode limits, the same numbers and boundaries as canonical.py. They refuse input only (encode and
+// every value within them are unchanged): nesting depth, bytes in one string, items in one array or
+// map, and objects in one buffer. spec/vectors/v2 pins each boundary.
 const MAX_DEPTH = 64;
+const MAX_STRING_LEN = 1_048_576;
+const MAX_ARRAY_LEN = 4_000_000;
+const MAX_ITEMS = 1_048_576;
 // TextEncoder writes a lone surrogate as U+FFFD, so two different strings would share one encoding
 // (and one CID). canonical.py refuses them: so do we.
 const SURROGATE = /[\ud800-\udfff]/;
@@ -144,7 +150,7 @@ function enc(v, depth) {
 export const encode = v => enc(v, 0);
 
 /* Strict decoder: rejects non-minimal heads, unsorted/duplicate keys,
- * indefinite lengths, unknown simple values and trailing bytes. */
+ * indefinite lengths, unknown simple values, trailing bytes and input past the limits above. */
 export function decode(buf) {
   const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
   let pos = 0;
@@ -162,7 +168,9 @@ export function decode(buf) {
     if (typeof n === 'bigint' && n <= BigInt(Number.MAX_SAFE_INTEGER)) n = Number(n);
     return n;
   };
+  let count = 0;
   const item = depth => {
+    if (++count > MAX_ITEMS) throw new CanonicalError('input decodes more than MAX_ITEMS objects');
     if (depth > MAX_DEPTH) throw new CanonicalError('input nests deeper than MAX_DEPTH');
     if (pos >= buf.length) throw new CanonicalError('unexpected end of input');
     const ib = buf[pos++], major = ib >> 5, minor = ib & 31;
@@ -175,11 +183,13 @@ export function decode(buf) {
     if (major === 1) return typeof n === 'bigint' ? -1n - n : (n + 1 > Number.MAX_SAFE_INTEGER ? -1n - BigInt(n) : -1 - n);
     if (typeof n === 'bigint') throw new CanonicalError('length too large');
     if (major === 2 || major === 3) {
+      if (n > MAX_STRING_LEN) throw new CanonicalError('string longer than MAX_STRING_LEN');
       if (pos + n > buf.length) throw new CanonicalError('truncated string');
       const s = buf.slice(pos, pos + n); pos += n;
       if (major === 2) return s;
       try { return td.decode(s); } catch { throw new CanonicalError('text string is not valid UTF-8'); }
     }
+    if ((major === 4 || major === 5) && n > MAX_ARRAY_LEN) throw new CanonicalError('container longer than MAX_ARRAY_LEN');
     if (major === 4) { const out = []; for (let i = 0; i < n; i++) out.push(item(depth + 1)); return out; }
     if (major === 5) {
       const out = {}; let prev = null;
