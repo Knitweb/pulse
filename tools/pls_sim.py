@@ -573,19 +573,21 @@ def report(seed: int = 400, epochs: int = 52) -> str:
                        f"| {_pct(s['ring_release_bps'])} |")
 
     out += ["", "### Cost of collusion", "",
-            "| attack | persons | k | mint base | compute spent | mint gained "
-            "| mint / compute cost | profit after compute |",
-            "|---|---|---|---|---|---|---|---|"]
-    for label, kw in (("self-dealer with 5 sybil owners", dict(dealers=1)),
-                      ("colluding pair", dict(rings=1)),
-                      ("colluding ring of 4", dict(rings=1, ring_size=4, k=3))):
-        for mb in ("escrow", "metered"):
-            q = replace(base, **kw, mint_base=mb)
-            s = run(q)["summary"]
-            out.append(f"| {label} | {s['attacker_persons']} | {q.k} | {mb} "
-                       f"| {s['attack_compute_cost']:.3e} | {s['attack_gain']:.3e} "
-                       f"| {_x(s['attack_gain'], s['attack_compute_cost'])} "
-                       f"| {s['attack_profit']:.3e} |")
+            "| attack | persons | k | mint base | rate | compute spent | mint gained "
+            "| mint / compute cost | profit after compute | supply after the run |",
+            "|---|---|---|---|---|---|---|---|---|---|"]
+    cases = [(label, kw, mb, (1, 2)) for label, kw in (
+        ("self-dealer with 5 sybil owners", dict(dealers=1)),
+        ("colluding pair", dict(rings=1)),
+        ("colluding ring of 4", dict(rings=1, ring_size=4, k=3))) for mb in ("escrow", "metered")]
+    cases.append(("self-dealer with 5 sybil owners", dict(dealers=1), "metered", (1, 1)))
+    for label, kw, mb, (rn, rd) in cases:
+        q = replace(base, **kw, mint_base=mb, rate_num=rn, rate_den=rd)
+        s = run(q)["summary"]
+        out.append(f"| {label} | {s['attacker_persons']} | {q.k} | {mb} | {rn}/{rd} "
+                   f"| {s['attack_compute_cost']:.3e} | {s['attack_gain']:.3e} "
+                   f"| {_x(s['attack_gain'], s['attack_compute_cost'])} "
+                   f"| {s['attack_profit']:.3e} | {_x(s['supply_final'], s['supply_initial'])} |")
     out.append(f"\nAmounts in PLS-wei; compute is valued at {base.compute_cost} PLS-wei per unit. "
                f"An honest worker earns {base.price} (escrow) + "
                f"{base.price * base.rate_num // base.rate_den} (mint) per unit, "

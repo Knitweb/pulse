@@ -223,16 +223,19 @@ The tables below are the output of `python3 tools/pls_sim.py` (seed 400, 52 epoc
 
 #### Cost of collusion
 
-| attack | persons | k | mint base | compute spent | mint gained | mint / compute cost | profit after compute |
-|---|---|---|---|---|---|---|---|
-| self-dealer with 5 sybil owners | 1 | 1 | escrow | 1.664e+06 | 9.527e+28 | 5.7e+22x | 9.527e+28 |
-| self-dealer with 5 sybil owners | 1 | 1 | metered | 1.664e+06 | 1.040e+06 | 0.62x | -6.240e+05 |
-| colluding pair | 2 | 1 | escrow | 3.328e+06 | 1.905e+29 | 5.7e+22x | 1.905e+29 |
-| colluding pair | 2 | 1 | metered | 3.328e+06 | 2.080e+06 | 0.62x | -1.248e+06 |
-| colluding ring of 4 | 4 | 3 | escrow | 6.656e+06 | 3.811e+29 | 5.7e+22x | 3.811e+29 |
-| colluding ring of 4 | 4 | 3 | metered | 6.656e+06 | 4.160e+06 | 0.62x | -2.496e+06 |
+| attack | persons | k | mint base | rate | compute spent | mint gained | mint / compute cost | profit after compute | supply after the run |
+|---|---|---|---|---|---|---|---|---|---|
+| self-dealer with 5 sybil owners | 1 | 1 | escrow | 1/2 | 1.664e+06 | 9.527e+28 | 5.7e+22x | 9.527e+28 | 4.7e+21x |
+| self-dealer with 5 sybil owners | 1 | 1 | metered | 1/2 | 1.664e+06 | 1.040e+06 | 0.62x | -6.240e+05 | 1.36x |
+| colluding pair | 2 | 1 | escrow | 1/2 | 3.328e+06 | 1.905e+29 | 5.7e+22x | 1.905e+29 | 9.3e+21x |
+| colluding pair | 2 | 1 | metered | 1/2 | 3.328e+06 | 2.080e+06 | 0.62x | -1.248e+06 | 1.41x |
+| colluding ring of 4 | 4 | 3 | escrow | 1/2 | 6.656e+06 | 3.811e+29 | 5.7e+22x | 3.811e+29 | 1.8e+22x |
+| colluding ring of 4 | 4 | 3 | metered | 1/2 | 6.656e+06 | 4.160e+06 | 0.62x | -2.496e+06 | 1.47x |
+| self-dealer with 5 sybil owners | 1 | 1 | metered | 1/1 | 1.664e+06 | 2.080e+06 | 1.25x | 4.160e+05 | 1.74x |
 
 Amounts are in PLS-wei, and compute is valued at 800 PLS-wei per unit. An honest worker earns 1000 per unit from the escrow plus 500 from the mint, which is 1.88 times its compute cost.
+
+**Break-even.** Under a metered mint, self-dealing pays only if the mint per unit exceeds the compute it costs: `rate * reference_price * (1 + standing bonus) > compute_cost`. At the defaults (rate 1/2, price 1,000, cost 800) the mint per unit is 0.62x the compute cost, and the attack loses. In the last row the rate is 1/1, which also doubles the honest mint. The mint per unit is then 1.25x the compute cost: the attack is profitable again, but it grows linearly with the compute spent instead of exponentially.
 
 #### Attester participation (honest economy)
 
@@ -278,6 +281,7 @@ Ordered by impact on a large PLS web.
 - **G1: the mint scales with escrow, not with work, and an owner's own escrow is free.** Same-owner jobs are eligible (owner decision). The escrow returns to the same owner, and a job's escrow is whatever its consumer sets. So the mint per job is bounded by the owner's balance, not by the compute spent.
   - Measured with the real code: two wallets of one owner and one sybil attester turn 1,000 PLS-wei into 57,654 in ten jobs.
   - In the simulation, one self-dealer with 1% of the supply multiplies the circulating supply by 1.4e22 in 52 epochs. 100% of the released mint is then for work without outside demand.
+  - Metering the mint (R1) removes the exponential growth. Self-dealing still pays whenever `rate * reference_price * (1 + standing bonus) > compute_cost` (§8.2, cost of collusion).
 - **G2: attestation checks reproducibility, not usefulness.** A job that nobody needs still reproduces, so honest attesters attest it.
   - Raising k does not change the non-useful share: it stays at 100% for k = 1, 2, 3 and 5.
   - Without personhood, raising k hurts honest workers but not the self-dealer, whose sybils always attest. At k=5, 41.2% of honest rewards are released against 100% of the self-dealer's.
@@ -291,7 +295,7 @@ Ordered by impact on a large PLS web.
   - With 5% sampled re-execution, a 10% fee releases 100.0%.
   - A false attestation costs nothing.
 - **G5: there is no PLS mint authority and no shared view of supply.** Every daemon mints for its own wallet. `total_minted`, `max_supply` and the epoch cap are per treasury. Braids do not check coinbase provenance, and the coinbase does not carry its attestations. This falls short of the owner decision that mint authority comes only from configured trusted authorities.
-- **G6: released PLS is not final for remote receivers.** Witnesses only know genesis and the transfers they witnessed, and `fund()` has no caller. The escrow settlement in `reward_verified_work` is also an unwitnessed local transfer.
+- **G6: released PLS is not final for remote receivers.** Witnesses only know genesis and the transfers they witnessed, and `fund()` has no caller. In fact, nothing in `src/` constructs a `DebitWitness` or calls `attest_debit`; only tests do. A pulse daemon consumes `knit-debit` attestations but never produces them, so remote confirmation depends on witness processes that pulse does not ship. The escrow settlement in `reward_verified_work` is also an unwitnessed local transfer.
 - **G7: witness sets are per receiver.** Quorum intersection holds only inside one set.
   - With the default q=5 of n=7, a double spend between receivers with the same set needs 3 corrupt witnesses. With half overlap or with disjoint sets it needs 0.
   - `--witness-quorum 1` needs 0 even for the same set.
@@ -312,10 +316,13 @@ These are proposed follow-up changes and are not implemented here. Each keeps th
    - Measured on the attack mix: supply after 52 epochs falls from 1.4e22x to 1.46x.
    - The attacker's mint per unit of compute cost falls from 5.7e22x to 0.62x, so self-dealing loses 38% of the compute it spends.
    - Useful mint is unchanged (101.1% of the honest run).
-   - The non-useful share falls from 100% to 32.7%, which is the scripted attackers' share of compute. A rational attacker stops.
+   - The non-useful share falls from 100% to 32.7%, which is the scripted attackers' share of compute.
+   - **Condition.** A rational attacker stops only while `rate * reference_price * (1 + standing bonus) < compute_cost`. At rate 1/1 the metered self-dealer earns 1.25x its compute cost. Supply then grows linearly with that compute (1.74x in 52 epochs, including the doubled honest mint), not exponentially.
+   - So under R1 the subsidy alone must never pay for compute: workers have to cover their costs from outside demand, through the escrow.
    - It needs a work metric per job class.
 2. **R2: make issuance verifiable outside the worker's node, and give each PLS web one witness set.** Publish a release record: the issuance, its k attestations and the owner records. The configured witnesses, as the trusted authorities, `fund()` a coinbase only after checking that record. Use one witness set per PLS web with `q >= ⌊2n/3⌋+1` instead of a set per receiver. This addresses G5, G6 and G7.
-   - Without it, released PLS cannot reach finality at all, and a double spend between receivers with disjoint sets needs 0 corrupt witnesses.
+   - Pulse also needs to ship the witness role itself. Today a daemon never acts as a witness (G6).
+   - Without R2, released PLS cannot reach finality at all, and a double spend between receivers with disjoint sets needs 0 corrupt witnesses.
    - With one set (n=7, q=5) a double spend needs 3, and credit that does not exist needs 5.
 3. **R3: bind owners to personhood and let a committee choose attesters.** `owner_of` resolves to a personhood subject. A reward's attesters are drawn by `select_committee`, one seat per person, instead of being chosen by the worker. This addresses G3.
    - Measured: at k=5 the sybil-backed self-dealer's released share falls from 100% to 56.7%, close to honest workers.
@@ -324,6 +331,7 @@ These are proposed follow-up changes and are not implemented here. Each keeps th
 4. **R4: pay and bond attesters.** Add a verification fee, paid at release and sized to k times the cost of sampled re-execution, instead of a full recompilation. Attesters post a bond, slashed through the planned finality slashing hook when a `useful` attestation provably fails re-execution. With a bond, burn on exposure also reaches attester keys. This addresses G4.
    - Measured with no altruism: honest rewards released go from 0.0% to 100.0% with 5% re-execution and a 10% fee at k=1.
    - Full re-execution cannot be funded from the mint.
+   - **Sizing rule.** A paid attester covers its cost when `fee_bps >= k * reexec_bps * compute_cost / (rate * price)`. For k=3, 5% re-execution and 800/500 this gives 24%, hence the 25% below.
    - R1, R3 and R4 together at k=3 with a 25% fee release 100.0% of honest rewards, with useful mint at 100.7% of the honest run.
 5. **R5: clamp the standing bonus to the escrow.** This fixes the first item of G10. Measured: at rate 1/1 an escrow of 1,000 mints 1,000 instead of 1,250. There is no change at the default rate of 1/2.
 
