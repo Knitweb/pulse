@@ -109,7 +109,7 @@ def test_standing_reward_is_treasury_mint_with_full_standing():
     t = Treasury(EmissionPolicy(rate_num=1, rate_den=1))
     iss = t.reward_verified_work(consumer, worker, 1_000, job, proof, timestamp=1, standing=standing)
     weight = standing.apply_weight(worker.address, sim.BPS)
-    assert iss.amount == sim.standing_reward(1_000, weight, rate_num=1, rate_den=1) == 1_250
+    assert iss.amount == sim.standing_reward(1_000, weight, rate_num=1, rate_den=1) == 1_000
 
 
 @pytest.mark.property

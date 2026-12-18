@@ -75,12 +75,11 @@ def policy_reward(
 def standing_reward(escrow: int, weight_bps: int, *, rate_num: int = 1, rate_den: int = 2) -> int:
     """The mint of ``reward_verified_work`` with a ``standing`` weight and no caps.
 
-    The code scales the policy reward by the weight and re-clamps it to ``max_supply`` and the
-    epoch cap, not to the escrow. For ``rate_num/rate_den > BPS/weight_bps`` the mint exceeds
-    the escrow.
+    The code scales the policy reward by the weight, then clamps it again to the escrow, the
+    supply cap and the epoch cap (``EmissionPolicy.clamp``, #413).
     """
     base = policy_reward(escrow, 0, rate_num=rate_num, rate_den=rate_den)
-    return base * weight_bps // BPS if base > 0 else 0
+    return min(base * weight_bps // BPS, escrow) if base > 0 else 0
 
 
 # --------------------------------------------------------------------------- witness quorum
