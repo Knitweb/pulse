@@ -1,0 +1,46 @@
+name: Devnet chaos
+
+# The long devnet scenarios (docs/DEVNET.md): partitions, latency and loss, crashes,
+# clock skew and relay loss on a local multi-process devnet. The fast smoke scenario
+# runs in the normal CI job; these run nightly and on demand.
+on:
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: "Partition and loss rounds per scenario"
+        default: "8"
+      seed:
+        description: "Fault schedule seed"
+        default: "400"
+
+permissions:
+  contents: read
+
+jobs:
+  chaos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install package
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+      - name: Devnet chaos scenarios
+        env:
+          PULSE_DEVNET_CHAOS: "1"
+          PULSE_DEVNET_ROUNDS: ${{ inputs.rounds || '8' }}
+          PULSE_DEVNET_SEED: ${{ inputs.seed || '400' }}
+        run: python -m pytest -m devnet tests/devnet -v --basetemp="$RUNNER_TEMP/devnet"
+      - name: Keep the devnet logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: devnet-logs
+          path: ${{ runner.temp }}/devnet/**/*.log
+          if-no-files-found: ignore
