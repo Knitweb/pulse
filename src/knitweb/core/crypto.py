@@ -5,7 +5,8 @@ curve with ECDSA signatures over SHA-256 — implemented on the standard
 ``cryptography`` library (no native build step required).
 
 Public keys are serialized as 33-byte compressed SEC1 points (hex). Private keys
-are 32-byte scalars (hex). Signatures are DER-encoded (hex). A PLS address is a
+are 32-byte scalars (hex). Signatures are DER-encoded (hex) and made in low-s form (see
+``canonical_signature``; ``verify`` still accepts the high-s twin). A PLS address is a
 short, content-addressed fingerprint of the public key (``pls1`` prefix), carrying
 a 1-byte *scheme version* so the signature algorithm an address commits to is
 explicit and a post-quantum scheme can be added later by soft-fork (see
@@ -24,7 +25,11 @@ from collections import OrderedDict
 
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.hazmat.primitives.asymmetric.utils import Prehashed
+from cryptography.hazmat.primitives.asymmetric.utils import (
+    Prehashed,
+    decode_dss_signature,
+    encode_dss_signature,
+)
 from cryptography.exceptions import InvalidSignature
 
 __all__ = [
@@ -32,6 +37,8 @@ __all__ = [
     "public_from_private",
     "sign",
     "verify",
+    "canonical_signature",
+    "is_low_s",
     "sha256",
     "sha256_hex",
     "merkle_root",
@@ -49,6 +56,13 @@ __all__ = [
 ]
 
 _CURVE = ec.SECP256K1()
+
+# Order of the secp256k1 group. ``(r, s)`` and ``(r, n - s)`` are both valid signatures of one
+# message, so a signature has a second spelling a third party can produce without the key. The
+# *low-s* form (``s <= n // 2``) is the one this module signs with and ``canonical_signature``
+# returns; ``verify`` still accepts both until the protocol decides to refuse the high form.
+_ORDER = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
+_HALF_ORDER = _ORDER // 2
 
 # ---------------------------------------------------------------------------
 # Address scheme registry
@@ -167,8 +181,42 @@ def public_from_private(priv_hex: str) -> str:
 # Signing / verification (sign over the SHA-256 of the message)
 # ---------------------------------------------------------------------------
 
+def _low_s_hex(der: bytes) -> str:
+    """The low-s spelling, as hex, of a DER signature the library itself produced."""
+    r, s = decode_dss_signature(der)
+    if s > _HALF_ORDER:
+        der = encode_dss_signature(r, _ORDER - s)
+    return der.hex()
+
+
+def canonical_signature(signature_hex: str) -> str:
+    """The low-s spelling of a DER signature: ``(r, s)`` and ``(r, n - s)`` give one result.
+
+    ``signature_hex`` must itself be in canonical notation (lowercase hex of minimal DER) with
+    ``0 < r, s < n``; anything else raises ``ValueError``. A signature already in low-s form is
+    returned unchanged. The result verifies against exactly the keys and messages the input does.
+    """
+    if not isinstance(signature_hex, str) or _SIG_HEX_RE.fullmatch(signature_hex) is None:
+        raise ValueError("signature must be lowercase hex")
+    der = bytes.fromhex(signature_hex)
+    r, s = decode_dss_signature(der)          # ValueError for anything that is not DER
+    if not (0 < r < _ORDER and 0 < s < _ORDER):
+        raise ValueError("signature scalars out of range")
+    if encode_dss_signature(r, s) != der:
+        raise ValueError("signature is not minimal DER")
+    return _low_s_hex(der)
+
+
+def is_low_s(signature_hex: str) -> bool:
+    """True iff ``signature_hex`` is a well-formed DER signature already in low-s form."""
+    try:
+        return canonical_signature(signature_hex) == signature_hex
+    except ValueError:
+        return False
+
+
 def sign(priv_hex: "str | Signer", message: bytes) -> str:
-    """Sign ``message`` with ECDSA(secp256k1, SHA-256). Returns DER signature hex.
+    """Sign ``message`` with ECDSA(secp256k1, SHA-256). Returns DER signature hex, low-s form.
 
     ``priv_hex`` is the private-key hex, or a :class:`Signer` that already holds the parsed key.
     """
@@ -176,8 +224,7 @@ def sign(priv_hex: "str | Signer", message: bytes) -> str:
         return priv_hex.sign(message)
     priv = _load_private(priv_hex)
     digest = sha256(message)
-    signature = priv.sign(digest, ec.ECDSA(Prehashed(hashes.SHA256())))
-    return signature.hex()
+    return _low_s_hex(priv.sign(digest, ec.ECDSA(Prehashed(hashes.SHA256()))))
 
 
 class Signer:
@@ -196,9 +243,9 @@ class Signer:
         self.public_hex = _compressed_public_hex(self._key.public_key())
 
     def sign(self, message: bytes) -> str:
-        """Sign ``message`` with ECDSA(secp256k1, SHA-256). Returns DER signature hex."""
+        """Sign ``message`` with ECDSA(secp256k1, SHA-256). Returns DER signature hex, low-s form."""
         digest = sha256(message)
-        return self._key.sign(digest, ec.ECDSA(Prehashed(hashes.SHA256()))).hex()
+        return _low_s_hex(self._key.sign(digest, ec.ECDSA(Prehashed(hashes.SHA256()))))
 
     def __repr__(self) -> str:
         return f"Signer(public_hex={self.public_hex!r})"

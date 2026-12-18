@@ -1,14 +1,20 @@
 """Plain regression tests for the defects the fuzz suite found (the seeds are in ``corpus/``).
 
-Each of these used to raise an exception outside the decoder's documented error type, or to
-accept a second spelling of one value. The Hypothesis tests would catch a return; these say
-what is expected in one line each.
+Each of these used to raise an exception outside the decoder's documented error type, to
+accept a second spelling of one value, or to leave a resource unbounded. The Hypothesis tests
+would catch a return; these say what is expected in a few lines each.
 """
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric.utils import (
+    decode_dss_signature,
+    encode_dss_signature,
+)
 
+import fuzzsupport as fz
 from knitweb.core import canonical, crypto
 from knitweb.fabric.attest import check_record
+from knitweb.fabric.feed import FeedHead
 from knitweb.p2p import wire
 from knitweb.quantum import simulator
 
@@ -90,3 +96,71 @@ def test_extra_operands_beyond_the_arity_are_still_ignored_not_checked():
     # 'h q[0], q[7]' has always acted on q[0] only; it must keep doing so.
     with_extra = simulator.simulate_counts("qreg q[1];\nh q[0], q[7];", 16, 3)
     assert with_extra == simulator.simulate_counts("qreg q[1];\nh q[0];", 16, 3)
+
+
+def test_shots_above_the_limit_are_refused_before_any_work():
+    qasm = "OPENQASM 2.0;\nqreg q[1];\nh q[0];"
+    with fz.time_cap("shots limit"):
+        for shots in (simulator.MAX_SHOTS + 1, 10**18, 10**400):
+            with pytest.raises(ValueError, match="exceeds the limit"):
+                simulator.simulate_counts(qasm, shots, 1)
+    # the limit is a parameter, and the shots a run is allowed are untouched by it
+    assert sum(simulator.simulate_counts(qasm, 10, 1, max_shots=10).values()) == 10
+    with pytest.raises(ValueError, match="exceeds the limit of 10"):
+        simulator.simulate_counts(qasm, 11, 1, max_shots=10)
+    assert simulator.simulate_counts(qasm, 64, 1) == simulator.simulate_counts(qasm, 64, 1, max_shots=64)
+
+
+@pytest.mark.parametrize("shots", [1.0, 2.5, "5", None, True, b"5"])
+def test_shots_must_be_an_integer(shots):
+    with pytest.raises(ValueError, match="integer"):
+        simulator.simulate_counts("qreg q[1];", shots, 1)
+
+
+def test_a_run_at_the_limit_finishes_in_seconds():
+    # 16 qubits is the worst case for the state; sampling is O(log) per shot, not O(2**n).
+    qasm = "OPENQASM 2.0;\nqreg q[16];\nh q[0];\ncx q[0],q[15];"
+    with fz.time_cap("shots limit"):
+        counts = simulator.simulate_counts(qasm, simulator.MAX_SHOTS, 1)
+    assert sum(counts.values()) == simulator.MAX_SHOTS
+    assert set(counts) == {"0" * 16, "1" + "0" * 14 + "1"}
+
+
+def test_signatures_are_made_in_low_s_form():
+    priv, pub = crypto.generate_keypair()
+    signer = crypto.Signer(priv)
+    for i in range(40):
+        message = b"m%d" % i
+        for sig in (crypto.sign(priv, message), signer.sign(message)):
+            assert crypto.is_low_s(sig) and crypto.verify(pub, message, sig)
+
+
+def test_canonical_signature_folds_the_two_spellings():
+    priv, pub = crypto.generate_keypair()
+    message = b"twin"
+    low = crypto.sign(priv, message)
+    r, s = decode_dss_signature(bytes.fromhex(low))
+    high = encode_dss_signature(r, crypto._ORDER - s).hex()
+    assert crypto.canonical_signature(high) == low and crypto.canonical_signature(low) == low
+    assert not crypto.is_low_s(high)
+    # verify still accepts both spellings: refusing the high one is not decided yet
+    assert crypto.verify(pub, message, low) and crypto.verify(pub, message, high)
+    for bad in ("", "00", low.upper(), low + "00", " " + low, "3006020100020101"):
+        with pytest.raises(ValueError):
+            crypto.canonical_signature(bad)
+        assert crypto.is_low_s(bad) is False
+
+
+def test_stored_signatures_are_not_touched():
+    """The vectors and the signed feed head are kept as they are: a high-s signature in them
+    still verifies and still has the CID it was pinned with."""
+    import json
+    from pathlib import Path
+
+    fixtures = Path(__file__).resolve().parents[1] / "fixtures" / "lightnode_vectors.json"
+    vectors = json.loads(fixtures.read_text())
+    head = vectors["feed_head"]["head"]
+    assert not crypto.is_low_s(head["sig"])
+    assert FeedHead(**head).verify()
+    for rec in vectors["node_records"]:
+        assert canonical.cid(rec["record"]) == rec["cid"]

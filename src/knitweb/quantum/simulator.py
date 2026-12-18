@@ -15,6 +15,7 @@ reproducibility, not physical completeness.
 from __future__ import annotations
 
 import ast
+import bisect
 import cmath
 import math
 import operator
@@ -24,6 +25,14 @@ import re
 __all__ = ["simulate_counts", "MAX_QUBITS"]
 
 MAX_QUBITS = 16  # 2^16 amplitudes; guards against accidental blow-ups
+
+# Most shots one call samples. A job names its own ``shots`` and every worker and verifier
+# re-runs it, so an unbounded count lets one job keep them busy for as long as it likes. The
+# limit is far above any real circuit run (jobs default to 1024) and the sampling cost per shot
+# is logarithmic in the state size, so a run at the limit takes seconds. Raise it for one call
+# with ``max_shots=``, or for the process by setting this name; the cap only refuses a job, it
+# never changes the counts of one that runs.
+MAX_SHOTS = 1_000_000
 
 
 # --------------------------------------------------------------------------- #
@@ -183,18 +192,26 @@ def _rot(name: str, theta: float) -> tuple[complex, complex, complex, complex]:
 # --------------------------------------------------------------------------- #
 # Public: simulate a circuit to a measurement histogram
 # --------------------------------------------------------------------------- #
-def simulate_counts(qasm: str, shots: int, seed: int) -> dict[str, int]:
+def simulate_counts(
+    qasm: str, shots: int, seed: int, *, max_shots: int | None = None
+) -> dict[str, int]:
     """Run *qasm* for *shots* shots seeded by *seed*; return a counts histogram.
 
     Bitstrings are big-endian over qubit index (q[0] is the leftmost bit), so the
     format matches the built-in library's convention. Deterministic: identical
-    (qasm, shots, seed) always yields identical counts.
+    (qasm, shots, seed) always yields identical counts. Raises ``ValueError`` for more than
+    ``max_shots`` shots (default :data:`MAX_SHOTS`), as for a non-positive count or too many qubits.
     """
     n = _qubits(qasm)
     if n > MAX_QUBITS:
         raise ValueError(f"circuit has {n} qubits; simulator caps at {MAX_QUBITS}")
+    if not isinstance(shots, int) or isinstance(shots, bool):
+        raise ValueError("shots must be an integer")
     if shots <= 0:
         raise ValueError("shots must be positive")
+    limit = MAX_SHOTS if max_shots is None else max_shots
+    if shots > limit:
+        raise ValueError(f"{shots} shots exceeds the limit of {limit}")
 
     state = [0j] * (1 << n)
     state[0] = 1 + 0j
@@ -248,10 +265,9 @@ def simulate_counts(qasm: str, shots: int, seed: int) -> dict[str, int]:
     counts: dict[str, int] = {}
     for _ in range(shots):
         r = rng.random()
-        # linear scan is fine for the small state sizes used here
-        k = 0
-        while k < len(cum) - 1 and r > cum[k]:
-            k += 1
+        # The first index with ``r <= cum[k]``, the last one if rounding left ``r`` above the
+        # total: what a linear scan finds, in O(log) per shot instead of O(2^n).
+        k = min(bisect.bisect_left(cum, r), len(cum) - 1)
         bits = format(k, f"0{n}b")            # little-endian index -> string
         key = bits[::-1]                       # q[0] as leftmost bit (big-endian label)
         counts[key] = counts.get(key, 0) + 1
