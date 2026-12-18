@@ -597,6 +597,7 @@ components:
           checkpoint-sync: "#/components/schemas/CheckpointSync"
           snapshot-request: "#/components/schemas/SnapshotRequest"
           claim-request: "#/components/schemas/ClaimRequest"
+          node-status: "#/components/schemas/NodeStatus"
           peer-exchange: "#/components/schemas/PeerExchange"
     WireResponse:
       description: A reply map. An unknown or refused request gets `error`.
@@ -615,6 +616,7 @@ components:
         - {$ref: "#/components/schemas/SnapshotChunk"}
         - {$ref: "#/components/schemas/ClaimList"}
         - {$ref: "#/components/schemas/ClaimCredit"}
+        - {$ref: "#/components/schemas/NodeStatusReply"}
         - {$ref: "#/components/schemas/PeerExchange"}
         - {$ref: "#/components/schemas/WireError"}
       discriminator:
@@ -634,6 +636,7 @@ components:
           snapshot-chunk: "#/components/schemas/SnapshotChunk"
           claim-list: "#/components/schemas/ClaimList"
           claim-credit: "#/components/schemas/ClaimCredit"
+          node-status-reply: "#/components/schemas/NodeStatusReply"
           peer-exchange: "#/components/schemas/PeerExchange"
           error: "#/components/schemas/WireError"
     WireError:
@@ -772,6 +775,10 @@ components:
             network: {type: integer}
             timestamp: {type: integer}
             sig: {type: string}
+            terms_epoch:
+              type: integer
+              minimum: 0
+              description: The epoch whose bond terms the lock was made under (KIP-0004). Absent for a static bond.
     ReleaseRequest:
       description: A witness is asked to release a lock by rule, or to burn it. Answered with `witness-attestation`.
       type: object
@@ -967,6 +974,42 @@ components:
         credit: {$ref: "#/components/schemas/AttestationRecord"}
         debit: {$ref: "#/components/schemas/AttestationRecord"}
         source: {type: object, additionalProperties: true}
+    NodeStatus:
+      description: |
+        Asks a daemon which attester bond it currently demands (KIP-0004). Answered with
+        `node-status-reply`. Read-only, and it names no key or peer.
+      type: object
+      required: [kind]
+      properties:
+        kind: {const: node-status}
+    NodeStatusReply:
+      type: object
+      required: [kind, network, finalised_epoch, bond]
+      properties:
+        kind: {const: node-status-reply}
+        network: {type: integer}
+        finalised_epoch: {type: integer, minimum: 0}
+        bond:
+          type: object
+          description: |
+            `mode` is `static` (the `--attester-bond` and `--bond-epochs` rule) or `dynamic`
+            (`docs/kip/KIP-0004-dynamic-attester-bond.md`). `active` is true once the terms bind.
+            In dynamic mode `terms_cid` is the CID of the terms record, so that operators can
+            compare what their nodes folded (the stats are not committed in a checkpoint yet).
+          required: [mode, active, required_bond, lock_epochs]
+          properties:
+            mode: {enum: [static, dynamic]}
+            active: {type: boolean}
+            required_bond: {type: integer, minimum: 1}
+            lock_epochs: {type: integer, minimum: 0}
+            as_of_epoch: {type: integer, minimum: 0}
+            demand: {type: string, description: The demand EMA in PLS-wei, as a decimal string.}
+            reward_at_risk: {type: integer, minimum: 0, description: The risk EMA in PLS-wei.}
+            p_detect_ppm: {type: integer, minimum: 1, maximum: 1000000}
+            terms_cid: {type: string}
+            activation_epoch: {type: integer, minimum: 1}
+            effective_lock_epochs: {type: integer, minimum: 0}
+            static: {type: object, additionalProperties: true}
     PeerExchange:
       description: Both the request and the reply of peer exchange.
       type: object
@@ -1001,4 +1044,5 @@ x-pulse-wire:
     checkpoint-sync: {request: CheckpointSync, replies: [checkpoint-chain]}
     snapshot-request: {request: SnapshotRequest, replies: [snapshot-offer, snapshot-chunk]}
     claim-request: {request: ClaimRequest, replies: [claim-list, claim-credit]}
+    node-status: {request: NodeStatus, replies: [node-status-reply]}
     peer-exchange: {request: PeerExchange, replies: [peer-exchange]}

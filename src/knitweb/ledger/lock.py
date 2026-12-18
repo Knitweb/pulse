@@ -63,6 +63,7 @@ __all__ = [
     "BondView",
     "bond_proof",
     "count_lock_confirmations",
+    "counted_bond",
     "verify_bond_proof",
 ]
 
@@ -77,6 +78,28 @@ def _int(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def counted_bond(locks: Iterable["Lock"], schedule, min_bond: int, epoch: int = 0) -> int:
+    """PLS-wei of the live attester-bond ``locks`` that count, under the rules each was made under.
+
+    Without a ``schedule`` (the dynamic bond of KIP-0004 is off) every lock counts by its amount,
+    as before, if their sum reaches ``min_bond``. With one, a lock that names ``terms_epoch`` counts
+    iff its amount met the requirement of **that** epoch (:meth:`BondSchedule.qualifies`), whatever
+    the requirement is now, and the locks without ``terms_epoch`` (made before the dynamic bond, or
+    before its activation) keep the static rule: they count together if their sum reaches
+    ``min_bond``, until ``lock_max`` epochs after the activation (:meth:`BondSchedule.legacy_counts`
+    at ``epoch``). Returns 0 when nothing counts.
+    """
+    locks = list(locks)
+    if schedule is None:
+        total = sum(lock.amount for lock in locks)
+        return total if total >= min_bond else 0
+    legacy = (sum(lock.amount for lock in locks if lock.terms_epoch is None)
+              if schedule.legacy_counts(epoch) else 0)
+    dynamic = sum(lock.amount for lock in locks if lock.terms_epoch is not None
+                  and schedule.qualifies(lock.amount, lock.terms_epoch))
+    return legacy + dynamic if (dynamic or legacy >= min_bond) else 0
+
+
 @dataclass(frozen=True)
 class Lock:
     """A signed lock of ``amount`` PLS-wei of ``owner``, releasable from epoch ``until``."""
@@ -89,9 +112,13 @@ class Lock:
     timestamp: int
     network: int = MAINNET
     sig: Optional[str] = None
+    # The epoch whose dynamic bond terms (token/bond_policy.py, KIP-0004) this lock was made
+    # under. ``None`` (the default) is the static rule, and the field is then not in the record,
+    # so every lock made before KIP-0004 keeps its CID. A lock keeps these terms for its whole life.
+    terms_epoch: Optional[int] = None
 
     def to_record(self) -> dict:
-        return {
+        record = {
             "kind": LOCK_KIND,
             "owner": self.owner,
             "amount": self.amount,
@@ -101,6 +128,9 @@ class Lock:
             "network": self.network,
             "timestamp": self.timestamp,
         }
+        if self.terms_epoch is not None:
+            record["terms_epoch"] = self.terms_epoch
+        return record
 
     @property
     def cid(self) -> str:
@@ -112,6 +142,9 @@ class Lock:
             if not (_int(self.amount) and self.amount > 0 and _int(self.until)
                     and self.until >= 0 and _int(self.from_nonce) and self.from_nonce >= 0
                     and _int(self.timestamp) and _int(self.network)):
+                return False
+            if self.terms_epoch is not None and not (_int(self.terms_epoch)
+                                                     and self.terms_epoch >= 0):
                 return False
             if not isinstance(self.purpose, str) or not self.purpose:
                 return False
@@ -128,28 +161,33 @@ class Lock:
         if not isinstance(record, dict) or record.get("kind") != LOCK_KIND:
             raise ValueError("not a lock record")
         fields = {"owner", "amount", "purpose", "until", "from_nonce", "network", "timestamp"}
-        if set(record) != fields | {"kind", "sig"}:
+        base = fields | {"kind", "sig"}
+        if set(record) not in (base, base | {"terms_epoch"}):
             raise ValueError("unknown or missing lock field")
-        return cls(**{k: record[k] for k in fields}, sig=record["sig"])
+        return cls(**{k: record[k] for k in fields}, sig=record["sig"],
+                   terms_epoch=record.get("terms_epoch"))
 
 
 # -- the owner's side --------------------------------------------------------------------------
 
 
 def lock_funds(
-    account: AccountNode, amount: int, *, purpose: str, until: int, timestamp: int
+    account: AccountNode, amount: int, *, purpose: str, until: int, timestamp: int,
+    terms_epoch: Optional[int] = None,
 ) -> Lock:
     """Sign a lock of ``amount`` and debit it from ``account``'s braid at once.
 
     The lock uses the account's next nonce. Raises ``ValueError`` when the confirmed balance
     does not cover it. Send the returned lock to the web's witnesses (:meth:`LockBook.lock`).
+    ``terms_epoch`` names the dynamic bond terms the lock is made under (KIP-0004); it is signed.
     """
     if not _int(amount) or amount <= 0:
         raise ValueError("a lock amount must be a positive int")
     head = account.braid.head
     if head.balance(NATIVE) < amount:
         raise ValueError("balance is below the lock amount")
-    unsigned = Lock(account.pub, amount, purpose, until, head.nonce, timestamp, account.network)
+    unsigned = Lock(account.pub, amount, purpose, until, head.nonce, timestamp, account.network,
+                    terms_epoch=terms_epoch)
     lock = Lock(**{**unsigned.__dict__,
                    "sig": crypto.sign(account.priv, canonical.encode(unsigned.to_record()))})
     account.braid.weave(Fiber(
@@ -277,6 +315,12 @@ class LockBook:
         self._releases: dict[str, DebitAttestation] = {}
         self.burned_locks = 0
         self.exposures: dict[str, dict] = {}   # exposed key -> its exposure record
+        # The dynamic bond of KIP-0004 (None: off). ``schedule`` is a ``BondSchedule`` and
+        # ``epoch()`` this witness's last finalised epoch; with them, a new attester bond must
+        # meet the terms of its ``terms_epoch`` before this view debits it.
+        self.schedule = None
+        self.epoch = None
+        self.min_bond = 1   # the static minimum, for locks made without ``terms_epoch``
 
     # views
 
@@ -285,6 +329,14 @@ class LockBook:
         return sum(self.locks[c].amount for c in self._by_owner.get(pub, ())
                    if self.state[c] == "locked" and self.locks[c].purpose == purpose
                    and self.locks[c].until > epoch)
+
+    def counted_bond(self, pub: str, epoch: int = 0) -> int:
+        """PLS-wei of ``pub``'s live attester bonds that count (:func:`counted_bond`); the same as
+        :meth:`bond` when the dynamic bond is off and the sum reaches ``min_bond``."""
+        return counted_bond(
+            (self.locks[c] for c in self._by_owner.get(pub, ())
+             if self.state[c] == "locked" and self.locks[c].purpose == ATTESTER_BOND
+             and self.locks[c].until > epoch), self.schedule, self.min_bond, epoch)
 
     def supply(self) -> Supply:
         w = self.witness
@@ -303,6 +355,13 @@ class LockBook:
         """
         if lock.network != self.witness.network or not lock.verify():
             raise FinalityError("not a valid lock for this web")
+        if (self.schedule is not None and lock.purpose == ATTESTER_BOND
+                and lock.cid not in self.locks):
+            why = self.schedule.check_lock(amount=lock.amount, until=lock.until,
+                                           terms_epoch=lock.terms_epoch,
+                                           finalised_epoch=self.epoch())
+            if why is not None:   # for example terms this view has not folded yet: ask again
+                raise FinalityError(why)
         att = self.witness.debit(lock.owner, lock.network, lock.from_nonce, lock.cid, NATIVE,
                                  lock.amount)
         if lock.cid not in self.locks:
@@ -368,7 +427,7 @@ class LockBook:
         bond below its ``min_attester_bond``. Build the gadget with ``on_slash=self.on_slash``
         so that ``false-work`` evidence against ``pub`` burns the bond.
         """
-        bond = self.bond(pub, epoch=gadget.last_finalised.epoch)
+        bond = self.counted_bond(pub, epoch=gadget.last_finalised.epoch)
         gadget.register_attester(pub, bond=bond)
         return bond
 
@@ -566,6 +625,8 @@ class BondView:
         self.proofs: dict[str, dict] = {}            # lock CID -> its bond proof
         self._locks: dict[str, list[Lock]] = {}      # owner key -> its proven bond locks
         self.barred: set[str] = set()                # slashed or exposed keys
+        # The dynamic bond of KIP-0004 (a ``BondSchedule``; None: off, the static ``min_bond``).
+        self.schedule = None
 
     def add(self, record, policy) -> Optional[Lock]:
         """Keep a valid bond proof (checked against ``policy``); return its lock, else ``None``."""
@@ -579,12 +640,18 @@ class BondView:
         self.barred.add(pub)
 
     def bond(self, pub: str, epoch: int) -> int:
-        """PLS-wei ``pub`` holds as attester bonds past ``epoch`` (0 when barred)."""
+        """PLS-wei ``pub`` holds as attester bonds past ``epoch`` (0 when barred). With the dynamic
+        bond on (``schedule``), only the locks that count under the terms they were made under."""
         if pub in self.barred:
             return 0
-        return sum(lock.amount for lock in self._locks.get(pub, ()) if lock.until > epoch)
+        live = [lock for lock in self._locks.get(pub, ()) if lock.until > epoch]
+        if self.schedule is not None:
+            return counted_bond(live, self.schedule, self.min_bond, epoch)
+        return sum(lock.amount for lock in live)
 
     def bonded(self, pub: str, epoch: int) -> bool:
+        if self.schedule is not None:
+            return self.bond(pub, epoch) > 0
         return self.bond(pub, epoch) >= self.min_bond
 
     def proofs_of(self, pub: str, epoch: int) -> list[dict]:

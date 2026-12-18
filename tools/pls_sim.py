@@ -46,11 +46,14 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import random
+import sys
 from dataclasses import asdict, dataclass, field, replace
 from fractions import Fraction
 from math import comb
+from pathlib import Path
 
 BPS = 10_000
 PPM = 1_000_000
@@ -831,6 +834,7 @@ def report(seed: int = 400, epochs: int = 52) -> str:
                    + " | ".join(f"{min_attester_bond(gain, p)}" for p in proven) + " |")
 
     out += [""] + query_rows(base)
+    out += [""] + bond_rows()
     return "\n".join(out)
 
 
@@ -855,6 +859,198 @@ def query_rows(base: Params) -> list[str]:
         out.append(f"| {label} | {s['query_fees']} | {s['query_minted']} | {s['query_burned']} "
                    f"| {s['supply_final'] - ref} |")
     return out
+
+
+# --------------------------------------------------------------------------- dynamic bond (KIP-0004)
+#
+# The policy itself is ``src/knitweb/token/bond_policy.py`` (pure integers, stdlib only). It is
+# loaded by path so that ``python3 tools/pls_sim.py`` keeps working without installing the package.
+# The scenarios below are deterministic: no random number is drawn, so they cannot move the pinned
+# output of the scenarios above.
+
+
+def _bond_policy():
+    path = Path(__file__).resolve().parents[1] / "src" / "knitweb" / "token" / "bond_policy.py"
+    spec = importlib.util.spec_from_file_location("knitweb_bond_policy_sim", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module   # dataclasses resolve their module by name
+    spec.loader.exec_module(module)
+    return module
+
+
+bp = _bond_policy()
+
+
+@dataclass(frozen=True)
+class BondEconomy:
+    """The honest economy that feeds the bond statistics, with the constants of the first table.
+
+    ``jobs`` jobs of ``units`` work units settle per epoch at ``price`` PLS-wei per unit, and the
+    metered mint pays ``rate_num / rate_den`` of that (``mint_base="metered"``). The reward at risk of
+    an epoch is the largest single reward, so a job twice as big doubles it. ``latency`` is the p95
+    of the epochs between an issuance and its witnessed credit. ``warmup`` epochs of the baseline
+    run before a scenario starts, because a bond starts at its floor and needs about 48 epochs at
+    10% per epoch to reach the baseline requirement.
+    """
+
+    jobs: int = 20
+    units: int = 10
+    price: int = 1_000
+    rate_num: int = 1
+    rate_den: int = 2
+    compute_cost: int = 800
+    latency: int = 2
+    warmup: int = 80
+
+    def reward(self, units: int) -> int:
+        return units * self.price * self.rate_num // self.rate_den
+
+    def stats(self, epoch: int, units: int | None = None, *, extra_escrow: int = 0,
+              extra_units: int = 0) -> "bp.EpochStats":
+        """The stats of an epoch of ``jobs`` jobs of ``units`` units, plus one extra self-dealt
+        job that settles ``extra_escrow`` and is metered at ``extra_units`` units."""
+        units = self.units if units is None else units
+        escrow = self.jobs * units * self.price + extra_escrow
+        risk = max(self.reward(units),
+                   self.reward(min(extra_units, extra_escrow // self.price)) if extra_escrow else 0)
+        return bp.EpochStats(epoch, job_escrow=escrow, reward_at_risk=risk, latency_p95=self.latency)
+
+
+def bond_run(params, profile, epochs: int, econ: BondEconomy = BondEconomy()) -> list[dict]:
+    """Fold ``epochs`` epochs after the warm-up, one row each. ``profile(n)`` gives the keyword
+    arguments of :meth:`BondEconomy.stats` for the n-th epoch after the warm-up (n from 1).
+
+    ``target`` is the requirement that the epoch's own reward at risk would give with no lag,
+    ``deter`` is ``bond / (reward / p_detect)``: the bond over what an attester that lies on
+    every attestation expects to gain before its first proof. From 1 up, lying does not pay.
+    """
+    sched = bp.BondSchedule(params)
+    for e in range(1, econ.warmup + 1):
+        sched.step(econ.stats(e))
+    p = Fraction(params.p_detect_ppm, bp.PPM)
+    rows = []
+    for n in range(1, epochs + 1):
+        st = econ.stats(econ.warmup + n, **profile(n))
+        t = sched.step(st)
+        target = min(params.cap, max(params.floor, params.target_bond(st.reward_at_risk * bp.SCALE)))
+        gain = Fraction(st.reward_at_risk) / p
+        rows.append({"epoch": n, "stats": st, "bond": t.required_bond,
+                     "lock": t.lock_epochs, "target": target,
+                     "deter": Fraction(t.required_bond) / gain if gain else Fraction(10 ** 9),
+                     "static_deter": Fraction(1) / gain if gain else Fraction(10 ** 9)})
+    return rows
+
+
+def _first(rows: list[dict], test) -> int | None:
+    return next((r["epoch"] for r in rows if test(r)), None)
+
+
+def bond_shock_rows(econ: BondEconomy = BondEconomy()) -> list[str]:
+    out = ["### Dynamic attester bond (KIP-0004): following a demand shock", "",
+           "The honest economy settles 20 jobs of 10 units per epoch (reward at risk 5000, required "
+           f"bond about {bp.BondParams().target_bond(econ.reward(econ.units) * bp.SCALE)}) for "
+           f"{econ.warmup} epochs. Then the jobs get 10x bigger (up), or 10x smaller (down). "
+           "*Follow* is the number of epochs from the shock until the requirement is within 10% of "
+           "its new level. *Deterrence* is bond / (reward at risk / p_detect): 1 and above means "
+           "lying on every attestation loses in expectation. *Epochs below 1* counts the epochs "
+           "after the shock in which a bond made under the then current terms did not deter.", "",
+           "| scenario | max step per epoch | follow (epochs) | deterrence before | lowest deterrence "
+           "after | epochs below 1 | deterrence at the end | static bond of 1 at the end |",
+           "|---|---|---|---|---|---|---|---|"]
+    horizon = 120
+    for label, up in (("demand shock up, 10x", True), ("demand collapse, 10x down", False)):
+        for step in (1_000, 2_500):
+            params = bp.BondParams(max_step_bps=step)
+            units = econ.units * 10 if up else max(1, econ.units // 10)
+            rows = bond_run(params, lambda n, units=units: {"units": units} if n > 1 else {},
+                            horizon, econ)
+            before, after = rows[0], rows[1:]   # row 1 is the last epoch before the shock
+            if up:
+                follow = _first(after, lambda r: r["bond"] * 10 >= r["target"] * 9)
+            else:
+                follow = _first(after, lambda r: r["bond"] * 10 <= r["target"] * 11)
+            lowest = min(r["deter"] for r in after)
+            out.append(
+                f"| {label} | {step // 100}% | "
+                f"{follow - 1 if follow else 'more than ' + str(horizon)} "
+                f"| {float(before['deter']):.2f} | {float(lowest):.2f} "
+                f"| {sum(1 for r in after if r['deter'] < 1)} | {float(rows[-1]['deter']):.2f} "
+                f"| {float(rows[-1]['static_deter']):.1e} |")
+    return out
+
+
+def bond_inflation_rows(econ: BondEconomy = BondEconomy()) -> list[str]:
+    params = bp.BondParams()
+    base_rows = bond_run(params, lambda n: {}, 1, econ)
+    base_bond = base_rows[0]["bond"]
+    cap_units = 400   # the most own-job work a self-dealer gets through per epoch (a rate limit)
+    out = ["", "### Dynamic attester bond (KIP-0004): volume inflated by self-dealing", "",
+           "One owner tries to raise the requirement (to price honest attesters out, or to profit "
+           f"from a high bond). Baseline requirement {base_bond}. Per epoch it can push at most "
+           f"{cap_units} units of its own work through (a per-epoch input cap: the daemon's rate "
+           "limit). Compute costs 800 PLS-wei a unit, the metered mint pays 500 and an attester fee "
+           "of 10% of the mint goes to others, so each unit costs the attacker 350. "
+           "Escrow of a self-dealt job returns to its owner and costs nothing, so *demand* can be "
+           "inflated for free, but the requirement follows the metered reward, not the escrow.", "",
+           "| attack | epochs sustained | peak requirement vs baseline | epochs from the start to "
+           "the peak | bound `(1 + x)^t` at the peak | attacker's net cost (PLS-wei) "
+           "| epochs from the peak to fall back within 10% |",
+           "|---|---|---|---|---|---|---|"]
+    fee = econ.reward(1) // 10
+    unit_cost = econ.compute_cost - econ.reward(1) + fee
+
+    def attack(n, units, escrow):
+        def profile(k):   # the attack runs in epochs 2 .. n + 1 after the warm-up
+            return ({"extra_escrow": escrow, "extra_units": units} if 1 < k <= n + 1 else {})
+        rows = bond_run(params, profile, n + 160, econ)
+        peak = max(r["bond"] for r in rows)
+        at = _first(rows, lambda r: r["bond"] == peak)
+        back = _first(rows[at:], lambda r: r["bond"] * 10 <= base_bond * 11)
+        # t counts the epochs of the attack folded so far; the attack starts in epoch 2
+        return peak, at - 1, (back - at if back else None)
+
+    for label, units, escrow in (
+            ("plain transfers between its wallets", 0, 0),
+            ("self-dealt jobs, escrow 1,000,000x the work", 1, 10 ** 9),
+            (f"self-dealt jobs, {cap_units} metered units a epoch".replace("a epoch", "an epoch"),
+             cap_units, cap_units * econ.price)):
+        for n in ((5, 10, 20, 40) if units == cap_units else (20,)):
+            peak, t, back = attack(n, units, escrow)
+            cost = n * units * unit_cost
+            moved = peak * 10 > base_bond * 11
+            out.append(f"| {label} | {n} | {peak / base_bond:.2f}x | {t if moved else '-'} "
+                       f"| {f'{1.1 ** t:.2f}x' if moved else '-'} | {cost} "
+                       f"| {(back if back is not None else 'more than 160') if moved else '-'} |")
+    return out
+
+
+def bond_cheat_rows(econ: BondEconomy = BondEconomy()) -> list[str]:
+    params = bp.BondParams()
+    p = Fraction(params.p_detect_ppm, bp.PPM)
+    rows = bond_run(params, lambda n: {}, 1, econ)
+    bond = rows[0]["bond"]
+    gain = econ.reward(econ.units)           # one false attestation of the largest job: its whole reward
+    lies = 1 / p                             # expected false attestations before the first proof
+    out = ["", "### Dynamic attester bond (KIP-0004): a cheating attester", "",
+           "An attester signs a false `useful` attestation on every job it is asked about and keeps "
+           "the reward share it gains (the whole reward at risk, to an accomplice). Sampled "
+           f"re-execution (n = {params.ref_units} units, s = {params.sample_size}, k = "
+           f"{params.attesters}, one false unit) proves it with probability "
+           f"{float(p) * 100:.2f}% per attestation, so it expects {float(lies):.1f} lies before the "
+           "first proof, and its bond burns at that proof.", "",
+           "| bond | bond (PLS-wei) | expected gain G/p | bond / expected gain | expected net |",
+           "|---|---|---|---|---|"]
+    for label, b in (("static default `--attester-bond 1`", 1),
+                     (f"dynamic, c = {params.c_num // params.c_den}, at the baseline", bond)):
+        eg = Fraction(gain) / p
+        out.append(f"| {label} | {b} | {float(eg):.0f} | {float(Fraction(b) / eg):.2e} "
+                   f"| {float(eg - b):+.0f} |")
+    return out
+
+
+def bond_rows(econ: BondEconomy = BondEconomy()) -> list[str]:
+    """The three tables of the dynamic bond: shock, inflation, cheating attester."""
+    return bond_shock_rows(econ) + bond_inflation_rows(econ) + bond_cheat_rows(econ)
 
 
 def main(argv: list[str] | None = None) -> int:

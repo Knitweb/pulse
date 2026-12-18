@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import datetime, timezone
 import json
 import os
@@ -52,6 +52,7 @@ from ..p2p.bootstrap import check_region, order_relays, verify_registry
 from ..p2p.owner import did_key, profile_record
 from ..p2p.relay import HttpPoster, RelayPool
 from ..p2p.transport import parse_peer_uri
+from ..token.bond_policy import BondParams
 from ..token.issuance import ClaimCheck
 from ..pouw.job import job_record_contradicts
 from ..token.mint import EmissionPolicy, Treasury
@@ -461,6 +462,20 @@ class NodeConfig:
       PLS-wei locked as its own attester bond, each bond running ``bond_epochs`` checkpoint
       epochs (at least 4), and renews it before workers stop counting it. It needs
       ``witness_peers``.
+    * ``dynamic_bond_epoch`` (``--dynamic-bond-epoch``, ``PULSE_DYNAMIC_BOND_EPOCH``; default
+      off): the finalised epoch from which attester bonds follow demand (KIP-0004,
+      ``docs/kip/KIP-0004-dynamic-attester-bond.md``). From it a bond needs ``terms_epoch`` and
+      must meet the requirement folded for that epoch, for the duration folded for it; a daemon
+      with ``lock_bond`` then locks the requirement (``lock_bond`` is its ceiling) and
+      ``bond_epochs`` is not used. Locks made before it keep the static ``attester_bond``. It
+      needs ``checkpoints``, and every daemon of the web must set the same epoch and constants.
+      ``bond_params`` (``--bond-param NAME=VALUE``, repeatable; ``PULSE_BOND_PARAMS``
+      comma-separated) sets the constants of :class:`~knitweb.token.bond_policy.BondParams`:
+      ``c_num``, ``c_den`` (default 2/1), ``demand_window``, ``risk_window``, ``latency_window``
+      (8 epochs each), ``floor`` (1000), ``cap`` (100000000), ``max_step_bps`` (1000),
+      ``lock_min`` (2), ``lock_max`` (100), ``sample_size`` (2), ``attesters`` (3), ``ref_units``
+      (64), ``ref_bad`` (1) and ``terms_tolerance`` (2). They are placeholders chosen so that
+      ``tools/pls_sim.py`` is stable; with ``dynamic_bond_epoch`` unset, nothing changes.
     * ``attestations_required`` (``--attestations-required``,
       ``PULSE_ATTESTATIONS_REQUIRED``; default 1): independent owners whose work attestations
       release a reward escrowed in this daemon's treasury.
@@ -556,6 +571,8 @@ class NodeConfig:
     attester_bond: int = 1
     lock_bond: int = 0
     bond_epochs: int = 100
+    dynamic_bond_epoch: int | None = None
+    bond_params: tuple[str, ...] = ()
     snapshot_every: int = 0
     fast_sync: bool = False
 
@@ -633,6 +650,41 @@ class NodeConfig:
                              "(--witness-peer)")
         if 0 < self.lock_bond < self.attester_bond:
             raise ValueError("--lock-bond is below the web's --attester-bond")
+        self._check_dynamic_bond()
+
+    def _check_dynamic_bond(self) -> None:
+        object.__setattr__(self, "bond_params", tuple(self.bond_params))
+        params = self.bond_policy()   # raises for a bad constant
+        if params is None:
+            return
+        if not self.checkpoints:
+            raise ValueError("the dynamic bond needs --checkpoints: its terms follow finalised "
+                             "epochs")
+        if self.attester_bond > params.floor:
+            raise ValueError("--attester-bond (the rule for locks made without terms) is above "
+                             "the dynamic bond's floor")
+        if 0 < self.lock_bond < params.floor:
+            raise ValueError("--lock-bond is the ceiling of a dynamic bond: below its floor it "
+                             "could never bond")
+
+    def bond_policy(self) -> BondParams | None:
+        """The dynamic bond constants (KIP-0004), or ``None`` when ``dynamic_bond_epoch`` is unset."""
+        if self.dynamic_bond_epoch is None:
+            if self.bond_params:
+                raise ValueError("bond parameters need --dynamic-bond-epoch")
+            return None
+        names = {f.name for f in fields(BondParams)} - {"activation_epoch"}
+        values: dict[str, int] = {}
+        for item in self.bond_params:
+            name, sep, raw = item.partition("=")
+            if not sep or name not in names:
+                raise ValueError(f"bond parameter must be NAME=VALUE with NAME one of "
+                                 f"{sorted(names)}, got {item!r}")
+            try:
+                values[name] = int(raw)
+            except ValueError:
+                raise ValueError(f"bond parameter {name} must be an integer, got {raw!r}") from None
+        return BondParams(**values, activation_epoch=self.dynamic_bond_epoch)
 
     def coop_config(self) -> CoopConfig | None:
         """The cooperative verification settings, or None when ``coop`` is off."""
@@ -715,6 +767,10 @@ class NodeConfig:
             "attester_bond": _env_int(environ, "PULSE_ATTESTER_BOND"),
             "lock_bond": _env_int(environ, "PULSE_LOCK_BOND"),
             "bond_epochs": _env_int(environ, "PULSE_BOND_EPOCHS"),
+            "dynamic_bond_epoch": _env_int(environ, "PULSE_DYNAMIC_BOND_EPOCH"),
+            "bond_params": tuple(
+                v.strip() for v in environ.get("PULSE_BOND_PARAMS", "").split(",") if v.strip()
+            ),
             "snapshot_every": _env_int(environ, "PULSE_SNAPSHOT_EVERY"),
             "fast_sync": _env_bool(environ, "PULSE_FAST_SYNC"),
         }
@@ -903,6 +959,11 @@ async def run_node(
     if config.witness_peers or is_witness:   # witnessed issuance counts bonded attesters only
         p2p.bonds = BondView(node.network, min_bond=config.attester_bond)
         p2p.bond_amount, p2p.bond_epochs = config.lock_bond, config.bond_epochs
+        dynamic = config.bond_policy()
+        if dynamic is not None:   # KIP-0004: terms folded from what this node witnesses
+            p2p.enable_dynamic_bond(
+                dynamic, epoch_of_ms=lambda ms: (ms - config.checkpoint_genesis_ms)
+                // config.epoch_length_ms)
         p2p.restore_bond_state(store.load_bond_state(_bonds_path(path)) or {})
         if treasury.witnessed:
             treasury.bonded = p2p.bonded
@@ -914,6 +975,7 @@ async def run_node(
         if gadget is not None:   # a lock is released at a finalised epoch
             p2p.lock_book = (store.load_lock_book(dpath, p2p.debit_witness)
                              or LockBook(p2p.debit_witness))
+            p2p._link_bond_schedule()   # a no-op unless the dynamic bond is on
         p2p.claim_check = ClaimCheck(
             network=node.network, attestations_required=config.attestations_required,
             policy=EmissionPolicy(unit_price=config.mint_unit_price),
@@ -957,6 +1019,10 @@ async def run_node(
         bond = f", keeps a bond of {config.lock_bond}" if config.lock_bond else ""
         print(f"  witnessed issuance: {len(p2p.witness_peers)} witness peer(s), attesters "
               f"need a bond of {config.attester_bond}{bond}")
+    if p2p.bond_schedule is not None:
+        prm = p2p.bond_schedule.params
+        print(f"  dynamic attester bond from epoch {prm.activation_epoch}: floor {prm.floor}, "
+              f"cap {prm.cap}, at most {prm.max_step_bps} bps per epoch")
     if duty is not None:
         role = "witness" if node.pub in config.witnesses else "observer"
         print(f"  checkpoints: epoch {config.epoch_length_ms} ms from "
@@ -1239,6 +1305,14 @@ def _build_parser() -> argparse.ArgumentParser:
     n.add_argument("--bond-epochs", type=int, default=None,
                    help="checkpoint epochs one bond runs, at least 4 (default 100; "
                         "env PULSE_BOND_EPOCHS)")
+    n.add_argument("--dynamic-bond-epoch", type=int, default=None,
+                   help="finalised epoch from which attester bonds follow demand (KIP-0004; "
+                        "needs --checkpoints; default off; env PULSE_DYNAMIC_BOND_EPOCH)")
+    n.add_argument("--bond-param", action="append", default=None, metavar="NAME=VALUE",
+                   help="a constant of the dynamic bond, repeatable: c_num, c_den, "
+                        "demand_window, risk_window, latency_window, floor, cap, max_step_bps, "
+                        "lock_min, lock_max, sample_size, attesters, ref_units, ref_bad, "
+                        "terms_tolerance (env PULSE_BOND_PARAMS, comma-separated)")
     n.add_argument("--snapshot-every", type=int, default=None,
                    help="cut a state snapshot every N checkpoint epochs and serve the last "
                         "two finalised ones; needs --checkpoints (default 0, off; "
@@ -1355,6 +1429,8 @@ def main(argv: list[str] | None = None) -> int:
                 attester_bond=args.attester_bond,
                 lock_bond=args.lock_bond,
                 bond_epochs=args.bond_epochs,
+                dynamic_bond_epoch=args.dynamic_bond_epoch,
+                bond_params=tuple(args.bond_param) if args.bond_param else None,
                 snapshot_every=args.snapshot_every,
                 fast_sync=args.fast_sync,
             )
