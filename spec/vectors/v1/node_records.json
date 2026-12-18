@@ -1,0 +1,341 @@
+{
+ "version": 1,
+ "suite": "node_records",
+ "note": "Light-node records signed over the canonical bytes of the record without sig: Ed25519 and ECDSA P-256 (WebCrypto raw r||s).",
+ "cases": [
+  {
+   "id": "node_records/node_record/ed25519",
+   "op": "node_record",
+   "alg": "ed25519",
+   "record": {
+    "type": "node-profile",
+    "ns": "knitweb-lightnode:v1",
+    "version": 1,
+    "kind": "browser-light",
+    "channel": "web",
+    "jobs": [
+     "verify",
+     "heartbeat"
+    ],
+    "budget": {
+     "duty_pct": 5,
+     "max_threads": 1
+    },
+    "schedule": {
+     "idle_only": true,
+     "charging_only": true
+    },
+    "platform": {
+     "brand": "unknown",
+     "platform": "macOS"
+    },
+    "software": "knitweb-lightnode/0.1.0",
+    "status": "active",
+    "delegation": null,
+    "prev": null,
+    "created_at": 1797552000000,
+    "node_id": "did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z",
+    "pubkey": {
+     "alg": "ed25519",
+     "key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    "sig": "c36a9b81def3fcfa511328ab50ea17b614a810b049263f254479a5a5cd437fbc60c84780ac61f901ba7c37042df76692929a03d4360e8611a813dc9fc016df07"
+   },
+   "cid": "bafyreighucefvvgtrxiyoownhnleg5f63aswfhjshkpo5sorxrbkxc65li",
+   "expect": "accept"
+  },
+  {
+   "id": "node_records/node_record/ecdsa-p256",
+   "op": "node_record",
+   "alg": "ecdsa-p256",
+   "record": {
+    "type": "node-profile",
+    "ns": "knitweb-lightnode:v1",
+    "version": 1,
+    "kind": "browser-light",
+    "channel": "web",
+    "jobs": [
+     "verify",
+     "heartbeat"
+    ],
+    "budget": {
+     "duty_pct": 5,
+     "max_threads": 1
+    },
+    "schedule": {
+     "idle_only": true,
+     "charging_only": true
+    },
+    "platform": {
+     "brand": "unknown",
+     "platform": "macOS"
+    },
+    "software": "knitweb-lightnode/0.1.0",
+    "status": "active",
+    "delegation": null,
+    "prev": null,
+    "created_at": 1797552000000,
+    "node_id": "did:key:zDnaeR1Kt9Rt1soBX5Nva4XBY2WWiLxwQpdbceYnSKnRnJvKV",
+    "pubkey": {
+     "alg": "ecdsa-p256",
+     "key": "04088bb9ff22ab291a74c86fc677ba897baadee370cc6129b82d170ba3fc26415c442da9a716067956d91eaa02b93ad409490e87cd5e758ea6a331a1deb75ba846"
+    },
+    "sig": "a3302e61913086e1921fdbff7660e4735323c598a2cc487f19b5e74df7a8c75f2a3ea5cc6760d6b2c0687c98aa33b6b15c1314b4dcfb64faa81b88f78c0e5c55"
+   },
+   "cid": "bafyreigzakupzzfasy5iol7klfqkcolhhhsz6jpsofdzhqg5mk3hqbr4jq",
+   "expect": "accept"
+  },
+  {
+   "id": "node_records/node_record/ed25519-tampered-budget",
+   "op": "node_record",
+   "alg": "ed25519",
+   "record": {
+    "type": "node-profile",
+    "ns": "knitweb-lightnode:v1",
+    "version": 1,
+    "kind": "browser-light",
+    "channel": "web",
+    "jobs": [
+     "verify",
+     "heartbeat"
+    ],
+    "budget": {
+     "duty_pct": 25,
+     "max_threads": 1
+    },
+    "schedule": {
+     "idle_only": true,
+     "charging_only": true
+    },
+    "platform": {
+     "brand": "unknown",
+     "platform": "macOS"
+    },
+    "software": "knitweb-lightnode/0.1.0",
+    "status": "active",
+    "delegation": null,
+    "prev": null,
+    "created_at": 1797552000000,
+    "node_id": "did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z",
+    "pubkey": {
+     "alg": "ed25519",
+     "key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    "sig": "c36a9b81def3fcfa511328ab50ea17b614a810b049263f254479a5a5cd437fbc60c84780ac61f901ba7c37042df76692929a03d4360e8611a813dc9fc016df07"
+   },
+   "cid": "bafyreidrgevqfvwbc7k5u2eyrjsstg6jxxxnchhdolffrfpqikcpzmka7y",
+   "expect": "reject",
+   "why": "content"
+  },
+  {
+   "id": "node_records/node_record/ecdsa-p256-tampered-budget",
+   "op": "node_record",
+   "alg": "ecdsa-p256",
+   "record": {
+    "type": "node-profile",
+    "ns": "knitweb-lightnode:v1",
+    "version": 1,
+    "kind": "browser-light",
+    "channel": "web",
+    "jobs": [
+     "verify",
+     "heartbeat"
+    ],
+    "budget": {
+     "duty_pct": 25,
+     "max_threads": 1
+    },
+    "schedule": {
+     "idle_only": true,
+     "charging_only": true
+    },
+    "platform": {
+     "brand": "unknown",
+     "platform": "macOS"
+    },
+    "software": "knitweb-lightnode/0.1.0",
+    "status": "active",
+    "delegation": null,
+    "prev": null,
+    "created_at": 1797552000000,
+    "node_id": "did:key:zDnaeR1Kt9Rt1soBX5Nva4XBY2WWiLxwQpdbceYnSKnRnJvKV",
+    "pubkey": {
+     "alg": "ecdsa-p256",
+     "key": "04088bb9ff22ab291a74c86fc677ba897baadee370cc6129b82d170ba3fc26415c442da9a716067956d91eaa02b93ad409490e87cd5e758ea6a331a1deb75ba846"
+    },
+    "sig": "a3302e61913086e1921fdbff7660e4735323c598a2cc487f19b5e74df7a8c75f2a3ea5cc6760d6b2c0687c98aa33b6b15c1314b4dcfb64faa81b88f78c0e5c55"
+   },
+   "cid": "bafyreid666n2zxscxdzncnzhfn6dz5shs3rwuhyrnfsu7yijykjj6ije44",
+   "expect": "reject",
+   "why": "content"
+  },
+  {
+   "id": "node_records/node_record/ed25519-flipped-signature-bit",
+   "op": "node_record",
+   "alg": "ed25519",
+   "record": {
+    "type": "node-profile",
+    "ns": "knitweb-lightnode:v1",
+    "version": 1,
+    "kind": "browser-light",
+    "channel": "web",
+    "jobs": [
+     "verify",
+     "heartbeat"
+    ],
+    "budget": {
+     "duty_pct": 5,
+     "max_threads": 1
+    },
+    "schedule": {
+     "idle_only": true,
+     "charging_only": true
+    },
+    "platform": {
+     "brand": "unknown",
+     "platform": "macOS"
+    },
+    "software": "knitweb-lightnode/0.1.0",
+    "status": "active",
+    "delegation": null,
+    "prev": null,
+    "created_at": 1797552000000,
+    "node_id": "did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z",
+    "pubkey": {
+     "alg": "ed25519",
+     "key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    "sig": "c36a9b81def3fcfa511328ab50ea17b614a810b049263f254479a5a5cd437fbc60c84780ac61f901ba7c37042df76692929a03d4360e8611a813dc9fc016df06"
+   },
+   "cid": "bafyreiai2vecbfnl3tybkbnfoxjqqehn23pw5oqfm4afl3mollldm6bm7y",
+   "expect": "reject",
+   "why": "signature"
+  },
+  {
+   "id": "node_records/node_record/ecdsa-p256-flipped-signature-bit",
+   "op": "node_record",
+   "alg": "ecdsa-p256",
+   "record": {
+    "type": "node-profile",
+    "ns": "knitweb-lightnode:v1",
+    "version": 1,
+    "kind": "browser-light",
+    "channel": "web",
+    "jobs": [
+     "verify",
+     "heartbeat"
+    ],
+    "budget": {
+     "duty_pct": 5,
+     "max_threads": 1
+    },
+    "schedule": {
+     "idle_only": true,
+     "charging_only": true
+    },
+    "platform": {
+     "brand": "unknown",
+     "platform": "macOS"
+    },
+    "software": "knitweb-lightnode/0.1.0",
+    "status": "active",
+    "delegation": null,
+    "prev": null,
+    "created_at": 1797552000000,
+    "node_id": "did:key:zDnaeR1Kt9Rt1soBX5Nva4XBY2WWiLxwQpdbceYnSKnRnJvKV",
+    "pubkey": {
+     "alg": "ecdsa-p256",
+     "key": "04088bb9ff22ab291a74c86fc677ba897baadee370cc6129b82d170ba3fc26415c442da9a716067956d91eaa02b93ad409490e87cd5e758ea6a331a1deb75ba846"
+    },
+    "sig": "a3302e61913086e1921fdbff7660e4735323c598a2cc487f19b5e74df7a8c75f2a3ea5cc6760d6b2c0687c98aa33b6b15c1314b4dcfb64faa81b88f78c0e5c54"
+   },
+   "cid": "bafyreic4yftwherz43w6okyz6p6rqpeccfeqic23lrneexcihqyxn6xkuq",
+   "expect": "reject",
+   "why": "signature"
+  },
+  {
+   "id": "node_records/node_record/ed25519-signature-of-the-other-record",
+   "op": "node_record",
+   "alg": "ed25519",
+   "record": {
+    "type": "node-profile",
+    "ns": "knitweb-lightnode:v1",
+    "version": 1,
+    "kind": "browser-light",
+    "channel": "web",
+    "jobs": [
+     "verify",
+     "heartbeat"
+    ],
+    "budget": {
+     "duty_pct": 5,
+     "max_threads": 1
+    },
+    "schedule": {
+     "idle_only": true,
+     "charging_only": true
+    },
+    "platform": {
+     "brand": "unknown",
+     "platform": "macOS"
+    },
+    "software": "knitweb-lightnode/0.1.0",
+    "status": "active",
+    "delegation": null,
+    "prev": null,
+    "created_at": 1797552000000,
+    "node_id": "did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z",
+    "pubkey": {
+     "alg": "ed25519",
+     "key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    "sig": "a3302e61913086e1921fdbff7660e4735323c598a2cc487f19b5e74df7a8c75f2a3ea5cc6760d6b2c0687c98aa33b6b15c1314b4dcfb64faa81b88f78c0e5c55"
+   },
+   "cid": "bafyreih3g35jgiwjm24lsussne7op4524uv3hoonku2ybitfy2sis6pkta",
+   "expect": "reject",
+   "why": "signature"
+  },
+  {
+   "id": "node_records/node_record/ed25519-key-of-another-node",
+   "op": "node_record",
+   "alg": "ed25519",
+   "record": {
+    "type": "node-profile",
+    "ns": "knitweb-lightnode:v1",
+    "version": 1,
+    "kind": "browser-light",
+    "channel": "web",
+    "jobs": [
+     "verify",
+     "heartbeat"
+    ],
+    "budget": {
+     "duty_pct": 5,
+     "max_threads": 1
+    },
+    "schedule": {
+     "idle_only": true,
+     "charging_only": true
+    },
+    "platform": {
+     "brand": "unknown",
+     "platform": "macOS"
+    },
+    "software": "knitweb-lightnode/0.1.0",
+    "status": "active",
+    "delegation": null,
+    "prev": null,
+    "created_at": 1797552000000,
+    "node_id": "did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z",
+    "pubkey": {
+     "alg": "ed25519",
+     "key": "eb4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    "sig": "c36a9b81def3fcfa511328ab50ea17b614a810b049263f254479a5a5cd437fbc60c84780ac61f901ba7c37042df76692929a03d4360e8611a813dc9fc016df07"
+   },
+   "cid": "bafyreiecrwp6ba7osbspqq4pzvbimom3tajf7nfbw6aanweevue3j3uole",
+   "expect": "reject",
+   "why": "key"
+  }
+ ]
+}

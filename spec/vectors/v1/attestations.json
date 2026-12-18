@@ -1,0 +1,234 @@
+{
+ "version": 1,
+ "suite": "attestations",
+ "note": "Attestation envelopes {record, author_pub, sig}: verify (author field binds the address, signature over the canonical record) and cid (the record's, not the envelope's).",
+ "cases": [
+  {
+   "id": "attestations/attestation/knowledge",
+   "op": "attestation",
+   "record": {
+    "kind": "knowledge",
+    "title": "Conformance",
+    "body": "A fact, \u00fc \u20ac.",
+    "author": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4",
+    "tags": [
+     "a",
+     "b"
+    ]
+   },
+   "author_pub": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+   "sig": "3045022100e4b5fb11071439a410d28a0dc54d98cfaf791b45cefd90c8da7e8b6182a3d19402207f93bdb7619e88e767f144213655864b1440ecac25b5b7cd3a2068ca16e8799d",
+   "author_field": "author",
+   "expect": "accept",
+   "cid": "bafyreicsgb2w4kmmnakalj73ydlcs5rl6d2w2oqg4z6plavrreyg2ntn3m"
+  },
+  {
+   "id": "attestations/attestation/knowledge-high-s",
+   "op": "attestation",
+   "record": {
+    "kind": "knowledge",
+    "title": "Conformance",
+    "body": "A fact, \u00fc \u20ac.",
+    "author": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4",
+    "tags": [
+     "a",
+     "b"
+    ]
+   },
+   "author_pub": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+   "sig": "3046022100e4b5fb11071439a410d28a0dc54d98cfaf791b45cefd90c8da7e8b6182a3d194022100806c42489e617718980ebbdec9aa79b3a66df03a8992e86e85b1f5c2b94dc7a4",
+   "author_field": "author",
+   "expect": "accept-for-now",
+   "cid": "bafyreicsgb2w4kmmnakalj73ydlcs5rl6d2w2oqg4z6plavrreyg2ntn3m",
+   "why": "high-s-twin"
+  },
+  {
+   "id": "attestations/attestation/resource-provider",
+   "op": "attestation",
+   "record": {
+    "kind": "resource",
+    "resource_kind": "storage",
+    "capacity": 1000,
+    "price_per_epoch": 5,
+    "provider": "pls1acljn7uza4n6sfwepza3tikfhxp6zx7cra"
+   },
+   "author_pub": "021eb2fb78bffa7a5b3ab41e22c934c9486b4b8b8ca38f8004c57cc6211dd89e1a",
+   "sig": "3045022100c21427adc511ef9c1bb3743aa4d9eb6734e83a67b1d522990b04c82559692da5022032346199795deba5c4513f94a7b482936692da2e0f1e0931366c35ef0620c927",
+   "author_field": "provider",
+   "expect": "accept",
+   "cid": "bafyreiddg7iafejwpuhd456cyjp6ayzoj3pxto6aqlcw2kf4nnby7av3cu"
+  },
+  {
+   "id": "attestations/attestation/work-attester",
+   "op": "attestation",
+   "record": {
+    "kind": "pls-work-attestation",
+    "issuance": "bafyreiafpakrnkygwhivwlhnrkjuwnrywatkpgetz3my2g57uvryg4e6pm",
+    "job": "bafyreids3a7d4yrylbzkq7wqwxzqvc4wbrpj6a5fpjytunhmn3emtlqaxm",
+    "job_digest": "abababababababababababababababababababababababababababababababab",
+    "verdict": "useful",
+    "attester": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "author_pub": "02b5a080a567f46bece44decf96cd70a2076645edbff0c9f19ff261c70c0fc1226",
+   "sig": "3045022100ec1e37ad355abc82b3d2672ef1eaf48f8e9cfa8de33b358c7fed896b2260f540022071d951c0a2913a71c7781e681f2d1bd9f768513f7db247391d5b3ed8bc5b65d1",
+   "author_field": "attester",
+   "expect": "accept",
+   "cid": "bafyreicf6xlfzak44x3mod5w25qi54x2v6zpdf7d4fal622swgzdt7cdke"
+  },
+  {
+   "id": "attestations/attestation/tampered-record",
+   "op": "attestation",
+   "record": {
+    "kind": "knowledge",
+    "title": "x",
+    "body": "A fact, \u00fc \u20ac.",
+    "author": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4",
+    "tags": [
+     "a",
+     "b"
+    ]
+   },
+   "author_pub": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+   "sig": "3045022100e4b5fb11071439a410d28a0dc54d98cfaf791b45cefd90c8da7e8b6182a3d19402207f93bdb7619e88e767f144213655864b1440ecac25b5b7cd3a2068ca16e8799d",
+   "author_field": "author",
+   "expect": "reject",
+   "cid": "bafyreicxvhiyh2ds63a2eq5kpexaimsbqrr5ptemwj3eqktm36awqywtiu",
+   "why": "content"
+  },
+  {
+   "id": "attestations/attestation/signed-by-another-key",
+   "op": "attestation",
+   "record": {
+    "kind": "knowledge",
+    "title": "Conformance",
+    "body": "A fact, \u00fc \u20ac.",
+    "author": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4",
+    "tags": [
+     "a",
+     "b"
+    ]
+   },
+   "author_pub": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+   "sig": "3045022100d96c71362a2a83bcf7dbcb986c229415fe011c46659d9b5e1090e96c7dccd89802206270ee6cc47ae2349e492edf77d5042a6e2eb217d1bb55f56e91031c82c89855",
+   "author_field": "author",
+   "expect": "reject",
+   "cid": "bafyreicsgb2w4kmmnakalj73ydlcs5rl6d2w2oqg4z6plavrreyg2ntn3m",
+   "why": "signature"
+  },
+  {
+   "id": "attestations/attestation/key-of-another-author",
+   "op": "attestation",
+   "record": {
+    "kind": "knowledge",
+    "title": "Conformance",
+    "body": "A fact, \u00fc \u20ac.",
+    "author": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4",
+    "tags": [
+     "a",
+     "b"
+    ]
+   },
+   "author_pub": "021eb2fb78bffa7a5b3ab41e22c934c9486b4b8b8ca38f8004c57cc6211dd89e1a",
+   "sig": "3045022100d96c71362a2a83bcf7dbcb986c229415fe011c46659d9b5e1090e96c7dccd89802206270ee6cc47ae2349e492edf77d5042a6e2eb217d1bb55f56e91031c82c89855",
+   "author_field": "author",
+   "expect": "reject",
+   "cid": "bafyreicsgb2w4kmmnakalj73ydlcs5rl6d2w2oqg4z6plavrreyg2ntn3m",
+   "why": "author"
+  },
+  {
+   "id": "attestations/attestation/wrong-author-field",
+   "op": "attestation",
+   "record": {
+    "kind": "knowledge",
+    "title": "Conformance",
+    "body": "A fact, \u00fc \u20ac.",
+    "author": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4",
+    "tags": [
+     "a",
+     "b"
+    ]
+   },
+   "author_pub": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+   "sig": "3045022100e4b5fb11071439a410d28a0dc54d98cfaf791b45cefd90c8da7e8b6182a3d19402207f93bdb7619e88e767f144213655864b1440ecac25b5b7cd3a2068ca16e8799d",
+   "author_field": "provider",
+   "expect": "reject",
+   "cid": "bafyreicsgb2w4kmmnakalj73ydlcs5rl6d2w2oqg4z6plavrreyg2ntn3m",
+   "why": "author"
+  },
+  {
+   "id": "attestations/attestation/public-key-upper-case",
+   "op": "attestation",
+   "record": {
+    "kind": "knowledge",
+    "title": "Conformance",
+    "body": "A fact, \u00fc \u20ac.",
+    "author": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4",
+    "tags": [
+     "a",
+     "b"
+    ]
+   },
+   "author_pub": "0263D1FFF5655DB4775AE331626BA040139878278657F5A46452E8521E95A643A6",
+   "sig": "3045022100e4b5fb11071439a410d28a0dc54d98cfaf791b45cefd90c8da7e8b6182a3d19402207f93bdb7619e88e767f144213655864b1440ecac25b5b7cd3a2068ca16e8799d",
+   "author_field": "author",
+   "expect": "reject",
+   "cid": "bafyreicsgb2w4kmmnakalj73ydlcs5rl6d2w2oqg4z6plavrreyg2ntn3m",
+   "why": "notation"
+  },
+  {
+   "id": "attestations/attestation/signature-upper-case",
+   "op": "attestation",
+   "record": {
+    "kind": "knowledge",
+    "title": "Conformance",
+    "body": "A fact, \u00fc \u20ac.",
+    "author": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4",
+    "tags": [
+     "a",
+     "b"
+    ]
+   },
+   "author_pub": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+   "sig": "3045022100E4B5FB11071439A410D28A0DC54D98CFAF791B45CEFD90C8DA7E8B6182A3D19402207F93BDB7619E88E767F144213655864B1440ECAC25B5B7CD3A2068CA16E8799D",
+   "author_field": "author",
+   "expect": "reject",
+   "cid": "bafyreicsgb2w4kmmnakalj73ydlcs5rl6d2w2oqg4z6plavrreyg2ntn3m",
+   "why": "notation"
+  },
+  {
+   "id": "attestations/attestation/record-has-a-float",
+   "op": "attestation",
+   "record": {
+    "kind": "knowledge",
+    "title": "Conformance",
+    "body": "A fact, \u00fc \u20ac.",
+    "author": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4",
+    "tags": [
+     "a",
+     "b"
+    ],
+    "n": {
+     "$float": "0.5"
+    }
+   },
+   "author_pub": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+   "sig": "3045022100e4b5fb11071439a410d28a0dc54d98cfaf791b45cefd90c8da7e8b6182a3d19402207f93bdb7619e88e767f144213655864b1440ecac25b5b7cd3a2068ca16e8799d",
+   "author_field": "author",
+   "expect": "reject",
+   "why": "non-canonical"
+  },
+  {
+   "id": "attestations/attestation/record-is-a-list",
+   "op": "attestation",
+   "record": [
+    1
+   ],
+   "author_pub": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+   "sig": "3045022100e4b5fb11071439a410d28a0dc54d98cfaf791b45cefd90c8da7e8b6182a3d19402207f93bdb7619e88e767f144213655864b1440ecac25b5b7cd3a2068ca16e8799d",
+   "author_field": "author",
+   "expect": "reject",
+   "cid": "bafyreifmhb4d62r3f7r3k6lrrvv2qsj2ivwyabtfwrbtudt4qi6p7efgam",
+   "why": "not-a-dict"
+  }
+ ]
+}

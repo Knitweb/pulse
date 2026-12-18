@@ -1,0 +1,171 @@
+{
+ "version": 1,
+ "suite": "keys",
+ "note": "Public key notation (#384): 33-byte compressed point, lower case hex, nothing else. Format check only.",
+ "cases": [
+  {
+   "id": "keys/address/alice",
+   "op": "address",
+   "pub": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+   "expect": "accept",
+   "address": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4"
+  },
+  {
+   "id": "keys/address/bob",
+   "op": "address",
+   "pub": "021eb2fb78bffa7a5b3ab41e22c934c9486b4b8b8ca38f8004c57cc6211dd89e1a",
+   "expect": "accept",
+   "address": "pls1acljn7uza4n6sfwepza3tikfhxp6zx7cra"
+  },
+  {
+   "id": "keys/address/generator",
+   "op": "address",
+   "pub": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+   "expect": "accept",
+   "address": "pls1acy42csow3i45jplfch3ir2kyqb6vmceaa"
+  },
+  {
+   "id": "keys/address/format-only-off-curve",
+   "op": "address",
+   "pub": "020000000000000000000000000000000000000000000000000000000000000005",
+   "expect": "accept",
+   "address": "pls1aayaf77rkmhk24r5u7w63gzybpchfsweei"
+  },
+  {
+   "id": "keys/address/format-only-zero-x",
+   "op": "address",
+   "pub": "020000000000000000000000000000000000000000000000000000000000000000",
+   "expect": "accept",
+   "address": "pls1acywqnyjer7w7zgix63wl2sw4jqztehhju"
+  },
+  {
+   "id": "keys/address/format-only-max-x",
+   "op": "address",
+   "pub": "03ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+   "expect": "accept",
+   "address": "pls1ac526emx5cae7zs4kibnfz3djcirhymmpe"
+  },
+  {
+   "id": "keys/address/reject-upper",
+   "op": "address",
+   "pub": "0263D1FFF5655DB4775AE331626BA040139878278657F5A46452E8521E95A643A6",
+   "expect": "reject"
+  },
+  {
+   "id": "keys/address/reject-mixed-case",
+   "op": "address",
+   "pub": "0263d1fff5655db4775ae331626ba040139878278657F5A46452E8521E95A643A6",
+   "expect": "reject"
+  },
+  {
+   "id": "keys/address/reject-uncompressed",
+   "op": "address",
+   "pub": "0463d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a697d0e7678ecc69114d2c3a35d3470455583c6e5c10c1b9b08bb3eefdbf64d3b6",
+   "expect": "reject"
+  },
+  {
+   "id": "keys/address/reject-hybrid-prefix-06",
+   "op": "address",
+   "pub": "0663d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+   "expect": "reject"
+  },
+  {
+   "id": "keys/address/reject-spaced",
+   "op": "address",
+   "pub": "02 63 d1 ff f5 65 5d b4 77 5a e3 31 62 6b a0 40 13 98 78 27 86 57 f5 a4 64 52 e8 52 1e 95 a6 43 a6",
+   "expect": "reject"
+  },
+  {
+   "id": "keys/address/reject-trailing-newline",
+   "op": "address",
+   "pub": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6\n",
+   "expect": "reject"
+  },
+  {
+   "id": "keys/address/reject-leading-space",
+   "op": "address",
+   "pub": " 0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+   "expect": "reject"
+  },
+  {
+   "id": "keys/address/reject-trailing-space",
+   "op": "address",
+   "pub": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6 ",
+   "expect": "reject"
+  },
+  {
+   "id": "keys/address/reject-0x-prefix",
+   "op": "address",
+   "pub": "0x0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+   "expect": "reject"
+  },
+  {
+   "id": "keys/address/reject-x-only",
+   "op": "address",
+   "pub": "63d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+   "expect": "reject"
+  },
+  {
+   "id": "keys/address/reject-too-long",
+   "op": "address",
+   "pub": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a600",
+   "expect": "reject"
+  },
+  {
+   "id": "keys/address/reject-odd-length",
+   "op": "address",
+   "pub": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a",
+   "expect": "reject"
+  },
+  {
+   "id": "keys/address/reject-non-hex",
+   "op": "address",
+   "pub": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643ag",
+   "expect": "reject"
+  },
+  {
+   "id": "keys/address/reject-prefix-00",
+   "op": "address",
+   "pub": "0063d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+   "expect": "reject"
+  },
+  {
+   "id": "keys/address/reject-prefix-04-compressed-length",
+   "op": "address",
+   "pub": "0463d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+   "expect": "reject"
+  },
+  {
+   "id": "keys/address/reject-empty",
+   "op": "address",
+   "pub": "",
+   "expect": "reject"
+  },
+  {
+   "id": "keys/address/reject-null",
+   "op": "address",
+   "pub": null,
+   "expect": "reject"
+  },
+  {
+   "id": "keys/address/reject-number",
+   "op": "address",
+   "pub": 2,
+   "expect": "reject"
+  },
+  {
+   "id": "keys/address/reject-list",
+   "op": "address",
+   "pub": [
+    "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6"
+   ],
+   "expect": "reject"
+  },
+  {
+   "id": "keys/address/reject-fullwidth-digits",
+   "op": "address",
+   "pub": "\uff10263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+   "expect": "reject"
+  }
+ ]
+}
