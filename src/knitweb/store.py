@@ -295,6 +295,31 @@ def load_witness_memory(path: str) -> tuple[int, int] | None:
     return source, target
 
 
+def save_debit_witness(witness, path: str) -> None:
+    """Persist a daemon's :class:`~knitweb.ledger.finality.DebitWitness` view (no private key).
+
+    Written before any attestation it signs leaves the daemon, so a restarted witness never
+    attests a second Knit for a sender nonce or credits one piece of work twice (#410).
+    """
+    _write_atomic(path, {"kind": "debit-witness-snapshot", "v": _VERSION,
+                         "view": witness.to_record()})
+
+
+def load_debit_witness(path: str, priv: str):
+    """The persisted witness view for ``priv``, or ``None`` when there is no file."""
+    from .ledger.finality import DebitWitness
+
+    if not os.path.exists(path):
+        return None
+    rec = _read(path)
+    if not isinstance(rec, dict) or rec.get("kind") != "debit-witness-snapshot":
+        raise StoreError("not a debit witness snapshot")
+    try:
+        return DebitWitness.from_record(priv, rec.get("view"))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise StoreError(f"invalid debit witness snapshot: {exc}") from exc
+
+
 def load_escrow(path: str, treasury, worker: AccountNode) -> list[tuple]:
     """Restore escrow from ``path`` into a fresh ``treasury``; return the owner records.
 

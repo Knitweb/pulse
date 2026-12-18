@@ -222,6 +222,91 @@ change is final. Kept attestations of a removed witness stop counting, because
 Inclusion of a credit under a finalised checkpoint is not used to confirm it. A compact proof of
 that is the light-client item of #400.
 
+## Witnessed issuance and one witness set per PLS web (#410)
+
+The debit quorum above confirms a transfer only if the witnesses know the sender's balance.
+Before #410 they knew only genesis and the transfers they attested, so minted PLS never
+became final at a remote receiver. Now the witness set also credits issuance.
+
+**One witness set per PLS web.**
+
+- Every daemon of one web passes the same `--witness` keys and `--witness-quorum`. Quorum
+  intersection, and with it the cost of a double spend, holds only inside one set: with n = 7
+  and q = 5, a double spend between two receivers needs 3 corrupt witnesses with one set, and
+  0 with a set per receiver (disjoint or half overlapping).
+- `pulse node` prints the set's id, `FinalityPolicy.set_id(network)`, the CID of the sorted keys,
+  the quorum and the web id, so operators can compare it.
+- With `--checkpoints` the genesis checkpoint commits to the same set, and a daemon with
+  another set computes another genesis, so its votes do not count. The set then changes only at
+  a finalised checkpoint (see "Witness-set changes"). Without checkpoints, one set per web is a
+  configuration rule that nothing enforces.
+
+**Code.** `token/issuance.py` (claims), `ledger/finality.py` (`DebitWitness.credit_issuance`,
+`issuance-credit`), `p2p/node.py` and `app/cli.py` (the witness role in the daemon).
+
+**Release claim.** When a witnessed treasury (`Treasury(witnessed=True)`) releases a reward, it
+does not credit it. The worker's daemon signs a `pls-release-claim` instead. The claim carries:
+
+- the issuance record (unchanged, so its CID is unchanged);
+- the job CID and the consumer's address;
+- the consumer's settlement Knit, which pays the escrow;
+- the counted `pls-work-attestation` records. Each now also signs `units`, the metered work
+  units the attester reproduced;
+- the owner records of the consumer, the worker and the attesters;
+- the minter, `metered`.
+
+The daemon sends the claim to every witness peer (`issuance-claim`).
+
+**What a witness checks** (`verify_claim`), without re-executing anything:
+
+1. The worker's signature, and that the claim is for this web.
+2. `amount <= rate * min(escrow, units * unit_price)`, with the web's `--mint-unit-price`.
+   `units` must be what every counted attestation signed.
+3. The settlement Knit: signed by both parties, from the consumer, paying the escrow to the
+   worker.
+4. The owner records, resolved now, as on the release path.
+5. At least `--attestations-required` distinct owners, other than the consumer's and the
+   worker's, attested `useful`.
+
+The configured witnesses are the mint authority. There is no other minter, and there is no mint
+without attested work. A drawn committee (#411) is not checked, because its pool is the
+worker's own view.
+
+**What a witness credits** (`DebitWitness.credit_issuance`):
+
+- It first attests the settlement Knit as a debit. If its view cannot attest it, nothing is
+  credited, because an escrow nobody can confirm proves no demand.
+- It then credits the minted amount to the worker in its view.
+- It credits at most once per issuance, and at most once per job digest across the web. So a
+  worker that replays one proof at two of its nodes gets one credit. Getting a second needs
+  `2q − n` corrupt witnesses, as a double spend does.
+- It signs `issuance-credit {issuance, to, amount, network, witness}`. The worker's treasury
+  credits the reward once a quorum of those arrive (`Treasury.confirm_issuance`). Until then
+  the reward is not spendable and stays in `total_pending`.
+
+**Debits.** A daemon that receives a Knit asks the witness peers to attest the payer's debit
+(`debit-request`). A witness attests against its view, which now holds the minted PLS.
+
+**Persistence.** A witness daemon saves its view (balances, nonces, signed debit slots,
+issuance credits) in `<wallet>.witness` before any attestation leaves it. A witness that forgot
+a nonce it attested could attest a second Knit for it, and that is slashable as a double debit.
+
+**Compute.** Witnesses check signatures, owner records and integer bounds. Only the k attesters
+re-execute the job, and a false `useful` attestation is `false-work` evidence. A daemon asks each
+witness peer only for what it has not answered yet: claims in the order of the consumers'
+nonces, then debits. It asks at once on a release or a received Knit, and then every
+`witness_poll_s`.
+
+**Spendable.** Minted PLS becomes spendable once it is quorum-attested. Inclusion under a
+finalised checkpoint is not used: the epoch `state` carries no issuance yet (see "Credits").
+
+| Flag | Environment variable | Default | Effect |
+|---|---|---|---|
+| `--witness-peer ADDR` (repeatable) | `PULSE_WITNESS_PEERS` (comma-separated) | none | `HOST:PORT` or a peer URI of a witness daemon. With it, released rewards wait for the witness quorum, and received Knits are sent to the witnesses for their debit attestations. Without it, a released reward is credited at once, as before #410. It is then spendable locally, but never final at a remote receiver. |
+
+A daemon whose wallet key is in `--witness` is a witness. `run_node(witness_genesis=...)` seeds
+its view with development balances. Production has no genesis allocation.
+
 ## Wire
 
 - **Votes.** `send_attestation(peer, vote, checkpoints=[...])` sends an `attestation` message.

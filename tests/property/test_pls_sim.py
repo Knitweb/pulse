@@ -157,3 +157,16 @@ def test_self_dealing_loop_matches_the_real_treasury():
                            attack_jobs=1, attacker_capital=capital))
     s.run()
     assert real == s.circulating() == 57_654
+
+
+@pytest.mark.property
+def test_r2_rows_match_the_witness_measurement():
+    """The R2 table: one set per web raises the double spend from 0 to 2q - n corrupt witnesses.
+
+    ``tests/property/test_witnessed_issuance.py`` measures the same numbers on ``DebitWitness``.
+    """
+    rows = {what: (before, after) for what, before, after in sim.r2_witness_rows(7)}
+    assert rows["corrupt witnesses for a double spend between two receivers"] == \
+        ("0 / 0 (half overlap / disjoint)", "3")
+    assert rows["corrupt witnesses to issue one piece of work twice"][1] == "3"
+    assert rows["corrupt witnesses for credit that does not exist"] == ("5", "5")

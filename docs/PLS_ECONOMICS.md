@@ -19,7 +19,7 @@ These decisions are fixed. The table shows where the code stands on each.
 | Payout only after independent attestation by nodes of other owners | `Treasury.release` pays out once `attestations_required` (k) distinct known owners, each different from the consumer's and the worker's owner, have attested (#387). Attestations travel over p2p (#389); `pulse node --attestations-required` sets k (#391). Since #411, owners can be bound to persons (`--personhood-scope`) and attesters drawn per reward (`--attester-committee`), both opt-in (§4.1). | Implemented |
 | No cap per owner | There is no per-owner limit anywhere. `max_supply` and `epoch_cap` are per treasury, and the daemon sets neither. | Implemented |
 | A key that is exposed loses its PLS | No exposure record and no burn path exist in pulse or in any other Knitweb repository at the time of writing. | Not implemented (§6) |
-| Mint authority only from configured trusted authorities | vank has this for its own mint: `VANK_TRUSTED_AUTHORITIES`, fail-closed (`Knitweb/vank` `docs/MINT_TRUST.md`). For PLS, every daemon's treasury mints for its own wallet. The only configured trust anchor is the witness set (`PULSE_WITNESSES`), and it confirms received transfers, not mints. | Not implemented for PLS (gap G5) |
+| Mint authority only from configured trusted authorities | vank has this for its own mint: `VANK_TRUSTED_AUTHORITIES`, fail-closed (`Knitweb/vank` `docs/MINT_TRUST.md`). For PLS, every daemon's treasury mints for its own wallet. Since #410 (R2), with `--witness-peer`, a released reward is credited only once a quorum of the web's configured witnesses has checked its release claim: the k attestations, the owners and the metered rule. The witness set is then the mint authority (§5). | Implemented, opt-in (`--witness-peer`, #410) |
 
 ## 2. Units and accounts
 
@@ -93,6 +93,8 @@ There are two escrows, and they behave differently.
 
 A `DebitWitness` attests a debit only if the sender's balance covers it *in the witness's own view*: its genesis, plus what `fund()` added, plus the transfers it attested. Nothing in pulse calls `fund()`. So a released reward cannot be spent to a remote receiver. A probe on `8af2f14` confirms this: a worker paid escrow 100 plus mint 50 tried to send 120, and the witness refused with `overdraft: balance 0 < debit 120` (gap G6).
 
+**Since #410 (R2)** the witness view also holds the consumer's settlement and every issuance the witness credited (`DebitWitness.credit_issuance`). A daemon whose wallet key is in `--witness` acts as a witness. A daemon with `--witness-peer` sends its release claims and its received Knits to the witness daemons. The probe now passes: escrow 100 plus the mint, then a send above the escrow, is attested by every witness and confirmed by the receiver. The attester fee of R4a becomes final at the attester the same way (`docs/FINALITY.md`, "Witnessed issuance").
+
 ### 4.1 Who may attest: persons and drawn committees (#411)
 
 By default an owner is the `did:key` that signed a node's delegation, and the worker asks whomever it likes to attest. A `did:key` costs nothing, so one person can be any number of owners and attest their own jobs (G3). `pulse node` has two opt-in settings against this.
@@ -129,6 +131,15 @@ Nothing outside that node checks a coinbase:
 - they do not check that a coinbase carries the attestations that released it.
 
 A modified node can therefore credit itself; only the witness view stands between that credit and a remote receiver (gaps G5 and G6).
+
+Since #410 that view checks issuance. A witness credits a released reward only from a worker-signed release claim. It checks the claim without re-executing anything:
+
+- the k work attestations of other owners, each signing the metered units;
+- the owner records;
+- `amount <= rate * min(escrow, units * unit_price)`;
+- the consumer's settlement Knit.
+
+It credits each issuance once, and each job digest once across the web. A self-credited coinbase therefore stays local: no witness knows it, so no remote receiver can confirm it.
 
 **Attesters on the release path** (`Treasury.release`, #389):
 
@@ -314,6 +325,17 @@ Amounts are in PLS-wei, and compute is valued at 800 PLS-wei per unit. An honest
 
 This table is exact, not simulated. Two receivers each trust n witnesses with quorum q and share `overlap` of them. An honest witness attests one transfer per sender nonce. A double spend then needs `max(0, 2q - 2n + overlap)` corrupt witnesses. Credit for funds that do not exist needs q corrupt witnesses in the receiver's set.
 
+#### One witness set per PLS web (R2, n = 7, q = 5)
+
+| | before R2: a set per receiver | after R2: one set per PLS web |
+|---|---|---|
+| released PLS final at a remote receiver | no (no witness sees the mint) | yes, after 5 witness credits |
+| corrupt witnesses for a double spend between two receivers | 0 / 0 (half overlap / disjoint) | 3 |
+| corrupt witnesses to issue one piece of work twice | 0 (each node mints alone) | 3 |
+| corrupt witnesses for credit that does not exist | 5 | 5 |
+
+Exact as well. `tests/property/test_witnessed_issuance.py` measures the double spend on the real `DebitWitness` and `count_confirmations`: it tries every split of the honest witnesses between the two Knits. The result is 0 corrupt witnesses with a set per receiver and 3 with one set; 2 never suffice.
+
 #### Standing bonus versus the escrow bound
 
 | rate | escrow | mint at par | mint at full standing (+25%) |
@@ -343,9 +365,9 @@ Ordered by impact on a large PLS web.
   - A fee taken from the mint cannot pay for full re-execution. At the modelled cost, one attester needs `compute_cost / (rate * price)` = 160% of the mint per job. A 10% fee still releases 0.0%.
   - With 5% sampled re-execution, a 10% fee releases 100.0%.
   - A false attestation costs nothing.
-- **G5: there is no PLS mint authority and no shared view of supply.** Every daemon mints for its own wallet. `total_minted`, `max_supply` and the epoch cap are per treasury. Braids do not check coinbase provenance, and the coinbase does not carry its attestations. This falls short of the owner decision that mint authority comes only from configured trusted authorities.
-- **G6: released PLS is not final for remote receivers.** Witnesses only know genesis and the transfers they witnessed, and `fund()` has no caller. In fact, nothing in `src/` constructs a `DebitWitness` or calls `attest_debit`; only tests do. A pulse daemon consumes `knit-debit` attestations but never produces them, so remote confirmation depends on witness processes that pulse does not ship. The escrow settlement in `reward_verified_work` is also an unwitnessed local transfer.
-- **G7: witness sets are per receiver.** Quorum intersection holds only inside one set.
+- **G5: there is no PLS mint authority and no shared view of supply.** Every daemon mints for its own wallet. `total_minted`, `max_supply` and the epoch cap are per treasury. Braids do not check coinbase provenance, and the coinbase does not carry its attestations. This falls short of the owner decision that mint authority comes only from configured trusted authorities. *Addressed, opt-in, in #410 (R2):* with `--witness-peer` a reward is credited only once a witness quorum has checked its release claim, and every witness keeps `minted` for the web. `max_supply` and the epoch cap are still per treasury.
+- **G6: released PLS is not final for remote receivers.** Witnesses only know genesis and the transfers they witnessed, and `fund()` has no caller. In fact, nothing in `src/` constructs a `DebitWitness` or calls `attest_debit`; only tests do. A pulse daemon consumes `knit-debit` attestations but never produces them, so remote confirmation depends on witness processes that pulse does not ship. The escrow settlement in `reward_verified_work` is also an unwitnessed local transfer. *Addressed in #410 (R2):* `pulse node` ships the witness role, the release claim carries the settlement Knit, and a receiving daemon asks its witness peers for debit attestations.
+- **G7: witness sets are per receiver.** Quorum intersection holds only inside one set. *Addressed in #410 (R2) as a rule:* one set per PLS web, with an id the daemon prints, pinned by the genesis checkpoint under `--checkpoints` and changed only at finalised checkpoints (`docs/FINALITY.md`).
   - With the default q=5 of n=7, a double spend between receivers with the same set needs 3 corrupt witnesses. With half overlap or with disjoint sets it needs 0.
   - `--witness-quorum 1` needs 0 even for the same set.
   - Every successful double spend adds its amount to the supply that receivers see.
@@ -374,6 +396,17 @@ These are proposed follow-up changes and are not implemented here. Each keeps th
    - Pulse also needs to ship the witness role itself. Today a daemon never acts as a witness (G6).
    - Without R2, released PLS cannot reach finality at all, and a double spend between receivers with disjoint sets needs 0 corrupt witnesses.
    - With one set (n=7, q=5) a double spend needs 3, and credit that does not exist needs 5.
+   - **Done, opt-in (`--witness-peer`), in #410.** It is described under "Witnessed issuance" in `docs/FINALITY.md`.
+     - The witness daemons check a worker-signed release claim. The claim carries the issuance, the settlement Knit, the k attestations with their signed units, and the owner records. The witnesses re-execute nothing.
+     - They credit each issuance once, and each job digest once.
+     - The reward becomes spendable at a quorum of `issuance-credit` records.
+     - Measured on the real witnesses (n=7, q=5): a double spend needs 3 corrupt witnesses instead of 0, and so does issuing one piece of work twice.
+     - Still open:
+       - the bond, and a lock that no single party can spend (R4b);
+       - a units claim that is false while the digest is right is not yet `false-work` evidence;
+       - one set per web is enforced only under `--checkpoints`;
+       - a witness that missed a claim catches up only while the worker's daemon runs;
+       - with zero witnessed supply nothing can mint (G9).
 3. **R3: bind owners to personhood and let a committee choose attesters.** Done, opt-in, in #411 (§4.1). This addresses G3.
    - Measured with a metered mint at k=5: the worker's choice gives honest workers 41.2% against 100% for the self-dealer. A committee of m=7 persons gives 72.1% against 76.4%. The self-dealer's lead over honest workers is gone, and honest release rises.
    - A committee with m=k is fragile: one member who does not attest blocks the payout. At k=5 it releases 17.8% of honest rewards. Choose m above k.

@@ -107,6 +107,28 @@ def min_corrupt_double_spend(n: int, q: int, overlap: int) -> int:
     return max(0, 2 * q - 2 * n + overlap)
 
 
+def r2_witness_rows(n: int) -> list[tuple[str, str, str]]:
+    """Before and after R2 (#410): a witness set per receiver versus one set per PLS web.
+
+    Exact, like :func:`min_corrupt_double_spend`. Before R2 each node mints alone and no witness
+    sees minted PLS; after R2 the web's one set credits each issuance once per job digest, so
+    issuing one piece of work twice is a double spend of the digest. ``tests/property/
+    test_witnessed_issuance.py`` measures the double spend on the real ``DebitWitness``.
+    """
+    q = bft_quorum(n)
+    one_set = min_corrupt_double_spend(n, q, n)
+    before = " / ".join(str(min_corrupt_double_spend(n, q, ov)) for ov in ((n + 1) // 2, 0))
+    return [
+        ("released PLS final at a remote receiver", "no (no witness sees the mint)",
+         f"yes, after {q} witness credits"),
+        ("corrupt witnesses for a double spend between two receivers",
+         f"{before} (half overlap / disjoint)", str(one_set)),
+        ("corrupt witnesses to issue one piece of work twice", "0 (each node mints alone)",
+         str(one_set)),
+        ("corrupt witnesses for credit that does not exist", str(q), str(q)),
+    ]
+
+
 def confirm_probability(n: int, q: int, offline_bps: int) -> Fraction:
     """Probability that at least ``q`` of ``n`` witnesses are online (independent outages)."""
     p_off = Fraction(offline_bps, BPS)
@@ -647,6 +669,11 @@ def report(seed: int = 400, epochs: int = 52) -> str:
     for q in (1, n // 2 + 1, bft_quorum(n), n):
         ds = " / ".join(str(min_corrupt_double_spend(n, q, ov)) for ov in (n, (n + 1) // 2, 0))
         out.append(f"| {q} | {ds} | {q} | {_pct(int(confirm_probability(n, q, 1_000) * BPS))} |")
+
+    out += ["", f"### One witness set per PLS web (R2, n = {n}, q = {bft_quorum(n)})", "",
+            "| | before R2: a set per receiver | after R2: one set per PLS web |",
+            "|---|---|---|"]
+    out += [f"| {what} | {before} | {after} |" for what, before, after in r2_witness_rows(n)]
 
     out += ["", "### Standing bonus versus the escrow bound", "",
             "| rate | escrow | mint at par | mint at full standing (+25%) |", "|---|---|---|---|"]
