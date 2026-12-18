@@ -112,7 +112,7 @@ Every scenario is a pytest test marked `devnet` in `tests/devnet/`.
 | `test_rolling_crash_and_restart` | nightly | Every node is killed and restarted in turn while the others weave and get paid; escrow persisted across the restarts is then released |
 | `test_clock_skew` | nightly | ±1 h skew on two nodes, forgeries, a restart with the skew kept |
 | `test_relay_failover` | nightly | Each of two relays is killed in turn; relayed payments still arrive |
-| `test_acknowledged_state_survives_a_crash` | nightly, `xfail` #404 | A crash right after `knit-finalized` and after an escrowed job |
+| `test_acknowledged_state_survives_a_crash` | nightly (#404, fixed) | A crash right after `knit-finalized` and after an escrowed job, inside the autosave window; then a second knit for the same sender nonce |
 | `test_a_silent_peer_does_not_stall_the_reachable_side` | nightly, `xfail` #405 | A blackhole partition of one node while another restarts |
 
 The chaos tests are skipped unless `PULSE_DEVNET_CHAOS=1`. The `devnet-chaos` workflow sets it. It runs nightly, by hand (`workflow_dispatch`), and on pull requests that change the devnet itself. `PULSE_DEVNET_SEED` fixes the fault schedule and `PULSE_DEVNET_ROUNDS` scales the partition and loss rounds.
@@ -121,11 +121,11 @@ The chaos tests are skipped unless `PULSE_DEVNET_CHAOS=1`. The `devnet-chaos` wo
 PULSE_DEVNET_CHAOS=1 python -m pytest -m devnet tests/devnet -v
 ```
 
-The two `xfail(strict=True)` tests pin real bugs found by these runs. Once a bug is fixed its test passes, the strict marker turns that into a failure, and the marker must be removed.
+An `xfail(strict=True)` test pins a real bug found by these runs. Once the bug is fixed the test passes, the strict marker turns that into a failure, and the marker must be removed.
 
 ## What the chaos runs found
 
-- **#404.** `pulse node` acknowledges a received knit (`knit-finalized`) and a finished job's escrow before it persists them. A crash inside the autosave window loses the credit, while the payer has already applied its debit. The escrowed reward is lost the same way. The duplicate-nonce guard is memory-only too: after a restart, a second knit for an already finalized sender nonce is accepted as pending. The quorum still keeps it unspendable.
+- **#404, fixed.** `pulse node` used to acknowledge a received knit (`knit-finalized`) and a finished job's escrow before it persisted them. A crash inside the autosave window lost the credit, while the payer had already applied its debit; the escrowed reward was lost the same way. The duplicate-nonce guard was memory-only, so after a restart a second knit for a finalized sender nonce was accepted as pending. Now the daemon saves its wallet and escrow before every acknowledgement (`knit-finalized`, `confirmed`, `released`, `complete_job`), and the received sender nonces are part of the wallet.
 - **#405.** `TcpTransport.dial` has no deadline. One silent peer stalls a fabric's sequential reconcile loop and every `weave`. A node restarted during a blackhole partition stays empty until the partition heals.
 
 ## Limits

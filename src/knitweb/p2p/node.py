@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass
+from typing import Callable
 
 from ..core import crypto
 from .anti_entropy import SyncRound
@@ -175,7 +176,10 @@ class AsyncioP2PNode(BaseNode):
         # Equivocation reports this node has built or ingested, keyed by feed,
         # so they can be re-gossiped as the additive ``equivocation-report`` kind.
         self.equivocation_reports: dict[str, EquivocationReport] = {}
-        self._seen_incoming_nonces: set[tuple[str, int, int]] = set()
+        # Durably saves this node's state (the daemon sets it to its wallet + escrow
+        # snapshot). :meth:`checkpoint` runs it before any acknowledgement that hands a
+        # peer a claim on that state, so a crash never loses an acknowledged credit.
+        self.persist: Callable[[], None] | None = None
         self.peerbook = StaticPeerBook()
         # The growing peer set: a PEX directory seeded from the hand-configured
         # StaticPeerBook. Peers learned over ``peer-exchange`` are merged here so the
@@ -696,7 +700,13 @@ class AsyncioP2PNode(BaseNode):
         if finalized != signed:
             raise P2PError("peer finalized a different knit")
         self.account.apply_sent(finalized)
+        self.checkpoint()  # the payee holds our signature: keep the debit
         return finalized
+
+    def checkpoint(self) -> None:
+        """Durably save this node's state through :attr:`persist` (no-op when unset)."""
+        if self.persist is not None:
+            self.persist()
 
     def _handle_knit_proposal(self, msg: dict) -> dict:
         if self.account is None:
@@ -723,13 +733,18 @@ class AsyncioP2PNode(BaseNode):
             if not ok:
                 return self._error("invalid-knit", reason)
             nonce_key = (knit.from_pub, knit.network, knit.from_nonce)
-            if nonce_key in self._seen_incoming_nonces:
+            if nonce_key in self.account.received_nonces:
                 return self._error("duplicate-nonce", "sender nonce already finalized")
             self.account.apply_received(knit)
-            self._seen_incoming_nonces.add(nonce_key)
-            return {"kind": "knit-finalized", "knit": knit_to_record(knit)}
         except (ValueError, WireError) as exc:
             return self._error("invalid-knit", str(exc))
+        try:
+            self.checkpoint()  # persist before acknowledging: the payer debits on this reply
+        except OSError as exc:
+            self.account.pending.pop(knit.id, None)
+            self.account.received_nonces.discard(nonce_key)
+            return self._error("persist-failed", str(exc))
+        return {"kind": "knit-finalized", "knit": knit_to_record(knit)}
 
     def _validate_incoming_proposal(self, knit: Knit) -> None:
         if knit.to_pub != self.account.pub:
@@ -841,6 +856,10 @@ class AsyncioP2PNode(BaseNode):
             account.confirm_received(knit_id, kept)
             del self.attestations[knit_id]
             status = "confirmed"
+            try:
+                self.checkpoint()
+            except OSError as exc:
+                return self._error("persist-failed", str(exc))
         return {"kind": "attestation-ack", "subject": knit_id, "status": status}
 
     def _keep_work_attestation(self, att: Attestation, msg: dict) -> dict:
@@ -861,6 +880,10 @@ class AsyncioP2PNode(BaseNode):
         if status == "pending" and treasury.release(cid, kept, self.owner_of) is not None:
             del self.attestations[cid]
             status = "released"
+            try:
+                self.checkpoint()
+            except OSError as exc:
+                return self._error("persist-failed", str(exc))
         return {"kind": "attestation-ack", "subject": cid, "status": status}
 
     # -- checkpoints and finality -----------------------------------------
