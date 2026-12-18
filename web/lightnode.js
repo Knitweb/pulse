@@ -442,6 +442,103 @@ export async function verifyVoteSlashing(ev) {
   return slashableOffence(a.record, b.record) === ev.offence;
 }
 
+/* ------------------------------ light-client finality proofs (#453)
+ * Twin of knitweb.fabric.finality_proof.verify_proof: "this record or feed head is
+ * final as of epoch E". The same checks run in the same order and give the same reason
+ * codes; spec/vectors/v3 pins both. `trustedSet` is the witness-set id the client pins
+ * (FinalityPolicy.set_id, printed by `pulse node`); it is never read from the proof.
+ * Never throws: anything unexpected is 'malformed'. See docs/LIGHT_CLIENT.md. */
+
+export const PROOF_KIND = 'finality-proof';
+export const STATE_KIND = 'checkpoint-state';
+const PROOF_FIELDS = ['kind', 'network', 'witnesses', 'quorum', 'checkpoint', 'child', 'votes', 'state', 'item', 'index', 'path'];
+const CHECKPOINT_FIELDS = ['kind', 'epoch', 'parent', 'state'];
+const HEAD_FIELDS = ['feed', 'root', 'length', 'fork', 'sig'];
+const HASH_HEX = /^[0-9a-f]{64}$/;
+const sortedKeys = list => Array.isArray(list) && list.length > 0 && list.every(isCanonicalPubHex)
+  && list.every((k, i) => i === 0 || list[i - 1] < k);
+/** Checkpoint.from_record(r).to_record() == r */
+function checkpointOk(r) {
+  if (!isRecord(r) || own(r, 'kind') !== 'checkpoint') return false;
+  const keys = Object.keys(r);
+  if (!CHECKPOINT_FIELDS.every(k => keys.includes(k))) return false;
+  if (!keys.every(k => CHECKPOINT_FIELDS.includes(k) || k === 'witnesses')) return false;
+  const { epoch, parent, state } = r;
+  if (!isInt(epoch) || epoch < 0) return false;
+  if ((BigInt(epoch) === 0n) !== (parent === null)) return false;
+  if (parent !== null && (typeof parent !== 'string' || !parent)) return false;
+  if (typeof state !== 'string' || !state) return false;
+  return !keys.includes('witnesses') || sortedKeys(r.witnesses);
+}
+const merkleHeight = n => { let h = 0; while (n > 1n) { n = (n + 1n) / 2n; h++; } return h; };
+
+async function finalityVerdict(proof, trustedSet, network, minEpoch) {
+  const fail = reason => ({ ok: false, reason });
+  if (!isRecord(proof) || !sameKeys(proof, PROOF_FIELDS) || proof.kind !== PROOF_KIND) return fail('malformed');
+  const { witnesses: keys, quorum, checkpoint: cp, child, votes, state, item, index, path } = proof;
+  if (!isInt(proof.network) || !isInt(quorum) || !sortedKeys(keys)) return fail('malformed');
+  if (quorum < 1 || quorum > keys.length) return fail('malformed');
+  if (!checkpointOk(cp) || !checkpointOk(child)) return fail('malformed');
+  if (!isRecord(state) || !sameKeys(state, ['kind', 'root', 'length']) || state.kind !== STATE_KIND) return fail('malformed');
+  if (typeof state.root !== 'string' || !HASH_HEX.test(state.root) || !isInt(state.length) || state.length < 0) return fail('malformed');
+  if (!isInt(index) || !Array.isArray(path) || !path.every(h => typeof h === 'string' && HASH_HEX.test(h))) return fail('malformed');
+  if (!Array.isArray(votes)) return fail('malformed');
+  const itemBytes = encode(item);                     // throws CanonicalError: malformed
+
+  if (BigInt(proof.network) !== BigInt(network)) return fail('wrong-network');
+  if (await cid({ kind: 'witness-set', network, witnesses: keys, quorum }) !== trustedSet) return fail('untrusted-set');
+  if (3n * BigInt(quorum) <= 2n * BigInt(keys.length)) return fail('weak-quorum');
+  if ('witnesses' in cp || 'witnesses' in child) return fail('set-change');
+  const cpCid = await cid(cp), childCid = await cid(child);
+  if (child.parent !== cpCid || BigInt(child.epoch) !== BigInt(cp.epoch) + 1n) return fail('not-a-child');
+  if (BigInt(cp.epoch) < BigInt(minEpoch)) return fail('stale');
+  if (await cid(state) !== cp.state) return fail('state-mismatch');
+  if (!isRecord(item)) return fail('not-a-record');
+
+  const length = BigInt(state.length);
+  let pos = BigInt(index), width = length;
+  if (pos < 0n || pos >= length || path.length !== merkleHeight(length)) return fail('bad-path');
+  let node = await sha256(itemBytes);
+  for (const h of path) {
+    const sibling = unhex(h);
+    if (pos % 2n) node = await sha256(concat([sibling, node]));
+    else {
+      if (pos === width - 1n && hex(sibling) !== hex(node)) return fail('bad-path');
+      node = await sha256(concat([node, sibling]));
+    }
+    pos /= 2n; width = (width + 1n) / 2n;
+  }
+  if (hex(node) !== state.root) return fail('bad-path');
+
+  let kind = 'record';
+  if (sameKeys(item, HEAD_FIELDS)) {
+    kind = 'feed-head';
+    const typed = typeof item.feed === 'string' && typeof item.root === 'string' && isInt(item.length)
+      && isInt(item.fork) && typeof item.sig === 'string';
+    if (!typed || !await secp256k1Verify(item.feed, feedHeadSignable(item), item.sig)) return fail('bad-feed-head');
+  }
+
+  let previous = null;
+  for (const v of votes) {
+    if (!Array.isArray(v) || v.length !== 2 || !v.every(x => typeof x === 'string')) return fail('bad-vote');
+    if (!keys.includes(v[0]) || (previous !== null && v[0] <= previous)) return fail('bad-vote');
+    previous = v[0];
+  }
+  if (votes.length < quorum) return fail('too-few-votes');
+  for (const [pub, sig] of votes) {
+    const vote = { kind: VOTE_KIND, network, source: { epoch: cp.epoch, cid: cpCid },
+      target: { epoch: child.epoch, cid: childCid }, witness: await address(pub) };
+    if (!await secp256k1Verify(pub, encode(vote), sig)) return fail('bad-signature');
+  }
+  return { ok: true, reason: 'ok', epoch: cp.epoch, cid: cidFromDigest(await sha256(itemBytes)), kind };
+}
+/** {ok, reason, epoch, cid, kind}: with ok, the item with CID `cid` is final as of `epoch`.
+ * `minEpoch` is the freshness requirement: a proof final below it is 'stale'. */
+export async function verifyFinalityProof(proof, { trustedSet, network = 1, minEpoch = 0 } = {}) {
+  try { return await finalityVerdict(proof, trustedSet, network, minEpoch); }
+  catch { return { ok: false, reason: 'malformed' }; }
+}
+
 /* --------------------------------------- worker job handler (shared code) */
 
 export async function handleJob(job) {

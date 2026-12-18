@@ -242,8 +242,10 @@ force at the latest finalised checkpoint. So credits follow witness-set changes,
 change is final. Kept attestations of a removed witness stop counting, because
 `count_confirmations` filters on the policy's keys.
 
-Inclusion of a credit under a finalised checkpoint is not used to confirm it. A compact proof of
-that is the light-client item of #400.
+Inclusion of a credit under a finalised checkpoint is not used to confirm it. A light client can
+check that a record or a feed head is final with a compact proof: a quorum link from the checkpoint
+to its direct child, plus a Merkle path under the checkpoint's state root
+([`LIGHT_CLIENT.md`](LIGHT_CLIENT.md), #453).
 
 ## Witnessed issuance and one witness set per PLS web (#410)
 

@@ -28,6 +28,7 @@ from knitweb.core import canonical, crypto
 from knitweb.fabric.attest import Attestation, check_record
 from knitweb.fabric.checkpoint import Checkpoint
 from knitweb.fabric.equivocation import VoteSlashing, slashable_offence, verify_vote_slashing, vote_epochs
+from knitweb.fabric.finality_proof import verify_proof
 
 ROOT = Path(__file__).resolve().parents[1]
 VECTORS = ROOT / "spec" / "vectors"
@@ -50,7 +51,7 @@ CASES = list(_EFFECTIVE.values())
 OPS = {
     "encode", "encode_reject", "decode_reject", "decode_accept", "cid_of_bytes", "address", "verify", "canonical_signature",
     "node_record", "check_record", "attestation", "cid_of_record", "vote_epochs", "slashable_offence",
-    "vote_slashing",
+    "vote_slashing", "finality_proof",
 }
 
 
@@ -214,6 +215,14 @@ def run_vote_slashing(case):
         assert evidence.cid == case["cid"]
     # no work_check: evidence that needs a re-execution never verifies on its own
     assert verify_vote_slashing(evidence) is accepted(case)
+
+
+def run_finality_proof(case):
+    result = verify_proof(untag(case["proof"]), trusted_set=case["trusted_set"], network=case["network"],
+                          min_epoch=case["min_epoch"])
+    assert (result.ok, result.reason) == (accepted(case), case["reason"])
+    if accepted(case):
+        assert (result.epoch, result.cid, result.kind) == (case["epoch"], case["cid"], case["kind"])
 
 
 RUNNERS = {name[4:]: fn for name, fn in globals().items() if name.startswith("run_") and callable(fn)}

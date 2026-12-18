@@ -143,6 +143,11 @@ const RUN = {
     same(await LN.verifyVoteSlashing(c.record), accepted(c), 'verdict');
     same(await LN.cid(c.record), c.cid, 'cid');
   },
+  async finality_proof(c) {
+    const got = await LN.verifyFinalityProof(untag(c.proof), { trustedSet: c.trusted_set, network: c.network, minEpoch: c.min_epoch });
+    assert.deepStrictEqual([got.ok, got.reason], [accepted(c), c.reason]);
+    if (accepted(c)) assert.deepStrictEqual([got.epoch, got.cid, got.kind], [c.epoch, c.cid, c.kind]);
+  },
 };
 
 /* ------------------------------------------------------------ the sets */

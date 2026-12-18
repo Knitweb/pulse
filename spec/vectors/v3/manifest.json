@@ -1,0 +1,12 @@
+{
+ "version": 3,
+ "generator": "tools/gen_conformance_vectors.py",
+ "capabilities": {},
+ "total": 38,
+ "files": {
+  "finality_proofs.json": {
+   "cases": 38,
+   "sha256": "308d3a11bbe8fea188417ad6628455fce9ad809ae59431fdce53a991eed391f4"
+  }
+ }
+}
