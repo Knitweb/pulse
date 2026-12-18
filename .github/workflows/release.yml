@@ -126,10 +126,28 @@ jobs:
           with open("throwaway.sigstore.json", encoding="utf-8") as fh:
               bundle = json.load(fh)
 
-          cert_der = base64.b64decode(
-              bundle["verificationMaterial"]["certificate"]["rawBytes"]
-          )
+          # Walk the bundle looking for a "rawBytes" field holding the signing certificate.
+          # Done this way (rather than a fixed key path) because the exact nesting of the
+          # sigstore bundle schema has changed across versions; this stays correct as long
+          # as the field name itself does not.
+          def find_raw_bytes(node):
+              if isinstance(node, dict):
+                  if "rawBytes" in node:
+                      yield node["rawBytes"]
+                  for value in node.values():
+                      yield from find_raw_bytes(value)
+              elif isinstance(node, list):
+                  for item in node:
+                      yield from find_raw_bytes(item)
+
+          candidates = list(find_raw_bytes(bundle))
+          if not candidates:
+              raise SystemExit(
+                  "no rawBytes field found in the bundle; top-level keys: "
+                  + ", ".join(bundle.keys())
+              )
+
           with open("throwaway-cert.der", "wb") as fh:
-              fh.write(cert_der)
+              fh.write(base64.b64decode(candidates[0]))
           PY
           openssl x509 -in throwaway-cert.der -inform der -noout -ext subjectAltName
