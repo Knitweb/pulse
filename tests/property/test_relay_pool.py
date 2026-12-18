@@ -3,7 +3,9 @@
 Every relay here is an in-process stub with the ``api/relay`` mailbox contract,
 keyed by base URL. No test reaches a live relay. A stub relay is ``up``,
 ``down`` (every call fails, like a relay whose database login fails and that
-answers 500) or ``hung`` (accepts frames, delivers nothing).
+answers 500), ``hung`` (accepts frames, delivers nothing), ``oneway``
+(delivers requests to the server mailbox ``srv``, refuses every other send,
+so replies are lost) or ``late`` (delivers each frame only after 50 ms).
 """
 
 from __future__ import annotations
@@ -24,6 +26,8 @@ from knitweb.p2p.relay import (
 )
 from knitweb.p2p.transport import PeerAddress
 from knitweb.p2p.wire import write_frame_bytes
+
+pytestmark = pytest.mark.property
 
 
 @pytest.fixture(autouse=True)
@@ -46,15 +50,22 @@ class StubRelays(HttpPoster):
         if mode == "down":
             raise RelayError(f"relay POST {url} failed: HTTP Error 500")
         key = (base, payload["mailbox"])
+        now = asyncio.get_running_loop().time()
         if endpoint == "send":
+            if mode == "oneway" and payload["mailbox"] != "srv":
+                raise RelayError(f"relay POST {url} failed: HTTP Error 429")
             self.sends.append(key)
-            if mode == "up":
+            if mode != "hung":
+                due = now + (0.05 if mode == "late" else 0)
                 self.boxes.setdefault(key, []).append(
-                    {"rid": payload.get("rid"), "frame": payload["frame"]}
+                    {"rid": payload.get("rid"), "frame": payload["frame"], "due": due}
                 )
             return {"ok": True}
         if endpoint == "fetch":
-            return {"messages": self.boxes.pop(key, [])}
+            queued = self.boxes.get(key, [])
+            ready = [m for m in queued if m["due"] <= now]
+            self.boxes[key] = [m for m in queued if m["due"] > now]
+            return {"messages": ready}
         raise AssertionError(f"unexpected relay url {url}")
 
 
@@ -141,6 +152,40 @@ def test_failover_to_next_relay_when_primary_times_out():
         try:
             assert (await client.dial(_peer(), {"kind": "ping", "n": 1}))["n"] == 1
             assert not client._is_healthy(client.relays[0])
+        finally:
+            await client.close()
+            await server.close()
+        assert calls == [1]
+
+    asyncio.run(scenario())
+
+
+def test_failover_when_the_reply_is_lost_after_failover():
+    """r1 delivers the request but loses the reply; the copy via r2 gets the first answer."""
+
+    async def scenario():
+        stub, calls = StubRelays(r1="oneway"), []
+        server = await _serve(stub, ["r1", "r2"], calls)
+        client = _pool(stub, ["r1", "r2"], mailbox="cli", fanout=1, timeout_s=0.2)
+        try:
+            assert (await client.dial(_peer(), {"kind": "ping", "n": 1}))["n"] == 1
+        finally:
+            await client.close()
+            await server.close()
+        assert calls == [1]  # answered from the first response, not run twice
+
+    asyncio.run(scenario())
+
+
+def test_fanout_when_the_first_delivered_copy_loses_its_reply():
+    """Within one fanout: r1's copy is handled first but its reply is lost; r2 answers."""
+
+    async def scenario():
+        stub, calls = StubRelays(r1="oneway", r2="late"), []
+        server = await _serve(stub, ["r1", "r2"], calls)
+        client = _pool(stub, ["r1", "r2"], mailbox="cli", timeout_s=2)
+        try:
+            assert (await client.dial(_peer(), {"kind": "ping", "n": 1}))["n"] == 1
         finally:
             await client.close()
             await server.close()
