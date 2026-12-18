@@ -20,7 +20,7 @@ no proof-of-work and no speculative compute.
 
 | File | Role |
 |---|---|
-| `web/lightnode.js` | Zero-dependency ES module: canonical CBOR/CID, secp256k1 verify, identity, profile, scheduler, badge. It has no top-level DOM access. |
+| `web/lightnode.js` | ES module: canonical CBOR/CID, secp256k1 verify (curve arithmetic from the vendored `@noble/curves`, `web/vendor/`), identity, profile, scheduler, badge. It has no top-level DOM access. |
 | `web/lightnode-worker.js` | The single module Worker. It runs one verification job at a time and reports its own run time. |
 | `web/lightnode.html` | Demo and status page. `?selftest=1` runs the two-tab leader check. |
 | `tests/js/lightnode.test.mjs` | `node --test` suite: golden vectors, budget, pausing, states, leader election. |

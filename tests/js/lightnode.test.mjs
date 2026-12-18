@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as LN from '../../web/lightnode.js';
+import { secp256k1 } from '../../web/vendor/noble-curves-secp256k1-2.5.1.js';
 
 const FIX = new URL('../fixtures/', import.meta.url);
 const V = JSON.parse(readFileSync(new URL('lightnode_vectors.json', FIX), 'utf8'));
@@ -80,6 +81,22 @@ test('secp256k1 verifier refuses non-canonical key and signature notation, like 
   for (const bad of [null, undefined, 42, LN.unhex(ok.pub)]) {
     assert.equal(await LN.secp256k1Verify(bad, LN.unhex(ok.msg), ok.sig), false, `pub ${typeof bad}`);
     assert.equal(await LN.secp256k1Verify(ok.pub, LN.unhex(ok.msg), bad), false, `sig ${typeof bad}`);
+  }
+});
+
+test('high-s signatures are still accepted: the vendored library is given the low-s twin (#434)', async () => {
+  // The library refuses high-s by default; verify accepts both forms until the protocol decides.
+  const sigs = JSON.parse(readFileSync(new URL('../../spec/vectors/v1/signatures.json', import.meta.url), 'utf8'));
+  const high = sigs.cases.filter(c => c.why === 'high-s-twin');
+  assert.ok(high.some(c => c.id === 'signatures/verify/live-feed-head-high-s'), 'the live feed head is among them');
+  for (const c of high) {
+    assert.equal(c.expect, 'accept-for-now', c.id);
+    assert.equal(LN.isLowS(c.sig), false, c.id);
+    assert.equal(await LN.secp256k1Verify(c.pub, LN.unhex(c.msg), c.sig), true, c.id);
+    assert.equal(await LN.secp256k1Verify(c.pub, LN.unhex(c.msg), LN.canonicalSignature(c.sig)), true, `${c.id} low-s twin`);
+    const digest = await LN.sha256(LN.unhex(c.msg));
+    const compact = secp256k1.Signature.fromBytes(LN.unhex(c.sig), 'der').toBytes('compact');
+    assert.equal(secp256k1.verify(compact, digest, LN.unhex(c.pub), { prehash: false }), false, `${c.id} library alone`);
   }
 });
 

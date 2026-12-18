@@ -1,4 +1,4 @@
-/* Knitweb browser light node — zero-dependency ES module.
+/* Knitweb browser light node — ES module; its one dependency is vendored (web/vendor/).
  *
  * Any open browser profile can act as one light node: it verifies signed
  * Knitweb data (canonical-CBOR CIDs, Merkle roots, secp256k1 feed heads) at a
@@ -12,6 +12,8 @@
  * The module has no top-level DOM access, so lightnode-worker.js imports the
  * same verification code (one implementation, tested against canonical.py).
  */
+
+import { secp256k1 } from './vendor/noble-curves-secp256k1-2.5.1.js';
 
 export const VERSION = '0.1.0';
 export const SOFTWARE = `knitweb-lightnode/${VERSION}`;
@@ -276,56 +278,11 @@ export function unbase58(s) {
 
 /* -------------------------------------------- secp256k1 ECDSA (verify only)
  * Every value-path signature in Knitweb is secp256k1 + SHA-256 over canonical
- * bytes, DER-encoded (knitweb.core.crypto). WebCrypto has no secp256k1, so this
- * is a small BigInt verifier: Jacobian coordinates, Shamir's trick. */
+ * bytes, DER-encoded (knitweb.core.crypto). WebCrypto has no secp256k1, so the
+ * curve arithmetic comes from @noble/curves (audited; vendored and pinned in
+ * web/vendor/). The notation rules stay here: minimal DER and the r, s range. */
 
-const P = (1n << 256n) - (1n << 32n) - 977n;
-const N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
-const G = [0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798n,
-  0x483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8n, 1n];
-const md = (a, m = P) => { const r = a % m; return r < 0n ? r + m : r; };
-function powmod(b, e, m) { let r = 1n; b = md(b, m); while (e > 0n) { if (e & 1n) r = r * b % m; b = b * b % m; e >>= 1n; } return r; }
-function inv(a, m) {
-  let [r0, r1, s0, s1] = [md(a, m), m, 1n, 0n];
-  while (r1) { const q = r0 / r1; [r0, r1] = [r1, r0 - q * r1]; [s0, s1] = [s1, s0 - q * s1]; }
-  if (r0 !== 1n) throw new Error('not invertible');
-  return md(s0, m);
-}
-const INF = [0n, 1n, 0n];
-function jdbl([X, Y, Z]) {
-  if (Z === 0n || Y === 0n) return INF;
-  const YY = Y * Y % P, S = 4n * X * YY % P, M = 3n * X * X % P;
-  const X3 = md(M * M - 2n * S);
-  return [X3, md(M * (S - X3) - 8n * YY * YY), 2n * Y * Z % P];
-}
-function jadd(p, q) {
-  if (p[2] === 0n) return q; if (q[2] === 0n) return p;
-  const [X1, Y1, Z1] = p, [X2, Y2, Z2] = q;
-  const Z1Z1 = Z1 * Z1 % P, Z2Z2 = Z2 * Z2 % P;
-  const U1 = X1 * Z2Z2 % P, U2 = X2 * Z1Z1 % P;
-  const S1 = Y1 * Z2 % P * Z2Z2 % P, S2 = Y2 * Z1 % P * Z1Z1 % P;
-  if (U1 === U2) return S1 === S2 ? jdbl(p) : INF;
-  const H = md(U2 - U1), R = md(S2 - S1), HH = H * H % P, HHH = H * HH % P, V = U1 * HH % P;
-  const X3 = md(R * R - HHH - 2n * V);
-  return [X3, md(R * (V - X3) - S1 * HHH), H * Z1 % P * Z2 % P];
-}
-function pointFromBytes(b) {
-  if (b.length === 33 && (b[0] === 2 || b[0] === 3)) {
-    const x = BigInt('0x' + hex(b.subarray(1)));
-    if (x >= P) return null;
-    const y2 = md(x * x % P * x + 7n);
-    let y = powmod(y2, (P + 1n) / 4n, P);
-    if (y * y % P !== y2) return null;
-    if (Number(y & 1n) !== (b[0] & 1)) y = P - y;
-    return [x, y, 1n];
-  }
-  if (b.length === 65 && b[0] === 4) {
-    const x = BigInt('0x' + hex(b.subarray(1, 33))), y = BigInt('0x' + hex(b.subarray(33)));
-    if (x >= P || y >= P || md(y * y - x * x * x - 7n) !== 0n) return null;
-    return [x, y, 1n];
-  }
-  return null;
-}
+const N = secp256k1.Point.Fn.ORDER;
 function parseDer(sig) {
   // SEQUENCE { INTEGER r, INTEGER s }, short-form lengths (≤ 72 bytes total)
   if (sig.length < 8 || sig.length > 72 || sig[0] !== 0x30 || sig[1] !== sig.length - 2) return null;
@@ -340,24 +297,18 @@ function parseDer(sig) {
   }
   return i === sig.length ? ints : null;
 }
-/** Verify a DER ECDSA signature over a 32-byte SHA-256 digest. */
+/** Verify a DER ECDSA signature over a 32-byte SHA-256 digest. Never throws. */
 export function secp256k1VerifyDigest(pub, digest, der) {
-  const Q = pointFromBytes(pub); const rs = parseDer(der);
-  if (!Q || !rs || digest.length !== 32) return false;
+  const rs = parseDer(der);
+  if (!rs || digest.length !== 32) return false;
   const [r, s] = rs;
   if (r < 1n || r >= N || s < 1n || s >= N) return false;
-  const e = BigInt('0x' + hex(digest)) % N, w = inv(s, N);
-  const u1 = e * w % N, u2 = r * w % N;
-  const GQ = jadd(G, Q);
-  let R = INF;
-  for (let i = 255n; i >= 0n; i--) {
-    R = jdbl(R);
-    const a = (u1 >> i) & 1n, b = (u2 >> i) & 1n;
-    if (a && b) R = jadd(R, GQ); else if (a) R = jadd(R, G); else if (b) R = jadd(R, Q);
-  }
-  if (R[2] === 0n) return false;
-  const zi = inv(R[2], P);
-  return md(R[0] * zi % P * zi % P, N) === r;
+  // (r, s) and (r, n - s) verify alike, and both are accepted until the protocol decides
+  // otherwise (#434). The library refuses the high-s form, so it is given the low-s twin.
+  try {
+    const sig = new secp256k1.Signature(r, s > HALF_N ? N - s : s).toBytes('compact');
+    return secp256k1.verify(sig, digest, pub, { prehash: false, format: 'compact' });
+  } catch { return false; }
 }
 // One notation per key and signature, as in knitweb.core.crypto: a 33-byte
 // compressed point and DER bytes, both lowercase hex without whitespace.
