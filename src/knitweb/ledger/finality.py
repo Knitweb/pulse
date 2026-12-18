@@ -210,7 +210,10 @@ class DebitWitness:
     funded: int = field(init=False, default=0)   # PLS-wei credited by :meth:`fund`
 
     def __post_init__(self) -> None:
-        self.pub = crypto.public_from_private(self.priv)
+        # The parsed key lives on the witness that holds ``priv``: every attestation is signed
+        # with it, and the public key comes from the same derivation.
+        self._signer = crypto.Signer(self.priv)
+        self.pub = self._signer.public_hex
         self.address = crypto.address(self.pub)
         self._balances: dict[str, dict[str, int]] = {
             owner: blob.normalize(bal) for owner, bal in (self.genesis or {}).items()
@@ -271,7 +274,7 @@ class DebitWitness:
         self.fund(to_pub, symbol, amount)
         self.minted += amount
         record = issuance_credit_record(issuance, to_pub, amount, self.network, self.address)
-        att = DebitAttestation(record, self.pub, crypto.sign(self.priv, canonical.encode(record)))
+        att = DebitAttestation(record, self.pub, crypto.sign(self._signer, canonical.encode(record)))
         self._issued[issuance] = att
         self._issued_work[job_digest] = issuance
         if source is not None:
@@ -415,7 +418,7 @@ class DebitWitness:
         self._nonces[from_pub] = from_nonce + 1
         record = {"kind": DEBIT_KIND, "knit": subject, "from": from_pub, "network": network,
                   "from_nonce": from_nonce, "witness": self.address}
-        att = DebitAttestation(record, self.pub, crypto.sign(self.priv, canonical.encode(record)))
+        att = DebitAttestation(record, self.pub, crypto.sign(self._signer, canonical.encode(record)))
         self._attested[slot] = att
         return att
 

@@ -232,7 +232,10 @@ class FabricNode(BaseNode):
         if priv is None:
             priv, _ = crypto.generate_keypair()
         self._priv = priv
-        self.pub = crypto.public_from_private(priv)
+        # The parsed key lives on the node that holds ``priv``: every record, edge and sync
+        # head it signs reuses it, and the public key comes from the same derivation.
+        self._signer = crypto.Signer(priv)
+        self.pub = self._signer.public_hex
         self.web = Web()
         self.peerbook = StaticPeerBook()
         # #91: the node's own APPEND-ONLY weave log (inner record dicts in local
@@ -1074,7 +1077,7 @@ class FabricNode(BaseNode):
                     continue
 
     def _signed_record_msg(self, record: dict) -> dict:
-        sig = crypto.sign(self._priv, _record_signable(record))
+        sig = crypto.sign(self._signer, _record_signable(record))
         return {
             "kind": "fabric-record",
             "author": self.pub,
@@ -1083,7 +1086,7 @@ class FabricNode(BaseNode):
         }
 
     def _signed_edge_msg(self, record: dict) -> dict:
-        sig = crypto.sign(self._priv, _record_signable(record))
+        sig = crypto.sign(self._signer, _record_signable(record))
         return {
             "kind": "fabric-edge",
             "author": self.pub,
@@ -1590,7 +1593,7 @@ class FabricNode(BaseNode):
         leaves = [_leaf(e) for e in self._sync_log]
         root = _levels(leaves)[-1][0].hex() if leaves else ""
         n = len(self._sync_log)
-        sig = crypto.sign(self._priv, _head_signable(self.pub, root, n, 0))
+        sig = crypto.sign(self._signer, _head_signable(self.pub, root, n, 0))
         return FeedHead(feed=self.pub, root=root, length=n, fork=0, sig=sig)
 
     def _serve_sync_head(self) -> dict:

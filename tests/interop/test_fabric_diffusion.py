@@ -277,10 +277,12 @@ def test_byte_identity_and_single_announce_at_zero(monkeypatch):
     """
     from knitweb.fabric import node as node_mod
 
-    def det_sign(priv, msg):
-        # Deterministic surrogate signature: a pure function of (priv, msg).
+    def det_sign(key, msg):
+        # Deterministic surrogate signature: a pure function of (key, msg). The node signs
+        # with a ``crypto.Signer`` holding its parsed key; a key hex is accepted too.
         import hashlib
-        return hashlib.sha256(priv.encode() + b"|" + msg).hexdigest()
+        ident = key if isinstance(key, str) else key.public_hex
+        return hashlib.sha256(ident.encode() + b"|" + msg).hexdigest()
 
     monkeypatch.setattr(node_mod.crypto, "sign", det_sign)
 

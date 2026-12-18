@@ -96,13 +96,13 @@ def build(
     )
 
 
-def sign_from(knit: Knit, from_priv: str) -> Knit:
-    """Attach the sender's signature over the canonical record."""
+def sign_from(knit: Knit, from_priv: str | crypto.Signer) -> Knit:
+    """Attach the sender's signature over the canonical record (``from_priv``: key hex or ``Signer``)."""
     sig = crypto.sign(from_priv, knit.signing_bytes)
     return replace(knit, from_sig=sig)
 
 
-def sign_to(knit: Knit, to_priv: str) -> Knit:
-    """Attach the receiver's signature over the canonical record."""
+def sign_to(knit: Knit, to_priv: str | crypto.Signer) -> Knit:
+    """Attach the receiver's signature over the canonical record (``to_priv``: key hex or ``Signer``)."""
     sig = crypto.sign(to_priv, knit.signing_bytes)
     return replace(knit, to_sig=sig)

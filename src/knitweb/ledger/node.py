@@ -38,6 +38,9 @@ class AccountNode:
             priv, pub = crypto.generate_keypair()
         self.priv = priv
         self.pub = pub
+        # The parsed private key, derived on the first signature and kept here (see ``_signer``).
+        # Not parsed in the constructor: ``pub`` is given, so nothing has needed the key yet.
+        self._signing: tuple[str, crypto.Signer] | None = None
         self.network = network
         self.address = crypto.address(pub)
         self.braid = Braid(genesis_fiber(pub, genesis_balances))
@@ -112,19 +115,26 @@ class AccountNode:
         """Received but not yet confirmed; not spendable."""
         return sum(k.amount for k in self.pending.values() if k.symbol == symbol)
 
+    def _signer(self) -> crypto.Signer:
+        """The parsed key for :attr:`priv`: derived once, again only if ``priv`` is reassigned."""
+        cached = self._signing
+        if cached is None or cached[0] != self.priv:
+            cached = self._signing = (self.priv, crypto.Signer(self.priv))
+        return cached[1]
+
     # -- the two-party transfer handshake ---------------------------------
 
     def propose(self, to_pub: str, symbol: str, amount: int, timestamp: int) -> Knit:
         """Build and sender-sign a Knit using this node's current nonce + network."""
         knit = build(self.pub, to_pub, symbol, amount, self.nonce, timestamp,
                      network=self.network)
-        return sign_from(knit, self.priv)
+        return sign_from(knit, self._signer())
 
     def accept(self, knit: Knit) -> Knit:
         """Receiver-sign a proposed Knit (must be addressed to this node)."""
         if knit.to_pub != self.pub:
             raise ValueError("knit is not addressed to this node")
-        return sign_to(knit, self.priv)
+        return sign_to(knit, self._signer())
 
     # -- applying a fully-signed Knit -------------------------------------
 
