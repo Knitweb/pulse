@@ -229,12 +229,11 @@ class ObservationTreasury:
             epoch_remaining = self.policy.epoch_cap - self._epoch_minted.get(epoch, 0)
         amount = self.policy.reward(bounty.escrow, self.total_minted, epoch_remaining)
 
-        if standing is not None and amount > 0:
-            amount = standing.apply_weight(observer.address, amount)
-            if self.policy.max_supply is not None:
-                amount = min(amount, max(0, self.policy.max_supply - self.total_minted))
-            if epoch_remaining is not None:
-                amount = min(amount, max(0, epoch_remaining))
+        if standing is not None and amount > 0:  # boosted, then clamped to every bound
+            amount = self.policy.clamp(
+                standing.apply_weight(observer.address, amount),
+                bounty.escrow, self.total_minted, epoch_remaining,
+            )
 
         issuance = ParIssuance(
             observer=observer.address,

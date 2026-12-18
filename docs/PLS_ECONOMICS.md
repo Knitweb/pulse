@@ -45,7 +45,7 @@ These decisions are fixed. The table shows where the code stands on each.
                 epoch_cap - minted_this_epoch)   # when a Pulse with a cap is attached
    ```
 
-   With a `PeerStanding`, the reward is multiplied by the worker's weight, at most +25%. It is then clamped again to `max_supply` and to the epoch cap, but **not to the escrow**. So for `rate_num/rate_den > 8/10` the mint exceeds the escrow (gap G10). At the default rate of 1/2 the bound holds.
+   With a `PeerStanding`, the reward is multiplied by the worker's weight, at most +25%. It is then clamped again (`EmissionPolicy.clamp`) to the escrow, to `max_supply` and to the epoch cap, so the mint never exceeds the escrow at any rate. Before #413 the escrow bound was missing here: at rate 1/1, an escrow of 1,000 minted 1,250.
 
 **Daemon defaults.** `pulse node` (`app/cli.py::run_node`) builds `Treasury(attestations_required=k)` with the default `EmissionPolicy()`:
 
@@ -152,7 +152,7 @@ Circulating supply therefore only grows. Spam is limited only by p2p rate limits
 - that a burn lowers supply by exactly the burned balance;
 - that `circulating = initial + released - burned` in every epoch;
 - that the model's reward rule equals `EmissionPolicy.reward` on a grid;
-- that the standing path matches `Treasury` (1,250 minted for an escrow of 1,000 at rate 1/1);
+- that the standing path matches `Treasury` (1,000 minted for an escrow of 1,000 at rate 1/1 and full standing);
 - that a ten-round self-dealing loop ends at exactly the balance the real `Treasury` produces, 57,654 PLS-wei from 1,000.
 
 ### 8.1 What the model mirrors and what it assumes
@@ -272,7 +272,7 @@ This table is exact, not simulated. Two receivers each trust n witnesses with qu
 |---|---|---|---|
 | 1/2 | 1000 | 500 | 625 |
 | 4/5 | 1000 | 800 | 1000 |
-| 1/1 | 1000 | 1000 | 1250 |
+| 1/1 | 1000 | 1000 | 1000 |
 
 ## 9. Gaps
 
@@ -303,7 +303,7 @@ Ordered by impact on a large PLS web.
 - **G8: no sink, no fees, no spam pricing.** Circulating supply only grows; slashing and the verifier kickback are counters. The daemon never expires escrow, so the escrow file grows without bound.
 - **G9: no bootstrap.** Issuance is a fraction of escrow, so a PLS web with zero supply never mints. Genesis balances are for development only.
 - **G10: discrepancies between docstrings and code.**
-  - The standing bonus is not clamped to the escrow: at rate 1/1, an escrow of 1,000 mints 1,250.
+  - Fixed in #413: the standing bonus was not clamped to the escrow, so at rate 1/1 an escrow of 1,000 minted 1,250.
   - `pouw.job.verify` is documented as sampled re-execution but recompiles everything.
   - The verifier kickback is not deducted from the spider's mint.
 - **G11: an epoch cap bounds supply but does not stop capture.** Turned on alone (100,000 PLS-wei per epoch), it holds supply growth at 1.25x. The attack jobs then take 91.0% of the released mint, and useful mint falls to 7.4% of the honest run.
@@ -333,7 +333,7 @@ These are proposed follow-up changes and are not implemented here. Each keeps th
    - Full re-execution cannot be funded from the mint.
    - **Sizing rule.** A paid attester covers its cost when `fee_bps >= k * reexec_bps * compute_cost / (rate * price)`. For k=3, 5% re-execution and 800/500 this gives 24%, hence the 25% below.
    - R1, R3 and R4 together at k=3 with a 25% fee release 100.0% of honest rewards, with useful mint at 100.7% of the honest run.
-5. **R5: clamp the standing bonus to the escrow.** This fixes the first item of G10. Measured: at rate 1/1 an escrow of 1,000 mints 1,000 instead of 1,250. There is no change at the default rate of 1/2.
+5. **R5: clamp the standing bonus to the escrow.** Done in #413. This fixes the first item of G10: at rate 1/1, an escrow of 1,000 now mints 1,000 instead of 1,250. There is no change at the default rate of 1/2.
 
 **Not measured, still open:**
 

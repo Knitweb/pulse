@@ -112,12 +112,23 @@ class EmissionPolicy:
         if escrow <= 0:
             return 0
         r = (escrow * self.rate_num) // self.rate_den
-        r = min(r, escrow)  # demand bound: never mint more than the escrow consumed
+        return self.clamp(r, escrow, already_minted, epoch_remaining)
+
+    def clamp(
+        self, amount: int, escrow: int, already_minted: int, epoch_remaining: int | None = None
+    ) -> int:
+        """``amount`` within every bound of :meth:`reward`.
+
+        The bounds are the escrow consumed (mint ≤ proven demand), the ``max_supply``
+        headroom and, when not ``None``, the PLS-wei still mintable in the epoch. A treasury
+        applies this again after the standing bonus, so a boosted reward never exceeds them.
+        """
+        amount = min(amount, max(0, escrow))  # demand bound: never mint more than the escrow
         if self.max_supply is not None:
-            r = min(r, max(0, self.max_supply - already_minted))
+            amount = min(amount, max(0, self.max_supply - already_minted))
         if epoch_remaining is not None:
-            r = min(r, max(0, epoch_remaining))  # per-epoch supply ceiling (Pulse-gated)
-        return r
+            amount = min(amount, max(0, epoch_remaining))  # per-epoch supply ceiling
+        return amount
 
 
 @dataclass(frozen=True)
@@ -254,10 +265,10 @@ class Treasury:
         worker's :meth:`~knitweb.p2p.standing.PeerStanding.apply_weight` before
         the coinbase is minted. A worker at par (no streak) receives the base
         reward unchanged. A fully-saturated streak earns up to
-        ``+max_bonus_bps / BASE_WEIGHT_BPS`` extra (default +25%). The bonus is
-        re-clamped to the remaining supply cap and epoch cap after boosting so
-        total issuance is always bounded. ``standing=None`` (default) leaves the
-        reward unchanged — existing callers need no modification.
+        ``+max_bonus_bps / BASE_WEIGHT_BPS`` extra (default +25%). The boosted reward is
+        clamped again to the escrow, the remaining supply cap and the epoch cap
+        (:meth:`EmissionPolicy.clamp`), so the mint never exceeds the escrow at any rate.
+        ``standing=None`` (default) leaves the reward unchanged.
         """
         if not isinstance(escrow, int) or isinstance(escrow, bool):
             raise TypeError("escrow must be int")
@@ -307,14 +318,13 @@ class Treasury:
         amount = self.policy.reward(escrow, self.total_minted, epoch_remaining)
 
         # Standing bonus: sustained streak earns a loyalty premium above the base
-        # policy reward. Re-clamp to remaining supply/epoch budget after boosting so
-        # total issuance is always bounded — a standing bonus can never break the cap.
+        # policy reward. Clamp again after boosting, so the bonus can never push the
+        # mint past the escrow, the supply cap or the epoch budget.
         if standing is not None and amount > 0:
-            amount = standing.apply_weight(worker.address, amount)
-            if self.policy.max_supply is not None:
-                amount = min(amount, max(0, self.policy.max_supply - self.total_minted))
-            if epoch_remaining is not None:
-                amount = min(amount, max(0, epoch_remaining))
+            amount = self.policy.clamp(
+                standing.apply_weight(worker.address, amount),
+                escrow, self.total_minted, epoch_remaining,
+            )
 
         issuance = Issuance(
             worker=worker.address,
