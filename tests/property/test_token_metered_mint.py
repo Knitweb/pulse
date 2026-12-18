@@ -18,6 +18,7 @@ from knitweb.pouw.job import SynapticCompileJob, execute
 from knitweb.synaptic.origintrail import resolve_asset
 from knitweb.synaptic import bytecode as _bc
 from knitweb.token.mint import NATIVE, EmissionPolicy, Treasury, attest_useful_work, metered_units
+from knitweb.token.par import ObservationTreasury
 
 
 def _job(i: int, sources: int = 1):
@@ -106,6 +107,28 @@ def test_self_dealing_grows_linearly_not_geometrically():
     # the output they produced: each mint is half its metered bytes.
     assert all(amount == units // 2 > 0 for amount, units in minted)
     assert metered_total == 1_000 + sum(amount for amount, _ in minted) < 2_000
+
+
+@pytest.mark.property
+def test_padded_output_buys_a_bigger_mint_per_byte():
+    """The job poster controls the output size: padding the asset raises the base byte for byte.
+
+    So the metered rule does not make self-dealing unprofitable by itself. It makes every
+    minted PLS-wei cost ``1 / (rate * unit_price)`` bytes of verified output, and whether that
+    bites depends on ``unit_price`` against the real compute cost per byte.
+    """
+    consumer, worker = AccountNode(genesis_balances={NATIVE: 10**9}), AccountNode()
+    job, proof = _job(7, 400)
+    units = metered_units(proof)
+    iss = Treasury(EmissionPolicy(unit_price=1)).reward_verified_work(
+        consumer, worker, 10**6, job, proof, timestamp=1)
+    assert units > 10_000 and iss.amount == units // 2
+
+
+@pytest.mark.property
+def test_observation_treasury_refuses_a_metered_policy():
+    with pytest.raises(ValueError):
+        ObservationTreasury(EmissionPolicy(unit_price=1))
 
 
 @pytest.mark.property

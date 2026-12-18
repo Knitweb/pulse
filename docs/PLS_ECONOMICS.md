@@ -49,6 +49,8 @@ These decisions are fixed. The table shows where the code stands on each.
 
    `metered_units(proof)` is the size in bytes of the job's output. `pouw.job.verify` accepts a proof only when re-execution reproduces that output byte for byte, so every attester recomputes the units from the job and a worker cannot claim more. With a unit price, a larger escrow no longer raises the mint: the base is capped by the work done. That includes same-owner jobs, whose escrow returns to the same owner. They still earn, with no cap per owner, but only for the data they produce.
 
+   The job poster chooses the asset, and so the output size: padding an asset raises the base byte for byte. A metered mint therefore does not make self-dealing unprofitable by itself. It turns a free, geometric loop into one that pays per verified byte: the total mint is at most `rate * unit_price * 1.25 * bytes compiled`. Whether that bites depends on `unit_price` against the real compute cost of a byte (§8.2, cost of collusion). A byte of a SynapticCompile job costs very little to produce.
+
    With a `PeerStanding`, the reward is multiplied by the worker's weight, at most +25%. It is then clamped again (`EmissionPolicy.clamp`) to the base, to `max_supply` and to the epoch cap, so the mint never exceeds the escrow, or the metered work, at any rate. Before #413 the escrow bound was missing here: at rate 1/1, an escrow of 1,000 minted 1,250.
 
 **Daemon defaults.** `pulse node` (`app/cli.py::run_node`) builds `Treasury(EmissionPolicy(unit_price=mint_unit_price), attestations_required=k)`:
@@ -286,7 +288,7 @@ Ordered by impact on a large PLS web.
 - **G1: the mint scales with escrow, not with work, and an owner's own escrow is free.** Same-owner jobs are eligible (owner decision). The escrow returns to the same owner, and a job's escrow is whatever its consumer sets. So the mint per job is bounded by the owner's balance, not by the compute spent.
   - Measured with the real code: two wallets of one owner and one sybil attester turn 1,000 PLS-wei into 57,654 in ten jobs.
   - In the simulation, one self-dealer with 1% of the supply multiplies the circulating supply by 1.4e22 in 52 epochs. 100% of the released mint is then for work without outside demand.
-  - Metering the mint (R1, done for `pulse node` in #409) removes the exponential growth. With the same real loop and a unit price of 1 per byte, each job mints half its output size: 1,000 PLS-wei grow to 1,320 in ten jobs, instead of 57,654.
+  - Metering the mint (R1, done for `pulse node` in #409) removes the exponential growth. With the same real loop, one-source assets and a unit price of 1 per byte, each job mints half its output size: 1,000 PLS-wei grow to 1,320 in ten jobs, instead of 57,654. The dealer picks the output size, though: a padded asset mints half its bytes again, so the loop is now paid per verified byte, not stopped.
   - Self-dealing still pays whenever `rate * unit_price * (1 + standing bonus) > compute_cost` (§8.2, cost of collusion).
 - **G2: attestation checks reproducibility, not usefulness.** A job that nobody needs still reproduces, so honest attesters attest it.
   - Raising k does not change the non-useful share: it stays at 100% for k = 1, 2, 3 and 5.
