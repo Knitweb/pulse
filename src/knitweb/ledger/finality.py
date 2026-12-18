@@ -284,6 +284,9 @@ class DebitWitness:
             "issued": [[cid, work_of[cid], att.record, att.sig]
                        for cid, att in sorted(self._issued.items())],
             "minted": self.minted,
+            "genesis": [[pub, blob.normalize(bal)] for pub, bal in sorted((self.genesis or {}).items())],
+            "funded": self.funded,
+            "frozen": sorted(self.frozen),
         }
 
     @classmethod
@@ -292,9 +295,11 @@ class DebitWitness:
         belong to ``priv`` or a signed entry does not verify."""
         if not isinstance(record, dict) or record.get("kind") != "debit-witness":
             raise ValueError("not a debit witness record")
-        witness = cls(priv, network=record.get("network", MAINNET))
+        genesis = {pub: blob.normalize(bal) for pub, bal in record.get("genesis") or []}
+        witness = cls(priv, genesis=genesis or None, network=record.get("network", MAINNET))
         if record.get("pub") != witness.pub:
             raise ValueError("the witness record belongs to another key")
+        witness._balances = {}
         for pub, bal in record.get("balances") or []:
             witness._balances[pub] = blob.normalize(bal)
         for pub, nonce in record.get("nonces") or []:
@@ -317,6 +322,14 @@ class DebitWitness:
         if not isinstance(minted, int) or isinstance(minted, bool) or minted < 0:
             raise ValueError("minted must be a non-negative int")
         witness.minted = minted
+        funded = record.get("funded", minted)   # before #439 only issuance was funded
+        if not isinstance(funded, int) or isinstance(funded, bool) or funded < minted:
+            raise ValueError("funded must be an int of at least minted")
+        witness.funded = funded
+        frozen = record.get("frozen") or []
+        if not all(isinstance(pub, str) for pub in frozen):
+            raise ValueError("frozen keys must be strings")
+        witness.frozen = set(frozen)
         return witness
 
     def attest_debit(self, knit: Knit) -> DebitAttestation:
