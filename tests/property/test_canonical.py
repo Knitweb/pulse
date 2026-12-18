@@ -91,3 +91,47 @@ def test_array_length_budget_rejects_claim_larger_than_max():
     bad_buf = bytes([0x9A]) + struct.pack(">I", n)  # array of n items, no items follow
     with pytest.raises(canonical.CanonicalError, match="MAX_ARRAY_LEN"):
         canonical.decode(bad_buf)
+
+
+def _best_encode_seconds(value, repeats=3):
+    """Fastest of ``repeats`` encodes, with the GC paused to reduce noise."""
+    import gc
+    import time
+
+    best = float("inf")
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        for _ in range(repeats):
+            start = time.perf_counter()
+            canonical.encode(value)
+            best = min(best, time.perf_counter() - start)
+    finally:
+        if was_enabled:
+            gc.enable()
+    return best
+
+
+@pytest.mark.property
+def test_encode_large_list_linear():
+    """Encoding time grows ~linearly with container size (4x items -> ~4x time).
+
+    A linear encoder gives a ratio near 4 and a quadratic one near 16; the bound
+    of 8 is generous enough for noisy CI machines.
+    """
+    def nested(n):
+        return {"record": {"items": [i % 24 for i in range(n)]}}
+
+    small = _best_encode_seconds(nested(50_000))
+    large = _best_encode_seconds(nested(200_000))
+    ratio = large / max(small, 1e-6)
+    assert ratio < 8, f"encode(50k)={small:.4f}s encode(200k)={large:.4f}s ratio={ratio:.1f}"
+
+
+@pytest.mark.property
+def test_encode_large_map_linear():
+    """Same growth bound for a large map, which is assembled the same way."""
+    small = _best_encode_seconds({i: [i, b"x"] for i in range(25_000)})
+    large = _best_encode_seconds({i: [i, b"x"] for i in range(100_000)})
+    ratio = large / max(small, 1e-6)
+    assert ratio < 8, f"encode(25k)={small:.4f}s encode(100k)={large:.4f}s ratio={ratio:.1f}"
