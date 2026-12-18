@@ -188,6 +188,8 @@ to Final.
   high-s signature from before `E` stays valid on purpose.
 * The rule is local, so an attacker cannot use it to make nodes disagree on finality: it decides
   which new messages a node keeps, never what finality or history says.
+* The audited-library work (#454) is tracked separately. Whichever library `verify` uses, the rule
+  is the one this decision sets.
 * The refusal reveals no key material and costs one DER parse per message, and only from `E` on.
 * A margin that is too short splits peers that update late. The one-week minimum, the two-week soak
   and the loud warnings address that. The owner can always move `E` later in a release, never
