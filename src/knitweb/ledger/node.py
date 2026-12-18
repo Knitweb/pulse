@@ -45,6 +45,10 @@ class AccountNode:
         self.finality = finality
         # Received Knits whose sender debit is not yet confirmed: knit id -> Knit.
         self.pending: dict[str, Knit] = {}
+        # Sender nonce slots ``(from_pub, network, from_nonce)`` of every Knit this account
+        # received, pending or applied. Persisted with the wallet, so a receiver can refuse
+        # a second Knit for a slot it already took, also after a restart.
+        self.received_nonces: set[tuple[str, int, int]] = set()
         self.bound_subject: str | None = None
         if bound_subject is not None:
             self.bind_subject(bound_subject)
@@ -143,6 +147,7 @@ class AccountNode:
             self.braid.weave(next_fiber)
         else:
             self.pending[knit.id] = knit
+        self.received_nonces.add((knit.from_pub, knit.network, knit.from_nonce))
 
     def confirm_received(self, knit_id: str, attestations) -> None:
         """Confirm a pending Knit with witness attestations of the sender's debit.
