@@ -65,11 +65,23 @@ def _write_atomic(path: str, record: dict) -> None:
     tmp = f"{path}.tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
-        os.write(fd, data)
+        view = memoryview(data)
+        while view:  # os.write may write less than asked
+            view = view[os.write(fd, view):]
         os.fsync(fd)
     finally:
         os.close(fd)
     os.replace(tmp, path)  # atomic on POSIX
+    try:  # make the rename itself durable, not only the file contents
+        dir_fd = os.open(parent, os.O_RDONLY)
+    except OSError:
+        return  # platforms without directory handles
+    try:
+        os.fsync(dir_fd)
+    except OSError:
+        pass
+    finally:
+        os.close(dir_fd)
 
 
 def _read(path: str) -> Any:
@@ -183,6 +195,7 @@ def save_node(node: AccountNode, path: str) -> None:
         "head": node.braid.head.cid,
         "fibers": [f.to_record() for f in node.braid.fibers],
         "pending": [_knit_record(k) for k in node.pending.values()],
+        "received_nonces": [list(slot) for slot in sorted(node.received_nonces)],
     })
 
 
@@ -218,6 +231,11 @@ def load_node(path: str) -> AccountNode:
             node.apply_received(_knit_from_record(krec))  # re-validated, stays pending
         except ValueError as exc:
             raise StoreError(f"invalid pending knit in node snapshot: {exc}") from exc
+    for slot in rec.get("received_nonces") or []:  # absent in older snapshots
+        if (not isinstance(slot, list) or len(slot) != 3 or not isinstance(slot[0], str)
+                or not all(isinstance(v, int) and not isinstance(v, bool) for v in slot[1:])):
+            raise StoreError("malformed received nonce in node snapshot")
+        node.received_nonces.add((slot[0], slot[1], slot[2]))
     return node
 
 
