@@ -17,14 +17,22 @@ frame of a 4-byte length prefix. The spec lists the kinds as schemas (`WireReque
 bytes, base64-wrapped, so a daemon behind a firewall is reached through `send` and `fetch`.
 
 The relay contract is `RelayTransport` (`src/knitweb/p2p/relay.py`) together with the PHP relay.
-`scripts/relay_server.py` is listed in the spec with the places where it does not conform yet.
+`scripts/relay_server.py` follows it: `tests/test_relay_server.py` starts the script on a local port
+and runs the daemon's relay client and a response check against the spec. `deploy/5mart/nginx.conf`
+proxies `/api/relay/` to that script. `punch` and `status.php` are served by the PHP relay only.
 
-## Not covered, because it does not exist as a served endpoint
+## Not yet served
 
-* A `finality-proof` request. Light-client proofs (`docs/LIGHT_CLIENT.md`, #455) are verified
-  from the library and `web/lightnode.js`; no daemon request returns one yet.
-* Query receipts and query fees (`docs/PLS_ECONOMICS.md` section 11, #457). They are a library;
-  `pulse node` does not use them yet.
+These have a library implementation and no HTTP route and no daemon request kind, so they are not
+in the spec. When one is served, it is added to the spec as a minor version.
+
+* Light-client finality proofs (`docs/LIGHT_CLIENT.md`, #455): a `finality-proof` request. Proofs
+  are verified from the library and `web/lightnode.js`; no daemon request returns one yet.
+* Signed query receipts and query fees (`docs/PLS_ECONOMICS.md` section 11, #457): `pulse node`
+  does not use them yet.
+
+## Not covered
+
 * The wire kinds of `FabricNode` (`src/knitweb/fabric/node.py`), a library node that `pulse node`
   does not run, and the other pages of the `5mart.ml` bundle (`invite`, `faucet`, `feed`).
 * Tooling and demos, which are not node interfaces: the devnet control ports (JSON lines on

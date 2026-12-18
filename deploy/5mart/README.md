@@ -102,8 +102,10 @@ Two ways to serve it, depending on the host:
   point this script's `rsync --delete` at it without checking what else
   lives there.
 - **nginx (no PHP):** run the FastAPI equivalent instead and proxy to it —
-  `uvicorn scripts.relay_server:app --host 127.0.0.1 --port 8765` plus the
-  `location /api/relay/` block in `nginx.conf` (shipped commented; enable it).
+  `uvicorn scripts.relay_server:app --host 127.0.0.1 --port 8765`. The
+  `location /api/relay/` block in `nginx.conf` proxies `send`, `fetch` and `health` to it
+  (start the relay first, or those paths answer 502). `punch` and `status.php` are served by the
+  PHP relay only.
 
 Smoke test after deploying:
 

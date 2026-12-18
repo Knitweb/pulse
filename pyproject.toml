@@ -37,8 +37,9 @@ data = ["polars", "pyarrow>=23.0.1"]
 experiments = ["mlflow>=3.14.0"]
 fhe = ["tenseal>=0.3.14"]
 dev = ["pytest>=9.0.3", "hypothesis>=6.100"]
-# The OpenAPI spec check (tests/test_openapi_spec.py, docs/API.md). Never a runtime dependency.
-test = ["openapi-spec-validator>=0.7", "pyyaml>=6"]
+# The OpenAPI spec check (tests/test_openapi_spec.py, docs/API.md) and the self-hosted relay script
+# (tests/test_relay_server.py). Never a runtime dependency.
+test = ["openapi-spec-validator>=0.7", "pyyaml>=6", "jsonschema>=4.18", "fastapi>=0.110", "uvicorn>=0.29"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/knitweb"]

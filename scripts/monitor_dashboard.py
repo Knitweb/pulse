@@ -48,7 +48,7 @@ def _fetch_json(url: str, timeout: float = 3.0) -> dict | None:
 async def _poll_relay() -> dict:
     loop = asyncio.get_event_loop()
     data = await loop.run_in_executor(None, lambda: _fetch_json(f"{RELAY_URL}/api/relay/health"))
-    if data and data.get("status") == "ok":
+    if data and data.get("ok") is True:
         m = data.get("metrics", {})
         return {
             "relay_online": True,

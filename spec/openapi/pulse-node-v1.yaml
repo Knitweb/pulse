@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Pulse node interfaces
-  version: 1.0.0
+  version: 1.1.0
   summary: The relay, the app gateway and the daemon wire protocol, as they exist in the code today.
   description: |
     Version 1 of the node interfaces. **v1 changes only additively** (see `docs/API.md`): a new
@@ -59,8 +59,8 @@ paths:
       x-implementations:
         - {file: deploy/5mart/api/relay/send.php, role: reference}
         - {file: tools/devnet/relay.py, role: devnet}
-        - {file: scripts/relay_server.py, role: self-hosted, conforms: false,
-           deviation: "ignores rid and from; the reply carries queued; a full mailbox is 503, not 429"}
+        - {file: scripts/relay_server.py, role: self-hosted,
+           note: "Keeps rid. Accepts from and does not record it (no node registry). A full mailbox or relay is 429. No per-IP rate limit: limit the rate at the proxy."}
       requestBody:
         required: true
         content:
@@ -81,13 +81,13 @@ paths:
         Returns at once when frames are queued. Otherwise it waits up to `wait` seconds, capped by
         the server (8 s on the PHP relay), and returns an empty list. Draining removes the frames.
         The client (`RelayTransport`) reads `messages`; a server that answers with another shape is
-        not a conforming relay (see the deviation below).
+        not a conforming relay.
       servers: [{url: "https://5mart.ml"}]
       x-implementations:
         - {file: deploy/5mart/api/relay/fetch.php, role: reference}
         - {file: tools/devnet/relay.py, role: devnet}
-        - {file: scripts/relay_server.py, role: self-hosted, conforms: false,
-           deviation: "replies {ok, frames: [base64]} instead of {messages: [{rid, frame}]}, and ignores wait (fixed 20 s)"}
+        - {file: scripts/relay_server.py, role: self-hosted,
+           note: "Honours wait up to RELAY_MAX_WAIT_S (default 20 s)."}
       requestBody:
         required: true
         content:
@@ -126,13 +126,13 @@ paths:
       summary: Liveness beat of the relay host
       description: |
         On the PHP relay this is `heartbeat.php`: it rolls the host head and warms the peer-status
-        cache, so an operator calls it from a cron job. The self-hosted server answers with
-        another shape (`{status, metrics}`).
+        cache, so an operator calls it from a cron job. The self-hosted server answers with the
+        same fields, and rolls `head` the same way.
       servers: [{url: "https://5mart.ml"}]
       x-implementations:
         - {file: deploy/5mart/api/relay/heartbeat.php, role: reference}
-        - {file: scripts/relay_server.py, role: self-hosted, conforms: false,
-           deviation: "replies {status: ok, metrics: {...}} instead of {ok, host, head}"}
+        - {file: scripts/relay_server.py, role: self-hosted,
+           note: "Also sends metrics, a map of integer counters."}
       responses:
         "200": {description: "The host is alive", content: {application/json: {schema: {$ref: "#/components/schemas/RelayHealth"}}}}
   /api/relay/status.php:
@@ -420,6 +420,7 @@ components:
         ok: {type: boolean}
         host: {type: string}
         head: {type: string, description: "Rolling head of the host node, 16 hex characters."}
+        metrics: {type: object, additionalProperties: {type: integer}, description: "Integer counters. Only the self-hosted relay sends it."}
     RelayStatus:
       type: object
       required: [host, now, ok, nodes, node_count, mailboxes, frames_total, queue_bytes, limits, peer]
