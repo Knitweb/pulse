@@ -70,6 +70,19 @@ test('secp256k1 verifier agrees with knitweb.core.crypto (frozen vectors)', asyn
   }
 });
 
+test('secp256k1 verifier refuses non-canonical key and signature notation, like crypto.verify', async () => {
+  const respelled = V.secp256k1.filter(v => v.noncanonical);
+  assert.deepEqual(new Set(respelled.map(v => v.noncanonical)), new Set(['pub', 'sig']));
+  for (const v of respelled) {
+    assert.equal(await LN.secp256k1Verify(v.pub, LN.unhex(v.msg), v.sig), false, v.name);
+  }
+  const ok = V.secp256k1.find(v => v.name === 'valid');
+  for (const bad of [null, undefined, 42, LN.unhex(ok.pub)]) {
+    assert.equal(await LN.secp256k1Verify(bad, LN.unhex(ok.msg), ok.sig), false, `pub ${typeof bad}`);
+    assert.equal(await LN.secp256k1Verify(ok.pub, LN.unhex(ok.msg), bad), false, `sig ${typeof bad}`);
+  }
+});
+
 test('the real FinField ops-feed head verifies; a changed root does not', async () => {
   const h = V.feed_head.head;
   assert.equal(await LN.secp256k1Verify(h.feed, LN.feedHeadSignable(h), h.sig), true);
