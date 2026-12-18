@@ -1,0 +1,394 @@
+{
+ "version": 1,
+ "suite": "signed_records",
+ "note": "check_record: a signed, content-addressed record. Reasons are checked in this order: record-not-a-dict, non-canonical-record, cid-mismatch, bad-author-pub, author-mismatch, bad-signature.",
+ "cases": [
+  {
+   "id": "signed_records/check_record/valid-knowledge",
+   "op": "check_record",
+   "record": {
+    "kind": "knowledge",
+    "title": "Conformance",
+    "body": "A fact, \u00fc \u20ac.",
+    "author": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4",
+    "tags": [
+     "a",
+     "b"
+    ]
+   },
+   "cid": "bafyreicsgb2w4kmmnakalj73ydlcs5rl6d2w2oqg4z6plavrreyg2ntn3m",
+   "author_pub": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+   "sig": "3045022100e4b5fb11071439a410d28a0dc54d98cfaf791b45cefd90c8da7e8b6182a3d19402207f93bdb7619e88e767f144213655864b1440ecac25b5b7cd3a2068ca16e8799d",
+   "author_field": "author",
+   "expect": "accept",
+   "reason": "ok"
+  },
+  {
+   "id": "signed_records/check_record/valid-resource-provider-field",
+   "op": "check_record",
+   "record": {
+    "kind": "resource",
+    "resource_kind": "gpu",
+    "capacity": 8,
+    "price_per_epoch": 1000,
+    "provider": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4"
+   },
+   "cid": "bafyreighhwgekcfbpoxa5v3ehuzantwzxpu7odpbebennw5ewfj7npbque",
+   "author_pub": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+   "sig": "304402200466c6fa3f5093c11bad89f5d269aacd01ffb773fea219dbef7b62d00870cd2b02200e025ef01bee82b0c0558a0da8d396f302f771b0240e45ea2ba9d88f9e39aee7",
+   "author_field": "provider",
+   "expect": "accept",
+   "reason": "ok"
+  },
+  {
+   "id": "signed_records/check_record/valid-high-s",
+   "op": "check_record",
+   "record": {
+    "kind": "knowledge",
+    "title": "Conformance",
+    "body": "A fact, \u00fc \u20ac.",
+    "author": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4",
+    "tags": [
+     "a",
+     "b"
+    ]
+   },
+   "cid": "bafyreicsgb2w4kmmnakalj73ydlcs5rl6d2w2oqg4z6plavrreyg2ntn3m",
+   "author_pub": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+   "sig": "3046022100e4b5fb11071439a410d28a0dc54d98cfaf791b45cefd90c8da7e8b6182a3d194022100806c42489e617718980ebbdec9aa79b3a66df03a8992e86e85b1f5c2b94dc7a4",
+   "author_field": "author",
+   "expect": "accept-for-now",
+   "reason": "ok",
+   "why": "high-s-twin"
+  },
+  {
+   "id": "signed_records/check_record/cid-of-another-record",
+   "op": "check_record",
+   "record": {
+    "kind": "knowledge",
+    "title": "Conformance",
+    "body": "A fact, \u00fc \u20ac.",
+    "author": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4",
+    "tags": [
+     "a",
+     "b"
+    ]
+   },
+   "cid": "bafyreidygy3o5mk5drqkh2okspkjj6f2qsiqkucjw5jqv6poia6m27zz2e",
+   "author_pub": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+   "sig": "3045022100e4b5fb11071439a410d28a0dc54d98cfaf791b45cefd90c8da7e8b6182a3d19402207f93bdb7619e88e767f144213655864b1440ecac25b5b7cd3a2068ca16e8799d",
+   "author_field": "author",
+   "expect": "reject",
+   "reason": "cid-mismatch"
+  },
+  {
+   "id": "signed_records/check_record/tampered-record-old-cid",
+   "op": "check_record",
+   "record": {
+    "kind": "knowledge",
+    "title": "Conformance",
+    "body": "changed",
+    "author": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4",
+    "tags": [
+     "a",
+     "b"
+    ]
+   },
+   "cid": "bafyreicsgb2w4kmmnakalj73ydlcs5rl6d2w2oqg4z6plavrreyg2ntn3m",
+   "author_pub": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+   "sig": "3045022100e4b5fb11071439a410d28a0dc54d98cfaf791b45cefd90c8da7e8b6182a3d19402207f93bdb7619e88e767f144213655864b1440ecac25b5b7cd3a2068ca16e8799d",
+   "author_field": "author",
+   "expect": "reject",
+   "reason": "cid-mismatch"
+  },
+  {
+   "id": "signed_records/check_record/tampered-record-new-cid",
+   "op": "check_record",
+   "record": {
+    "kind": "knowledge",
+    "title": "Conformance",
+    "body": "changed",
+    "author": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4",
+    "tags": [
+     "a",
+     "b"
+    ]
+   },
+   "cid": "bafyreib32telaludvgjyrngj7gqckfy3tb3ievyyxsl6nluaefeehn3phu",
+   "author_pub": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+   "sig": "3045022100e4b5fb11071439a410d28a0dc54d98cfaf791b45cefd90c8da7e8b6182a3d19402207f93bdb7619e88e767f144213655864b1440ecac25b5b7cd3a2068ca16e8799d",
+   "author_field": "author",
+   "expect": "reject",
+   "reason": "bad-signature"
+  },
+  {
+   "id": "signed_records/check_record/signature-of-another-key",
+   "op": "check_record",
+   "record": {
+    "kind": "knowledge",
+    "title": "Conformance",
+    "body": "A fact, \u00fc \u20ac.",
+    "author": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4",
+    "tags": [
+     "a",
+     "b"
+    ]
+   },
+   "cid": "bafyreicsgb2w4kmmnakalj73ydlcs5rl6d2w2oqg4z6plavrreyg2ntn3m",
+   "author_pub": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+   "sig": "3045022100d96c71362a2a83bcf7dbcb986c229415fe011c46659d9b5e1090e96c7dccd89802206270ee6cc47ae2349e492edf77d5042a6e2eb217d1bb55f56e91031c82c89855",
+   "author_field": "author",
+   "expect": "reject",
+   "reason": "bad-signature"
+  },
+  {
+   "id": "signed_records/check_record/signature-upper-case",
+   "op": "check_record",
+   "record": {
+    "kind": "knowledge",
+    "title": "Conformance",
+    "body": "A fact, \u00fc \u20ac.",
+    "author": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4",
+    "tags": [
+     "a",
+     "b"
+    ]
+   },
+   "cid": "bafyreicsgb2w4kmmnakalj73ydlcs5rl6d2w2oqg4z6plavrreyg2ntn3m",
+   "author_pub": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+   "sig": "3045022100E4B5FB11071439A410D28A0DC54D98CFAF791B45CEFD90C8DA7E8B6182A3D19402207F93BDB7619E88E767F144213655864B1440ECAC25B5B7CD3A2068CA16E8799D",
+   "author_field": "author",
+   "expect": "reject",
+   "reason": "bad-signature"
+  },
+  {
+   "id": "signed_records/check_record/signature-empty",
+   "op": "check_record",
+   "record": {
+    "kind": "knowledge",
+    "title": "Conformance",
+    "body": "A fact, \u00fc \u20ac.",
+    "author": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4",
+    "tags": [
+     "a",
+     "b"
+    ]
+   },
+   "cid": "bafyreicsgb2w4kmmnakalj73ydlcs5rl6d2w2oqg4z6plavrreyg2ntn3m",
+   "author_pub": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+   "sig": "",
+   "author_field": "author",
+   "expect": "reject",
+   "reason": "bad-signature"
+  },
+  {
+   "id": "signed_records/check_record/author-is-another-address",
+   "op": "check_record",
+   "record": {
+    "kind": "knowledge",
+    "title": "Conformance",
+    "body": "A fact, \u00fc \u20ac.",
+    "author": "pls1acljn7uza4n6sfwepza3tikfhxp6zx7cra",
+    "tags": [
+     "a",
+     "b"
+    ]
+   },
+   "cid": "bafyreiha2ynd5y2srgfxhkmxt7vpggmlbq72cnos7pm4uujio3gnimey7y",
+   "author_pub": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+   "sig": "304402205402afa5ec6e41d46c3105fbebb2520b78debf134d585357f38dac9bb6c591e10220317c90a5a687b326af305c593c4473cf3792f0d2df0c389eb7409442d0ff347d",
+   "author_field": "author",
+   "expect": "reject",
+   "reason": "author-mismatch"
+  },
+  {
+   "id": "signed_records/check_record/author-field-absent",
+   "op": "check_record",
+   "record": {
+    "kind": "knowledge",
+    "title": "Conformance",
+    "body": "A fact, \u00fc \u20ac.",
+    "author": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4",
+    "tags": [
+     "a",
+     "b"
+    ]
+   },
+   "cid": "bafyreicsgb2w4kmmnakalj73ydlcs5rl6d2w2oqg4z6plavrreyg2ntn3m",
+   "author_pub": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+   "sig": "3045022100e4b5fb11071439a410d28a0dc54d98cfaf791b45cefd90c8da7e8b6182a3d19402207f93bdb7619e88e767f144213655864b1440ecac25b5b7cd3a2068ca16e8799d",
+   "author_field": "provider",
+   "expect": "reject",
+   "reason": "author-mismatch"
+  },
+  {
+   "id": "signed_records/check_record/author-pub-upper-case",
+   "op": "check_record",
+   "record": {
+    "kind": "knowledge",
+    "title": "Conformance",
+    "body": "A fact, \u00fc \u20ac.",
+    "author": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4",
+    "tags": [
+     "a",
+     "b"
+    ]
+   },
+   "cid": "bafyreicsgb2w4kmmnakalj73ydlcs5rl6d2w2oqg4z6plavrreyg2ntn3m",
+   "author_pub": "0263D1FFF5655DB4775AE331626BA040139878278657F5A46452E8521E95A643A6",
+   "sig": "3045022100e4b5fb11071439a410d28a0dc54d98cfaf791b45cefd90c8da7e8b6182a3d19402207f93bdb7619e88e767f144213655864b1440ecac25b5b7cd3a2068ca16e8799d",
+   "author_field": "author",
+   "expect": "reject",
+   "reason": "bad-author-pub"
+  },
+  {
+   "id": "signed_records/check_record/author-pub-uncompressed",
+   "op": "check_record",
+   "record": {
+    "kind": "knowledge",
+    "title": "Conformance",
+    "body": "A fact, \u00fc \u20ac.",
+    "author": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4",
+    "tags": [
+     "a",
+     "b"
+    ]
+   },
+   "cid": "bafyreicsgb2w4kmmnakalj73ydlcs5rl6d2w2oqg4z6plavrreyg2ntn3m",
+   "author_pub": "0411111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111",
+   "sig": "3045022100e4b5fb11071439a410d28a0dc54d98cfaf791b45cefd90c8da7e8b6182a3d19402207f93bdb7619e88e767f144213655864b1440ecac25b5b7cd3a2068ca16e8799d",
+   "author_field": "author",
+   "expect": "reject",
+   "reason": "bad-author-pub"
+  },
+  {
+   "id": "signed_records/check_record/author-pub-empty",
+   "op": "check_record",
+   "record": {
+    "kind": "knowledge",
+    "title": "Conformance",
+    "body": "A fact, \u00fc \u20ac.",
+    "author": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4",
+    "tags": [
+     "a",
+     "b"
+    ]
+   },
+   "cid": "bafyreicsgb2w4kmmnakalj73ydlcs5rl6d2w2oqg4z6plavrreyg2ntn3m",
+   "author_pub": "",
+   "sig": "3045022100e4b5fb11071439a410d28a0dc54d98cfaf791b45cefd90c8da7e8b6182a3d19402207f93bdb7619e88e767f144213655864b1440ecac25b5b7cd3a2068ca16e8799d",
+   "author_field": "author",
+   "expect": "reject",
+   "reason": "bad-author-pub"
+  },
+  {
+   "id": "signed_records/check_record/author-pub-null",
+   "op": "check_record",
+   "record": {
+    "kind": "knowledge",
+    "title": "Conformance",
+    "body": "A fact, \u00fc \u20ac.",
+    "author": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4",
+    "tags": [
+     "a",
+     "b"
+    ]
+   },
+   "cid": "bafyreicsgb2w4kmmnakalj73ydlcs5rl6d2w2oqg4z6plavrreyg2ntn3m",
+   "author_pub": null,
+   "sig": "3045022100e4b5fb11071439a410d28a0dc54d98cfaf791b45cefd90c8da7e8b6182a3d19402207f93bdb7619e88e767f144213655864b1440ecac25b5b7cd3a2068ca16e8799d",
+   "author_field": "author",
+   "expect": "reject",
+   "reason": "bad-author-pub"
+  },
+  {
+   "id": "signed_records/check_record/record-with-float",
+   "op": "check_record",
+   "record": {
+    "kind": "knowledge",
+    "title": "Conformance",
+    "body": "A fact, \u00fc \u20ac.",
+    "author": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4",
+    "tags": [
+     "a",
+     "b"
+    ],
+    "price": {
+     "$float": "0.5"
+    }
+   },
+   "cid": "bafyreicsgb2w4kmmnakalj73ydlcs5rl6d2w2oqg4z6plavrreyg2ntn3m",
+   "author_pub": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+   "sig": "3045022100e4b5fb11071439a410d28a0dc54d98cfaf791b45cefd90c8da7e8b6182a3d19402207f93bdb7619e88e767f144213655864b1440ecac25b5b7cd3a2068ca16e8799d",
+   "author_field": "author",
+   "expect": "reject",
+   "reason": "non-canonical-record"
+  },
+  {
+   "id": "signed_records/check_record/record-with-lone-surrogate",
+   "op": "check_record",
+   "record": {
+    "kind": "knowledge",
+    "title": {
+     "$utf16": "d800"
+    },
+    "body": "A fact, \u00fc \u20ac.",
+    "author": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4",
+    "tags": [
+     "a",
+     "b"
+    ]
+   },
+   "cid": "bafyreicsgb2w4kmmnakalj73ydlcs5rl6d2w2oqg4z6plavrreyg2ntn3m",
+   "author_pub": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+   "sig": "3045022100e4b5fb11071439a410d28a0dc54d98cfaf791b45cefd90c8da7e8b6182a3d19402207f93bdb7619e88e767f144213655864b1440ecac25b5b7cd3a2068ca16e8799d",
+   "author_field": "author",
+   "expect": "reject",
+   "reason": "non-canonical-record"
+  },
+  {
+   "id": "signed_records/check_record/record-is-a-list",
+   "op": "check_record",
+   "record": [
+    {
+     "kind": "knowledge",
+     "title": "Conformance",
+     "body": "A fact, \u00fc \u20ac.",
+     "author": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4",
+     "tags": [
+      "a",
+      "b"
+     ]
+    }
+   ],
+   "cid": "bafyreicsgb2w4kmmnakalj73ydlcs5rl6d2w2oqg4z6plavrreyg2ntn3m",
+   "author_pub": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+   "sig": "3045022100e4b5fb11071439a410d28a0dc54d98cfaf791b45cefd90c8da7e8b6182a3d19402207f93bdb7619e88e767f144213655864b1440ecac25b5b7cd3a2068ca16e8799d",
+   "author_field": "author",
+   "expect": "reject",
+   "reason": "record-not-a-dict"
+  },
+  {
+   "id": "signed_records/check_record/record-is-null",
+   "op": "check_record",
+   "record": null,
+   "cid": "bafyreicsgb2w4kmmnakalj73ydlcs5rl6d2w2oqg4z6plavrreyg2ntn3m",
+   "author_pub": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+   "sig": "3045022100e4b5fb11071439a410d28a0dc54d98cfaf791b45cefd90c8da7e8b6182a3d19402207f93bdb7619e88e767f144213655864b1440ecac25b5b7cd3a2068ca16e8799d",
+   "author_field": "author",
+   "expect": "reject",
+   "reason": "record-not-a-dict"
+  },
+  {
+   "id": "signed_records/check_record/record-is-text",
+   "op": "check_record",
+   "record": "text",
+   "cid": "bafyreicsgb2w4kmmnakalj73ydlcs5rl6d2w2oqg4z6plavrreyg2ntn3m",
+   "author_pub": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+   "sig": "3045022100e4b5fb11071439a410d28a0dc54d98cfaf791b45cefd90c8da7e8b6182a3d19402207f93bdb7619e88e767f144213655864b1440ecac25b5b7cd3a2068ca16e8799d",
+   "author_field": "author",
+   "expect": "reject",
+   "reason": "record-not-a-dict"
+  }
+ ]
+}
