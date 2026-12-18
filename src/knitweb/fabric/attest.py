@@ -150,7 +150,8 @@ def check_record(
     except canonical.CanonicalError:
         return RecordCheck(False, "non-canonical-record")
     # (3) CID recomputation: the record must hash to the CID it is addressed by.
-    if canonical.cid(record) != expected_cid:
+    # Hash the bytes encoded above rather than encoding the record a second time.
+    if canonical.cid_of_encoded(message) != expected_cid:
         return RecordCheck(False, "cid-mismatch")
     # (4) the author/provider field must bind to the presented key.
     try:

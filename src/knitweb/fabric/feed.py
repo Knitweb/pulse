@@ -252,7 +252,12 @@ def check_prefix_conflict(
         return False
     if not (short.verify() and longer.verify()):
         return False
-    if not verify_entries(longer, longer_entries):
+    # Same checks as ``verify_entries(longer, ...)``, but each entry is encoded and hashed
+    # once: the leaves that prove the longer root also give the prefix root.
+    if len(longer_entries) != longer.length:
         return False
-    prefix_root = _root(longer_entries[: short.length])
+    leaves = [_leaf(e) for e in longer_entries]
+    if crypto.merkle_root(leaves).hex() != longer.root:
+        return False
+    prefix_root = crypto.merkle_root(leaves[: short.length]).hex()
     return prefix_root != short.root

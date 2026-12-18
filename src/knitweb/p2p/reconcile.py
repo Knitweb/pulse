@@ -66,6 +66,7 @@ identical difference.
 
 from __future__ import annotations
 
+import bisect
 import hashlib
 from dataclasses import dataclass
 from typing import Dict, Iterable, List, Sequence, Tuple
@@ -185,8 +186,6 @@ def _slice_range(sorted_cids: Sequence[str], lo: str, hi: str) -> List[str]:
     rather than a full scan — keeping per-probe work bounded on a large
     inventory.
     """
-    import bisect
-
     left = bisect.bisect_left(sorted_cids, lo)
     right = bisect.bisect_left(sorted_cids, hi)
     return list(sorted_cids[left:right])
@@ -343,7 +342,11 @@ def build_probe_frame(lo: str, hi: str, count: int, fingerprint: int, depth: int
 
 def parse_probe_frame(frame: bytes) -> Tuple[str, str, int, int, int]:
     """Parse a ``reconcile-probe`` frame -> ``(lo, hi, count, fingerprint, depth)``."""
-    msg = wire.read_frame_bytes(frame)
+    return _probe_fields(wire.read_frame_bytes(frame))
+
+
+def _probe_fields(msg: dict) -> Tuple[str, str, int, int, int]:
+    """The fields of an already decoded ``reconcile-probe`` message (checked as the frame is)."""
     if msg.get("kind") != RECONCILE_PROBE:
         raise ReconcileError("not a reconcile-probe frame")
     lo, hi = _check_bounds(msg.get("lo"), msg.get("hi"))
@@ -387,7 +390,11 @@ def build_leaf_frame(lo: str, hi: str, cids: Iterable[str]) -> bytes:
 
 def parse_leaf_frame(frame: bytes) -> Tuple[str, str, List[str]]:
     """Parse a ``reconcile-leaf`` frame -> ``(lo, hi, cids)``."""
-    msg = wire.read_frame_bytes(frame)
+    return _leaf_fields(wire.read_frame_bytes(frame))
+
+
+def _leaf_fields(msg: dict) -> Tuple[str, str, List[str]]:
+    """The fields of an already decoded ``reconcile-leaf`` message (checked as the frame is)."""
     if msg.get("kind") != RECONCILE_LEAF:
         raise ReconcileError("not a reconcile-leaf frame")
     lo, hi = _check_bounds(msg.get("lo"), msg.get("hi"))
@@ -453,6 +460,9 @@ class Reconciler:
             deduped.add(c)
         self._sorted: List[str] = sorted(deduped)
         self._have: set = deduped
+        # Built on first use (see ``_summary``); a session that only answers leaf frames never
+        # needs it.
+        self._prefix: List[int] | None = None
         self._fanout = fanout
         self._leaf_max = leaf_max
         self._max_depth = max_depth
@@ -467,7 +477,25 @@ class Reconciler:
     # -- summaries --------------------------------------------------------
 
     def _summary(self, lo: str, hi: str) -> Tuple[int, int]:
-        return range_summary(self._sorted, lo, hi)
+        """``(count, fingerprint)`` of ``[lo, hi)``, equal to ``range_summary`` on the sorted list.
+
+        ``_prefix[i]`` is the fingerprint of ``_sorted[:i]``. XOR is its own inverse, so the
+        fingerprint of a range is ``_prefix[right] ^ _prefix[left]``, found by two bisections:
+        every CID is hashed once, when the table is built, and not again at every probe and
+        every level of the bisection that covers it (about 70 bytes per CID while the
+        reconciler lives).
+        """
+        prefix = self._prefix
+        if prefix is None:
+            prefix = [0]
+            acc = 0
+            for c in self._sorted:
+                acc ^= int.from_bytes(hashlib.sha256(c.encode("utf-8")).digest(), "big")
+                prefix.append(acc)
+            self._prefix = prefix
+        left = bisect.bisect_left(self._sorted, lo)
+        right = max(left, bisect.bisect_left(self._sorted, hi))
+        return right - left, prefix[right] ^ prefix[left]
 
     def _range_cids(self, lo: str, hi: str) -> List[str]:
         return _slice_range(self._sorted, lo, hi)
@@ -495,15 +523,16 @@ class Reconciler:
         lacks. Returns ``[]`` when the range is fully reconciled — the loop's
         natural termination.
         """
-        kind = wire.read_frame_bytes(frame).get("kind")
+        msg = wire.read_frame_bytes(frame)  # decoded once; the handlers read fields from it
+        kind = msg.get("kind")
         if kind == RECONCILE_PROBE:
-            return self._on_probe(frame)
+            return self._on_probe(msg)
         if kind == RECONCILE_LEAF:
-            return self._on_leaf(frame)
+            return self._on_leaf(msg)
         raise ReconcileError(f"unknown reconcile frame kind: {kind!r}")
 
-    def _on_probe(self, frame: bytes) -> List[bytes]:
-        lo, hi, their_count, their_fp, depth = parse_probe_frame(frame)
+    def _on_probe(self, msg: dict) -> List[bytes]:
+        lo, hi, their_count, their_fp, depth = _probe_fields(msg)
         my_count, my_fp = self._summary(lo, hi)
         if my_count == their_count and my_fp == their_fp:
             # Identical range on both sides: prune, nothing to exchange.
@@ -565,8 +594,8 @@ class Reconciler:
         bounds = [lo] + [my_cids[(m * i) // k] for i in range(1, k)] + [hi]
         return [(bounds[i], bounds[i + 1]) for i in range(k)]
 
-    def _on_leaf(self, frame: bytes) -> List[bytes]:
-        lo, hi, their_cids = parse_leaf_frame(frame)
+    def _on_leaf(self, msg: dict) -> List[bytes]:
+        lo, hi, their_cids = _leaf_fields(msg)
         their_set = set(their_cids)
         # CIDs the peer has in this range that we lack -> we must getdata them.
         for cid in their_cids:

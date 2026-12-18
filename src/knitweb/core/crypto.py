@@ -16,8 +16,11 @@ from __future__ import annotations
 
 import base64
 import binascii
+import functools
 import hashlib
 import re
+import threading
+from collections import OrderedDict
 
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -37,6 +40,8 @@ __all__ = [
     "address_scheme",
     "is_valid_address",
     "is_valid_hex",
+    "verify_cache_info",
+    "clear_caches",
     "SCHEME_SECP256K1_ECDSA",
     "KNOWN_SCHEMES",
     "ADDRESS_HRP",
@@ -110,11 +115,20 @@ def merkle_root(leaves: list[bytes]) -> bytes:
 # Keys
 # ---------------------------------------------------------------------------
 
+# Parsed keys are cached because both parses are scalar-multiplication or square-root work
+# that the same few keys repeat: a node signs with one key, and every attestation, record and
+# feed head of a peer is verified against that peer's key. A key object is immutable and
+# thread-safe, and ``lru_cache`` never stores a failed (raising) parse. The private cache is
+# small on purpose: it keeps only the keys this process itself signs with, which it already
+# holds as hex strings.
+
+@functools.lru_cache(maxsize=32)
 def _load_private(priv_hex: str) -> ec.EllipticCurvePrivateKey:
     secret = int(priv_hex, 16)
     return ec.derive_private_key(secret, _CURVE)
 
 
+@functools.lru_cache(maxsize=4096)
 def _load_public(pub_hex: str) -> ec.EllipticCurvePublicKey:
     return ec.EllipticCurvePublicKey.from_encoded_point(_CURVE, bytes.fromhex(pub_hex))
 
@@ -159,6 +173,57 @@ def sign(priv_hex: str, message: bytes) -> str:
     return signature.hex()
 
 
+# Verified-signature cache. The same record, attestation or feed head reaches a node several
+# times (via other peers, relays and anti-entropy), and a quorum count re-verifies every
+# attestation it already holds. ECDSA verification is the dearest step, so a *successful*
+# verification is remembered.
+#
+# The key holds everything the verdict depends on: the public key string, the SHA-256 of the
+# message (ECDSA here signs and verifies that digest only) and the signature string. Equal
+# keys therefore mean the same verdict, so a hit can never vouch for a different message,
+# key or signature: a tampered signature or message is a different key and is verified from
+# scratch. Only successes are stored, and only after the full check ran; a failure is never
+# cached, so nothing unverified can count as verified. The cache is a bounded LRU: eviction
+# only costs a repeat verification.
+_VERIFY_CACHE_MAX = 8192
+_verified: "OrderedDict[tuple[str, bytes, str], None]" = OrderedDict()
+_verified_lock = threading.Lock()
+_verify_stats = {"hits": 0, "misses": 0}
+
+
+def _was_verified(key: tuple[str, bytes, str]) -> bool:
+    with _verified_lock:
+        if key in _verified:
+            _verified.move_to_end(key)
+            _verify_stats["hits"] += 1
+            return True
+        _verify_stats["misses"] += 1
+        return False
+
+
+def _remember_verified(key: tuple[str, bytes, str]) -> None:
+    with _verified_lock:
+        _verified[key] = None
+        _verified.move_to_end(key)
+        while len(_verified) > _VERIFY_CACHE_MAX:
+            _verified.popitem(last=False)
+
+
+def verify_cache_info() -> dict[str, int]:
+    """Hit and miss counts, current size and bound of the verified-signature cache."""
+    with _verified_lock:
+        return {**_verify_stats, "size": len(_verified), "maxsize": _VERIFY_CACHE_MAX}
+
+
+def clear_caches() -> None:
+    """Empty the verified-signature and parsed-key caches and reset the counters."""
+    with _verified_lock:
+        _verified.clear()
+        _verify_stats.update(hits=0, misses=0)
+    _load_public.cache_clear()
+    _load_private.cache_clear()
+
+
 def verify(pub_hex: str, message: bytes, signature_hex: str) -> bool:
     """Verify a DER signature hex over ``message`` against a public key.
 
@@ -166,22 +231,30 @@ def verify(pub_hex: str, message: bytes, signature_hex: str) -> bool:
     33-byte compressed point and ``signature_hex`` lowercase hex. Other spellings
     of the same key or signature (upper case, whitespace, uncompressed) return
     False, so one key has exactly one string identity.
+
+    A signature that verified once is remembered (see the cache above), keyed on the public
+    key, the SHA-256 of ``message`` and the signature, so a repeat of the same triple skips
+    the ECDSA check; any other triple is checked in full.
     """
     if not _is_canonical_pub_hex(pub_hex):
         return False
     if not isinstance(signature_hex, str) or _SIG_HEX_RE.fullmatch(signature_hex) is None:
         return False
+    digest = sha256(message)
+    key = (pub_hex, digest, signature_hex)
+    if _was_verified(key):
+        return True
     try:
         pub = _load_public(pub_hex)
-        digest = sha256(message)
         pub.verify(
             bytes.fromhex(signature_hex),
             digest,
             ec.ECDSA(Prehashed(hashes.SHA256())),
         )
-        return True
     except (InvalidSignature, ValueError):
         return False
+    _remember_verified(key)
+    return True
 
 
 # ---------------------------------------------------------------------------
