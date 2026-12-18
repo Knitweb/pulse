@@ -71,3 +71,27 @@ def test_bootstrap_persists_to_json(tmp_path):
     assert len(entries) == 1
     assert entries[0]["relay_url"] == "https://r1.example.com"
     assert isinstance(entries[0]["last_seen_ms"], int)
+
+
+@pytest.mark.property
+def test_bootstrap_sort_is_stable_on_ties():
+    reg = BootstrapRegistry()
+    urls = [f"https://r{i}.example.com" for i in range(3)]
+    for i, url in enumerate(urls):
+        reg.announce(url, f"pub{i}", "EU")
+    for entry in reg._entries:
+        entry["last_seen_ms"] = 5_000  # same region and same time: a full tie
+    assert reg.nearest_relays("EU", n=3) == urls
+
+
+@pytest.mark.property
+def test_bootstrap_loader_drops_non_integer_last_seen(tmp_path):
+    path = tmp_path / "bootstrap.json"
+    path.write_text(json.dumps([
+        {"region": "EU", "relay_url": "https://float.example.com", "pubkey": "p1", "last_seen_ms": 1.5},
+        {"region": "EU", "relay_url": "https://bool.example.com", "pubkey": "p2", "last_seen_ms": True},
+        {"region": "EU", "relay_url": "https://int.example.com", "pubkey": "p3", "last_seen_ms": 7},
+    ]))
+    entries = BootstrapRegistry(path=str(path)).all_entries()
+    assert [e["relay_url"] for e in entries] == ["https://int.example.com"]
+    assert all(type(e["last_seen_ms"]) is int for e in entries)

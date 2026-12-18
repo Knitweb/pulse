@@ -232,6 +232,9 @@ environment variables.
 | `--attestations-required K` | `PULSE_ATTESTATIONS_REQUIRED` | 1 | Independent owners needed to release a reward escrowed in this node's treasury. |
 | `--delegation PATH` | `PULSE_DELEGATION` | none | An owner-signed `node-delegation` (JSON) for the wallet's key. |
 | `--relay URL` (repeatable) | `PULSE_RELAYS` (comma-separated) | none | Mailbox relay base URLs (e.g. `https://5mart.ml`). The node is also reachable through them, next to TCP. |
+| `--bootstrap PATH` | `PULSE_BOOTSTRAP` | none | A signed `bootstrap-registry` record (JSON). Its relays join the pool after the `--relay` URLs. |
+| `--bootstrap-publisher KEY` | `PULSE_BOOTSTRAP_PUBLISHER` | none | The public key the registry must be signed by. Required with `--bootstrap`. |
+| `--region TAG` | `PULSE_REGION` | none | This node's coarse region, `EU` or `EU-NL`. Registry relays in that region are tried first. |
 
 - **Relays.** The relays form a `RelayPool` sharing one random mailbox; the node
   prints its `relay://mailbox@url` address at start.
@@ -240,6 +243,20 @@ environment variables.
   - A relay that fails is tried last for 30 s (`_BACKOFF_S`).
   - A request that arrives through several relays is handled once.
   - One URL works like a single relay.
+- **Bootstrap registry** (`p2p/bootstrap.py`). A `bootstrap-registry` record lists
+  relays, each with an optional region. The publisher signs it like a
+  `node-profile`, and each update names the record it replaces by CID in `prev`.
+  - The daemon accepts the record only if the pinned `--bootstrap-publisher` key
+    signed it; otherwise it does not start. `verify_chain` audits a series of
+    updates.
+  - A region is a continent code with an optional ISO 3166-1 country code: `EU`,
+    `EU-NL`. Nothing finer is accepted. The continent comes first because AF, AN,
+    AS, NA and SA are also country codes.
+  - `order_relays` puts relays in the same country first, then the same continent,
+    then the rest, keeping the publisher's order within each group. The pool dials
+    in that order, so the first fanout goes to the nearest relays, and the node
+    advertises the first one.
+  - A region is self-declared and optional. No code derives it from an IP address.
 - **Witnesses.** With witness keys set, a received Knit stays pending until
   `attestation` messages from a quorum of those keys arrive. It is then
   confirmed and spendable.
