@@ -52,6 +52,8 @@ __all__ = [
     "TCP_PEER_PREFIX",
     "tcp_peer_id",
     "parse_peer_uri",
+    "parse_addr",
+    "parse_peer_address",
 ]
 
 # A frame handler takes one decoded request map and returns the response map.
@@ -159,6 +161,27 @@ def parse_peer_uri(uri: str) -> PeerAddress:
             params["rendezvous"] = base
         return PeerAddress(transport="hp", params=params)
     raise ValueError(f"unknown peer transport scheme: {scheme!r}")
+
+
+def parse_addr(s: str) -> tuple[str, int]:
+    """Split a plain ``HOST:PORT`` string. Raises ``ValueError`` if malformed."""
+    host, _, port = s.rpartition(":")
+    if not host or not port.isdigit():
+        raise ValueError(f"address must be HOST:PORT, got {s!r}")
+    return host, int(port)
+
+
+def parse_peer_address(value: str) -> PeerAddress:
+    """A peer address given as plain ``HOST:PORT`` (tcp) or a peer URI (``tcp://…``, ``relay://…``).
+
+    The one parser every ``--*-peer`` flag and the bootstrap-peers file
+    (:mod:`knitweb.p2p.bootstrap_peers`) share, so a daemon and its offline validator can never
+    silently drift on what counts as a well-formed peer address.
+    """
+    if "://" in value:
+        return parse_peer_uri(value)
+    host, port = parse_addr(value)
+    return PeerAddress(host=host, port=port)
 
 
 @runtime_checkable
