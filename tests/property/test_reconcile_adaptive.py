@@ -123,7 +123,7 @@ def test_synthetic_cids_small_diff_frames_drop(seed):
     a_cids, b_cids = _split_sets(_hex_cid, 4000, 2, seed)
     a, b, frames, _, leaf_cids = _drive(a_cids, b_cids)
     _assert_exact(a, b, a_cids, b_cids)
-    # #69 on main: ~270 frames, ~200 of them over ranges empty on both sides.
+    # #69 on main: ~280 frames, most of them over ranges empty on both sides.
     _, _, old_frames, _, _ = _drive(a_cids, b_cids, _KeyspaceSplit)
     assert frames <= 100
     assert frames * 3 <= old_frames
