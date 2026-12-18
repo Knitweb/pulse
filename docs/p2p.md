@@ -211,8 +211,19 @@ sync, equivocation gossip, PEX, and a two-party Knit (payment) handshake.
     distinct foreign owners the reward is paid out (`"released"`). Browser and
     BT nodes (Ed25519 or P-256 keys) cannot sign work attestations yet.
 
+  - `checkpoint-vote` (finality gadget, `fabric/checkpoint.py`): only on a node
+    with a `gadget`. The checkpoint records the vote needs ride along in
+    `checkpoints`. The status is `"kept"`, `"duplicate"` or `"slashable"`. A
+    conflicting second vote is kept as evidence. With a gadget,
+    `account.finality` is the witness set of the latest finalised checkpoint.
+
   A repeated or re-signed attestation returns `"duplicate"` and counts once.
   How a witness learns of a debit is unchanged (`DebitWitness`).
+- **Slashing evidence** — `gossip_slashing_evidence` sends a `vote-slashing`
+  record (a double or surround vote) as `slashing-evidence`. The receiver
+  re-verifies it from its own bytes before the key is slashed; the reply is
+  `slashing-ack`. Checkpoints, finalisation, witness-set changes and the safety
+  argument are in [`FINALITY.md`](FINALITY.md).
 
 ### Running a node (`pulse node`)
 
