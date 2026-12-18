@@ -740,7 +740,7 @@ class AsyncioP2PNode(BaseNode):
             return self._error("invalid-knit", str(exc))
         try:
             self.checkpoint()  # persist before acknowledging: the payer debits on this reply
-        except OSError as exc:
+        except (OSError, ValueError) as exc:  # a disk error or a store refusal
             self.account.pending.pop(knit.id, None)
             self.account.received_nonces.discard(nonce_key)
             return self._error("persist-failed", str(exc))
@@ -858,7 +858,7 @@ class AsyncioP2PNode(BaseNode):
             status = "confirmed"
             try:
                 self.checkpoint()
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
                 return self._error("persist-failed", str(exc))
         return {"kind": "attestation-ack", "subject": knit_id, "status": status}
 
@@ -882,7 +882,7 @@ class AsyncioP2PNode(BaseNode):
             status = "released"
             try:
                 self.checkpoint()
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
                 return self._error("persist-failed", str(exc))
         return {"kind": "attestation-ack", "subject": cid, "status": status}
 
