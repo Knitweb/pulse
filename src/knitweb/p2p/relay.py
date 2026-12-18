@@ -63,6 +63,7 @@ __all__ = [
     "HttpPoster",
     "ENVELOPE_PEER_KEY",
     "ENVELOPE_ID_PROOF_KEY",
+    "ENVELOPE_ID_SESSION_KEY",
     "RELAY_ENVELOPE_PREFIX",
     "relay_peer_id",
 ]
@@ -99,6 +100,11 @@ ENVELOPE_PEER_KEY = "_relay_peer"
 # keying activates only on the live TCP/direct-stream path. The key still lives in
 # the reserved ``_relay_*`` namespace so it is stripped uniformly on the relay.
 ENVELOPE_ID_PROOF_KEY = "_relay_id_proof"
+
+# Reply-envelope key for peer sessions (#443): the receiver's network public key
+# when the request's full proof opened a session, or "" when its session proof
+# failed. The dialer pops it from the reply. TCP only, like the proof itself.
+ENVELOPE_ID_SESSION_KEY = "_relay_id_session"
 
 # Reputation-key prefix for a relay sender, distinguishing a ``relay://`` mailbox
 # from a TCP ``host:port`` so the two address spaces never collide in the ledger.

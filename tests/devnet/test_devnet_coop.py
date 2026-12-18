@@ -72,14 +72,16 @@ def test_coop_cuts_ecdsa_checks_per_node(tmp_path):
                      + stats.get("share_checks", 0)
                      + 2 * stats.get("evidence_checks", 0)
                      + b["fabric"]["metrics"].get("record_sig_checks", 0))
-        rows.append((name, a["ecdsa"], b["ecdsa"], record_off, record_on))
+        # Public-key work of the process: ECDSA verifications plus ECDH (#443).
+        rows.append((name, a["ecdsa"] + a.get("ecdh", 0), b["ecdsa"] + b.get("ecdh", 0),
+                     record_off, record_on))
 
     def mean(i):
         return sum(r[i] for r in rows) / len(rows)
 
     print(f"\n{NODES} nodes, {total} records; per node, coop off -> on: "
           f"record-path signature checks {mean(3):.0f} -> {mean(4):.0f} "
-          f"({mean(4) / mean(3):.0%}), all ECDSA verifications of the process "
+          f"({mean(4) / mean(3):.0%}), all ECDSA verifications and ECDH of the process "
           f"{mean(1):.0f} -> {mean(2):.0f} ({mean(2) / mean(1):.0%}); "
           f"all records everywhere after {off['seconds']:.0f} s -> {on['seconds']:.0f} s")
     for row in rows:

@@ -1588,7 +1588,7 @@ class AsyncioP2PNode(BaseNode):
         # the receiver keys reputation on our proven node key, not our IP; the
         # proof rides in the stripped _relay_* envelope and never touches the
         # canonical frame bytes.
-        return await self.dialer.dial(peer, self._stamp_id_proof(msg))
+        return await self._dial_with_id(peer, msg)
 
     def _route(self, kind, msg: dict, source_id: "str | None" = None) -> dict:
         """Asyncio routing table: feed sync, Knit handshake, equivocation, attestations, PEX,

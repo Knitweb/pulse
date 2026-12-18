@@ -414,6 +414,38 @@ and penalizes bad frames; `_dispatch` gates banned relay senders via
 `ENVELOPE_PEER_KEY`; `sync_feed` penalizes a `STALE_OR_FORGED_PROOF`;
 `_merge_replica` funnels conflicts through `_consequence_on_conflict`.
 
+### Peer sessions for identity proofs (#443)
+
+Every dial is a new TCP connection, and every request carries an identity proof
+bound to its body (#58, #90). Checking a signed proof costs one ECDSA verification,
+so the cost grows with each request. A peer session reduces this to one ECDSA
+verification per peer:
+
+- **First request.** It carries the signed proof, as before. When the proof
+  verifies, the receiver's `PeerIdentityGate` derives a pairwise key, the ECDH of
+  the two network keys hashed with a tag. It keeps that key for 600 s
+  (`DEFAULT_SESSION_TTL_S`), at most 1024 keys, oldest first out. Its reply carries
+  its network public key under `_relay_id_session`, so the dialer can derive the
+  same key.
+- **Later requests.** The proof carries `mac`, an HMAC-SHA256 under the pairwise
+  key over the same bytes the signature would cover (tag, timestamp, body binding,
+  nonce). Checking it costs no ECDSA.
+- **Same checks as a signed proof.** The binding, the freshness window, the
+  `SeenProofCache` and the canonical key notation (#384) still apply.
+- **Fallback.** A session proof without a live session falls back to the carrier
+  key, and the reply carries `""`. The dialer then drops its key and signs the next
+  proof.
+- **Renewal.** The dialer keeps its key for half the TTL, so its next signed proof
+  renews the receiver's session before it lapses.
+- **What it cannot do.** A session proof only opens a session that already exists,
+  so it never triggers an ECDH. A key is pairwise, so a proof for one receiver
+  fails at any other.
+- **Relay.** On the relay carrier the reply key is stripped, so dials there keep
+  signing every proof.
+
+`crypto.ecdh_info()` counts the ECDH multiplications, and the devnet status
+reports them next to `ecdsa`.
+
 ## Self-healing convergence — anti-entropy (`p2p/anti_entropy.py`)
 
 A live Web is never static: peers crash, partition, and rejoin. The primitives to

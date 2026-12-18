@@ -217,6 +217,8 @@ class DevnetNode:
             },
             # ECDSA verifications of this process (each node is one process): cache misses.
             "ecdsa": crypto.verify_cache_info()["misses"],
+            # ECDH multiplications (peer sessions, #443), the other public-key cost.
+            "ecdh": crypto.ecdh_info()["count"],
             "coop": dict(fabric.coop.stats) if fabric.coop is not None else None,
         }
         for name, provider in STATUS_PROVIDERS.items():

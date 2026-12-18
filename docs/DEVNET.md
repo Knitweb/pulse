@@ -118,7 +118,7 @@ Every scenario is a pytest test marked `devnet` in `tests/devnet/`.
 | `test_relay_failover` | nightly | Each of two relays is killed in turn; relayed payments still arrive |
 | `test_acknowledged_state_survives_a_crash` | nightly (#404, fixed) | A crash right after `knit-finalized` and after an escrowed job, inside the autosave window; then a second knit for the same sender nonce |
 | `test_a_silent_peer_does_not_stall_the_reachable_side` | nightly (#405, fixed) | A blackhole partition of one node while another restarts and a third weaves; then the heal |
-| `test_coop_cuts_ecdsa_checks_per_node` | nightly (#430) | No fault. The same workload (10 nodes, 500 records, one forged) runs with `coop` off and on. It reports the ECDSA checks per node and asserts that every record is everywhere and the forged one nowhere (`docs/COOPERATIVE_VERIFICATION.md`) |
+| `test_coop_cuts_ecdsa_checks_per_node` | nightly (#430) | No fault. The same workload (10 nodes, 500 records, one forged) runs with `coop` off and on. It reports the ECDSA verifications and ECDH multiplications per node (status fields `ecdsa` and `ecdh`) and asserts that every record is everywhere and the forged one nowhere (`docs/COOPERATIVE_VERIFICATION.md`) |
 
 The chaos tests are skipped unless `PULSE_DEVNET_CHAOS=1`. The `devnet-chaos` workflow sets it. It runs nightly, by hand (`workflow_dispatch`), and on pull requests that change the devnet itself. `PULSE_DEVNET_SEED` fixes the fault schedule and `PULSE_DEVNET_ROUNDS` scales the partition and loss rounds.
 

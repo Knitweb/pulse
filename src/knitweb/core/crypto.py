@@ -298,6 +298,7 @@ def clear_caches() -> None:
     with _verified_lock:
         _verified.clear()
         _verify_stats.update(hits=0, misses=0)
+        _ecdh_stats.update(count=0)
     _load_public.cache_clear()
 
 
@@ -332,6 +333,33 @@ def verify(pub_hex: str, message: bytes, signature_hex: str) -> bool:
         return False
     _remember_verified(key)
     return True
+
+
+_ecdh_stats = {"count": 0}
+
+
+def shared_secret(priv_hex: str, pub_hex: str) -> "bytes | None":
+    """ECDH on secp256k1: the 32-byte x-coordinate of ``priv · pub``, or None.
+
+    Only the canonical public-key notation is accepted, as in :func:`verify`. Each call
+    is one scalar multiplication, counted in :func:`ecdh_info`, so a measurement can add
+    it to the ECDSA verifications.
+    """
+    if not _is_canonical_pub_hex(pub_hex):
+        return None
+    try:
+        shared = _load_private(priv_hex).exchange(ec.ECDH(), _load_public(pub_hex))
+    except ValueError:
+        return None
+    with _verified_lock:
+        _ecdh_stats["count"] += 1
+    return shared
+
+
+def ecdh_info() -> dict[str, int]:
+    """How many ECDH multiplications :func:`shared_secret` has done."""
+    with _verified_lock:
+        return dict(_ecdh_stats)
 
 
 # ---------------------------------------------------------------------------

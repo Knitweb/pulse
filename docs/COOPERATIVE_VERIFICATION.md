@@ -360,12 +360,15 @@ per node:
 |---|---|---|
 | record signature checks (incl. batches) | 452 | 186 (41 %) |
 | all ECDSA verifications of the process | 1693 | 1525 (90 %) |
+| the same with peer sessions (#443), ECDH included | 481 | 200 (12 % of 1693) |
 
 No node holds the forged record, and every node holds all 500.
 
-The record path drops to about `r/N + s` (35 %) plus the batches. Most of the process's ECDSA
-work is something else: every fabric request carries a fresh identity proof, which the receiver
-verifies (about 1240 of the 1693). That is the next target.
+The record path drops to about `r/N + s` (35 %) plus the batches. Without peer sessions, most of
+the process's ECDSA work is something else: every fabric request carries a fresh identity proof,
+which the receiver verifies (about 1240 of the 1693). With peer sessions, only the first proof
+from each peer is verified by ECDSA (see `docs/p2p.md`). The process's total then falls with
+the record path: 200 against 481 without coop (42 %), and against 1693 before both.
 
 ## Limits and next steps
 
