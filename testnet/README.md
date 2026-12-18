@@ -9,7 +9,7 @@ not design work.
 | File | What it is |
 |---|---|
 | [`genesis.example.toml`](genesis.example.toml) | Every field a testnet genesis needs, with placeholder values. Tested against the daemon's real `NodeConfig` (`tests/test_testnet_genesis_template.py`) so it cannot silently drift. |
-| [`bootstrap_peers.example.json`](bootstrap_peers.example.json) | The schema a client uses to find initial peers. Validated offline by `tools/check_bootstrap_peers.py` (never resolves or dials an entry). |
+| [`bootstrap_peers.example.json`](bootstrap_peers.example.json) | The schema `pulse node --bootstrap-peers` reads to find initial peers (see "How a node joins" below). Validated offline by `tools/check_bootstrap_peers.py` (never resolves or dials an entry) with the exact same checker the daemon uses. |
 | [`deploy/docker-compose.example.yml`](deploy/docker-compose.example.yml) | A Compose template for one witness daemon. |
 | [`deploy/pulse-node.service.example`](deploy/pulse-node.service.example) | A systemd unit template for the same. |
 | [`LAUNCH_CHECKLIST.md`](LAUNCH_CHECKLIST.md) | The owner decisions that must be made before any of this is deployed for real. |
@@ -36,12 +36,44 @@ owner's root-DID manual, not something this kit re-describes.
 
 ## How a node joins
 
-**There is no `--bootstrap-peer` flag on `pulse node` today.** (An earlier draft of this task
-assumed one; it does not exist in `src/knitweb/app/cli.py` as of this PR — see the PR
-description.) A node reaches the rest of a testnet through the flags that do exist:
+`pulse node --bootstrap-peers FILE` (`PULSE_BOOTSTRAP_PEERS`) reads a bootstrap-peers file —
+exactly `bootstrap_peers.example.json`'s schema — and does the translation an operator used to
+do by hand: every entry whose `roles` include `witness` or `checkpoint` is added to this node's
+`--witness-peer` / `--checkpoint-peer` lists (additively — an explicit `--witness-peer`/
+`--checkpoint-peer` keeps working unchanged, and a peer named by both collapses to one), and
+**every** entry, any role, is also dialed once at start as a peer-exchange seed to grow the
+general peer directory. `FILE` is always a local path — the schema has no signature field, so
+there is nothing to verify a *fetched* list against, and this daemon never fetches one over the
+network; give it a `--bootstrap-peers FILE` you already have on disk. A `witness`-role entry
+also switches on witnessed issuance (`Treasury(witnessed=True)`) and the witness-chase loop,
+exactly as giving the same peer by `--witness-peer` already does.
+
+A few things this flag deliberately does **not** do:
+
+- **It never supplies `--witness KEY` itself.** A `peer_id` in the file is format-checked only
+  (a well-formed public key hex), never authenticated against anything — so it is used only to
+  recognise and skip this node's own entry, never to decide who is a trusted witness. The witness
+  set still decides the genesis checkpoint (`docs/FINALITY.md`, "One witness set per PLS web") and
+  must already be identical, by separate configuration, on every daemon before any of them starts.
+- **It cannot feed a `role: relay` entry into `--relay`.** This kit's `address` field is a bare
+  peer endpoint (`HOST:PORT` or a peer URI); `--relay` needs an http(s) mailbox base URL
+  (`RelayPool`), a different shape entirely. A relay-role entry is still dialed as a
+  peer-exchange seed, same as any other role, but reaching an actual relay pool still needs
+  `--relay URL` or a signed `bootstrap-registry` (below), by hand.
+- **An unreachable entry never blocks or refuses the start.** The peer-exchange dial runs in the
+  background, after the daemon is already listening; a dead entry (normal for a real network) is
+  skipped and logged (`bootstrap peers (FILE): reached R/N (...)`), not fatal. A
+  witness/checkpoint-role entry that never answers is simply retried every epoch tick, same as a
+  dead `--checkpoint-peer` given by flag always was.
+- **It does nothing while `--checkpoints` is off.** Witness/checkpoint-role entries have no flag
+  to feed without checkpoints running; the daemon says so once at start and still uses every
+  entry as a peer-exchange seed.
+
+The node still reaches the rest of a testnet through the flags that already existed:
 
 - **`--witness KEY` (repeatable) / `--witness-quorum N`** — the trusted witness set every node of
-  the web must agree on (`PULSE_WITNESSES`, `PULSE_WITNESS_QUORUM`).
+  the web must agree on (`PULSE_WITNESSES`, `PULSE_WITNESS_QUORUM`). Always explicit, never from
+  `--bootstrap-peers` (above).
 - **`--witness-peer HOST:PORT` (repeatable)** — witness daemons this node asks to confirm a
   received credit or a release claim (`PULSE_WITNESS_PEERS`). Needs `--witness`.
 - **`--checkpoint-peer HOST:PORT` (repeatable)** — peers this node sends checkpoint votes and
@@ -50,15 +82,12 @@ description.) A node reaches the rest of a testnet through the flags that do exi
   a firewall (`PULSE_RELAYS`); **`--bootstrap FILE` / `--bootstrap-publisher KEY`** — a
   *publisher-signed* `bootstrap-registry` record (`src/knitweb/p2p/bootstrap.py`) listing relays a
   node's pool should pick up, ranked by region. This existing "bootstrap" is relay discovery, not
-  the same thing as "initial peers" in the general sense — don't confuse the two.
+  the same thing as "initial peers" in the general sense — don't confuse the two, and don't
+  confuse either with `--bootstrap-peers` (plural) above.
 
-`bootstrap_peers.example.json` is this kit's own answer to "where do I get the `HOST:PORT`
-values above from, as one file I can hand a new operator or an explorer": a flat list of
-`{peer_id, address, roles}` entries. An operator reads it and fills in `--witness` (from every
-entry with role `witness`), `--witness-peer` / `--checkpoint-peer` (from `address`, for roles
-`witness` / `checkpoint`), and feeds `role: relay` entries into `--relay` or a signed
-`bootstrap-registry`. Nothing dials or resolves the file automatically; nothing in this kit does
-either (`tools/check_bootstrap_peers.py` only checks the JSON's shape).
+`tools/check_bootstrap_peers.py` and `pulse node --bootstrap-peers` share one validator
+(`knitweb.p2p.bootstrap_peers.check_bootstrap_peers`), so the offline check and the daemon can
+never silently drift on what counts as a well-formed bootstrap-peers file.
 
 ## `--checkpoints` and the witness set from day one
 

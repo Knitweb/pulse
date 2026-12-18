@@ -601,7 +601,9 @@ class AsyncioP2PNode(BaseNode):
                 self.addrbook.add_new(peer, source=None)
         return addrbook_share_message(self.addrbook)
 
-    async def bootstrap_peers(self, seeds: "list[PeerAddress] | None" = None) -> int:
+    async def bootstrap_peers(
+        self, seeds: "list[PeerAddress] | None" = None, *, reached: "list[PeerAddress] | None" = None
+    ) -> int:
         """Dial seed peers, exchange known peers, and grow the directory.
 
         Re-seeds the directory from the current ``StaticPeerBook`` (so peers added
@@ -612,7 +614,18 @@ class AsyncioP2PNode(BaseNode):
         Routes through the shared :class:`Dialer`, so a ``tcp://`` seed and a
         ``relay://`` seed are dialed over their own carriers with identical frame
         bytes — discovery is carrier-independent. A seed that errors or returns a
-        non-PEX reply is skipped without aborting the whole round.
+        non-PEX reply is skipped without aborting the whole round — including a seed
+        whose transport tag has no carrier registered here (e.g. a ``relay://`` seed
+        on a node started without ``--relay``): :class:`Dialer` raises ``ValueError``
+        for that, caught alongside the carrier-level errors, exactly as
+        :meth:`knitweb.p2p.checkpoint_duty.CheckpointDuty._send` already does for the
+        same reason.
+
+        ``reached``, if given, has every seed that actually answered the round trip
+        appended to it, in dial order — regardless of whether it returned a usable PEX
+        reply. A caller that needs to tell an operator which of several configured
+        bootstrap peers were up (``pulse node --bootstrap-peers``) reads this instead of
+        the ``int`` return, which conflates "no new peer" with "unreachable".
         """
         # Re-seed BOTH the flat directory and the bucketed book from the peerbook
         # (locally-minted addresses -> source=None) so peers typed in after
@@ -626,12 +639,16 @@ class AsyncioP2PNode(BaseNode):
             request = addrbook_share_message(self.addrbook)
             try:
                 reply = await self._roundtrip(seed, request)
-            except (P2PError, WireError, OSError):
-                # An unreachable or misbehaving seed must not sink the bootstrap.
+            except (P2PError, WireError, OSError, ValueError):
+                # An unreachable or misbehaving seed — or one this node simply cannot
+                # dial (no carrier registered for its transport) — must not sink the
+                # bootstrap for every other seed.
                 continue
             # The roundtrip succeeded: this seed is a peer we actually reached, so
             # promote it into the *tried* table (Bitcoin-addrman test-before-evict).
             self.addrbook.mark_tried(seed)
+            if reached is not None:
+                reached.append(seed)
             if reply.get("kind") != PEER_EXCHANGE_KIND:
                 continue
             try:

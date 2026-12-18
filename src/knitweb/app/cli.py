@@ -52,9 +52,10 @@ from ..p2p.checkpoint_duty import CheckpointDuty, genesis_checkpoint
 from ..p2p.fastsync import SnapshotKeeper
 from ..p2p.node import BOND_MARGIN, AsyncioP2PNode, PeerAddress
 from ..p2p.bootstrap import check_region, order_relays, verify_registry
+from ..p2p.bootstrap_peers import BootstrapPeersError, check_bootstrap_peers, peer_address_of
 from ..p2p.owner import did_key, profile_record
 from ..p2p.relay import HttpPoster, RelayPool
-from ..p2p.transport import parse_peer_uri
+from ..p2p.transport import parse_addr, parse_peer_address
 from ..token.bond_policy import BondParams
 from ..token.bootstrap import AllowanceCheck, authorities_from_env, parse_authorities
 from ..token.issuance import ClaimCheck
@@ -81,10 +82,7 @@ def _read_key(key_arg: str) -> str:
 
 
 def _parse_addr(s: str) -> tuple[str, int]:
-    host, _, port = s.rpartition(":")
-    if not host or not port.isdigit():
-        raise ValueError(f"address must be HOST:PORT, got {s!r}")
-    return host, int(port)
+    return parse_addr(s)
 
 
 def _iso_now() -> str:
@@ -494,9 +492,124 @@ def _env_bool(environ, name: str) -> bool | None:
 
 def _checkpoint_peer(value: str) -> PeerAddress:
     """A checkpoint peer: ``HOST:PORT`` or a peer URI (``tcp://…``, ``relay://…``)."""
-    if "://" in value:
-        return parse_peer_uri(value)
-    return PeerAddress(*_parse_addr(value))
+    return parse_peer_address(value)
+
+
+def _dedupe_peers(peers: list[PeerAddress]) -> list[PeerAddress]:
+    """``peers`` with later duplicates (by :meth:`PeerAddress.uri`) dropped, order kept.
+
+    ``CheckpointDuty`` keys its per-peer ack/sent tracking by ``uri()``, so a peer configured
+    twice (e.g. once by ``--checkpoint-peer`` and once by ``--bootstrap-peers``) must collapse
+    to one entry rather than being dialed and tracked twice.
+    """
+    seen: set[str] = set()
+    out = []
+    for peer in peers:
+        uri = peer.uri()
+        if uri not in seen:
+            seen.add(uri)
+            out.append(peer)
+    return out
+
+
+def _load_bootstrap_peers_file(path: str) -> dict:
+    """Read and schema-validate a bootstrap-peers file (``testnet/bootstrap_peers.example.json``).
+
+    File paths only — the schema (``tools/check_bootstrap_peers.py``) has no signature field,
+    so there is nothing to verify a fetched URL against (contrast
+    ``NodeConfig.bootstrap``/``verify_registry``, a *different*, signed record type). Raises
+    ``ValueError`` with a clear message on a bad URL, an unreadable file, invalid JSON, or a
+    file that fails the schema check — never a raw traceback.
+    """
+    if path.startswith(("http://", "https://")):
+        raise ValueError(
+            f"--bootstrap-peers is a local file path, not a URL ({path!r}): the bootstrap-peers "
+            "schema has no signature field to verify a fetched list against, so this daemon "
+            "never fetches one over the network"
+        )
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except OSError as exc:
+        raise ValueError(f"{path}: cannot read bootstrap peers file: {exc}") from None
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{path}: not valid JSON: {exc}") from None
+    try:
+        check_bootstrap_peers(data)
+    except BootstrapPeersError as exc:
+        raise ValueError(f"{path}: invalid bootstrap-peers file: {exc}") from None
+    return data
+
+
+def _resolve_bootstrap_peers(
+    config: "NodeConfig", node: AccountNode
+) -> tuple[list[PeerAddress], list[PeerAddress], list[PeerAddress], list[str]]:
+    """``config.bootstrap_peers_file``'s entries, split for :func:`run_node`.
+
+    Returns ``(checkpoint_peers, witness_peers, pex_seeds, notes)`` — the first three already
+    dialable :class:`PeerAddress` lists, ``notes`` lines to print once at start. ``()`` empty
+    lists and no notes when ``bootstrap_peers_file`` is unset.
+
+    Every entry's address feeds ``pex_seeds`` (a one-shot peer-exchange dial, any role,
+    including ``relay`` — this daemon has no way to turn a bare peer address into the http(s)
+    mailbox URL ``--relay``/``RelayPool`` need, so a relay-role entry is a PEX seed only).
+    An entry whose ``roles`` include ``witness`` or ``checkpoint`` also feeds the matching list,
+    but only while ``config.checkpoints`` is on — with it off there is nothing for those roles to
+    do, so they are skipped (with a note), not an error: a shared testnet-wide file must not
+    refuse to start a plain observer. An entry naming this node's own ``peer_id`` is dropped
+    everywhere a node never dials itself. A ``peer_id`` is format-checked only (never signed, the
+    schema has no signature field) — used here for self-exclusion and nothing more; it is never
+    folded into ``config.witnesses``, which stays the operator's own, explicit, out-of-band
+    decision (the witness set decides the genesis checkpoint — every daemon of the web must
+    already agree on it before any of them starts).
+    """
+    if config.bootstrap_peers_file is None:
+        return [], [], [], []
+    data = _load_bootstrap_peers_file(config.bootstrap_peers_file)
+    if data["network"] != node.network:
+        raise ValueError(
+            f"{config.bootstrap_peers_file}: network {data['network']} does not match this "
+            f"wallet's network {node.network}"
+        )
+    checkpoint_peers: list[PeerAddress] = []
+    witness_peers: list[PeerAddress] = []
+    pex_seeds: list[PeerAddress] = []
+    skipped_roles = False
+    for entry in data["peers"]:
+        if entry["peer_id"] == node.pub:
+            continue
+        addr = peer_address_of(entry)
+        pex_seeds.append(addr)
+        roles = entry["roles"]
+        if config.checkpoints:
+            if "checkpoint" in roles:
+                checkpoint_peers.append(addr)
+            if "witness" in roles:
+                witness_peers.append(addr)
+        elif "checkpoint" in roles or "witness" in roles:
+            skipped_roles = True
+    notes = []
+    if skipped_roles:
+        notes.append(
+            f"  bootstrap peers: {config.bootstrap_peers_file} lists witness/checkpoint peers, "
+            "but --checkpoints is off here, so they are used only for general peer discovery"
+        )
+    return checkpoint_peers, witness_peers, pex_seeds, notes
+
+
+async def _bootstrap_dial(p2p: AsyncioP2PNode, seeds: list[PeerAddress], source: str) -> None:
+    """Dial ``seeds`` once for peer exchange, in the background, and report what was reached.
+
+    Runs after the daemon already listens and is marked ready, so an unreachable entry in a
+    bootstrap-peers file — normal for a real network — can never delay or block startup.
+    ``AsyncioP2PNode.bootstrap_peers`` already skips a seed that errors or times out without
+    aborting the round; this only adds the operator-facing log line.
+    """
+    reached: list[PeerAddress] = []
+    learned = await p2p.bootstrap_peers(seeds, reached=reached)
+    where = ", ".join(p.uri() for p in reached) if reached else "none"
+    print(f"  bootstrap peers ({source}): reached {len(reached)}/{len(seeds)} ({where}), "
+          f"learned {learned} more peer(s) for the directory")
 
 
 def _env_int(environ, name: str) -> int | None:
@@ -677,6 +790,25 @@ class NodeConfig:
       default 60000) is the epoch length. ``checkpoint_peers`` (``--checkpoint-peer``,
       ``PULSE_CHECKPOINT_PEERS`` comma-separated; ``HOST:PORT`` or a peer URI) receive this
       daemon's votes and slashing evidence. A daemon whose wallet key is a witness votes.
+    * ``bootstrap_peers_file`` (``--bootstrap-peers``, ``PULSE_BOOTSTRAP_PEERS``): a local file
+      path (never a URL — the schema has no signature field to check a fetched one against) to
+      a bootstrap-peers file (``testnet/bootstrap_peers.example.json``'s schema, checked by
+      ``knitweb.p2p.bootstrap_peers.check_bootstrap_peers``). ``run_node`` folds every entry
+      whose ``roles`` include ``witness`` or ``checkpoint`` into ``witness_peers`` /
+      ``checkpoint_peers`` respectively (after dropping this node's own ``peer_id``, if the file
+      lists it — ``peer_id`` is format-checked only, never authenticated, so it is trusted for
+      self-exclusion and as a dial target and nothing more), **additive** to ``--witness-peer``/
+      ``--checkpoint-peer`` already given; a peer named by both collapses to one (``pulse node``
+      has no general ``--peer`` flag to be additive with). With ``checkpoints`` off, a file with
+      witness/checkpoint entries is still accepted — it just has nothing to add there, and the
+      daemon says so once at start. Every address in the file (any role, including ``relay``,
+      which this daemon cannot turn into a ``--relay`` mailbox URL) is also used as a one-shot
+      peer-exchange seed at start, to grow the general peer directory (``AsyncioP2PNode.
+      bootstrap_peers``); an unreachable entry there is skipped, never fatal, and never blocks
+      startup — this still needs the witness **keys** themselves from ``--witness`` (never from
+      the file: the witness set decides the genesis checkpoint, and must already be the same on
+      every daemon before any of them starts). A ``witness``-role entry turns on witnessed
+      issuance (``Treasury(witnessed=True)``) exactly as an explicit ``--witness-peer`` does.
     * ``coop`` (``--coop``, ``PULSE_COOP``; default off, needs ``checkpoints``): verify records
       cooperatively (``docs/COOPERATIVE_VERIFICATION.md``) over the witness keys, with
       ``coop_replication`` (``--coop-replication``, ``PULSE_COOP_REPLICATION``; default 3),
@@ -728,6 +860,7 @@ class NodeConfig:
     epoch_ms: int | None = None
     checkpoint_genesis_ms: int | None = None
     checkpoint_peers: tuple[str, ...] = ()
+    bootstrap_peers_file: str | None = None
     coop: bool = False
     coop_replication: int | None = None
     coop_quorum: int | None = None
@@ -794,6 +927,18 @@ class NodeConfig:
         self.coop_config()  # checks the cooperative verification settings
         self._check_bonds()
         self._check_snapshots()
+        self._check_bootstrap_peers_file()
+
+    def _check_bootstrap_peers_file(self) -> None:
+        """Format-check ``bootstrap_peers_file`` eagerly, so a bad file fails at start, not later.
+
+        This only checks the file parses and matches the schema (:func:`_load_bootstrap_peers_file`).
+        Which of its entries actually apply (self-exclusion, the network id, the role split into
+        witness/checkpoint peers) needs the loaded wallet's network and key, which are not known
+        yet here — that merge happens once in :func:`run_node`.
+        """
+        if self.bootstrap_peers_file is not None:
+            _load_bootstrap_peers_file(self.bootstrap_peers_file)
 
     def activation_table(self, network: int) -> Activation:
         """The activation table in force for ``network``: the release's, then this config's."""
@@ -820,8 +965,10 @@ class NodeConfig:
             raise ValueError("fast_sync must be a bool")
         if (n or self.fast_sync) and not self.checkpoints:
             raise ValueError("state snapshots and fast sync need --checkpoints")
-        if self.fast_sync and not self.checkpoint_peers:
-            raise ValueError("fast sync needs checkpoint peers (--checkpoint-peer)")
+        if self.fast_sync and not (self.checkpoint_peers or self.bootstrap_peers_file):
+            raise ValueError(
+                "fast sync needs checkpoint peers (--checkpoint-peer or --bootstrap-peers)"
+            )
 
     def _check_allowance(self) -> None:
         cap, sunset = self.allowance_cap, self.allowance_sunset_epoch
@@ -853,9 +1000,9 @@ class NodeConfig:
         if self.witness_peers and not self.checkpoints:
             raise ValueError("witnessed issuance needs --checkpoints: attester bonds are "
                              "released at finalised epochs")
-        if self.lock_bond and not self.witness_peers:
+        if self.lock_bond and not (self.witness_peers or self.bootstrap_peers_file):
             raise ValueError("a bond (--lock-bond) is locked with the witness peers "
-                             "(--witness-peer)")
+                             "(--witness-peer or --bootstrap-peers)")
         if 0 < self.lock_bond < self.attester_bond:
             raise ValueError("--lock-bond is below the web's --attester-bond")
         self._check_dynamic_bond()
@@ -972,6 +1119,7 @@ class NodeConfig:
                 u.strip() for u in environ.get("PULSE_CHECKPOINT_PEERS", "").split(",")
                 if u.strip()
             ),
+            "bootstrap_peers_file": environ.get("PULSE_BOOTSTRAP_PEERS") or None,
             "coop": _env_bool(environ, "PULSE_COOP"),
             "coop_replication": _env_int(environ, "PULSE_COOP_REPLICATION"),
             "coop_quorum": _env_int(environ, "PULSE_COOP_QUORUM"),
@@ -1137,6 +1285,17 @@ async def run_node(
     config = NodeConfig.from_env() if config is None else config
     relay_urls = config.relay_urls()  # a bad bootstrap registry stops the start here
     node = store.load_node(path)
+    (bootstrap_checkpoint_peers, bootstrap_witness_peers, bootstrap_pex_seeds,
+     bootstrap_notes) = _resolve_bootstrap_peers(config, node)
+    effective_witness_peers = _dedupe_peers(
+        [_checkpoint_peer(peer) for peer in config.witness_peers] + bootstrap_witness_peers
+    )
+    effective_checkpoint_peers = _dedupe_peers(
+        [_checkpoint_peer(peer) for peer in config.checkpoint_peers] + bootstrap_checkpoint_peers
+    )
+    if effective_witness_peers and not config.witnesses:
+        raise ValueError("witness peers (from --witness-peer or --bootstrap-peers) need the "
+                          "witness keys (--witness)")
     node.finality = config.finality()
     activation = config.activation_table(node.network)   # the release's table, then the config's
     problems = activation.problems(checkpoints=config.checkpoints,
@@ -1149,7 +1308,7 @@ async def run_node(
         attestations_required=config.attestations_required,
         committee_size=config.attester_committee,
         attester_fee_bps=config.attester_fee_bps,
-        witnessed=bool(config.witness_peers),
+        witnessed=bool(effective_witness_peers),
     )
     gadget = None
     if config.checkpoints:
@@ -1170,7 +1329,7 @@ async def run_node(
     if activation.configured:   # protocol v2 (KIP-0002): low-s at ingest, witnessed issuance
         p2p.activation = activation
         treasury.witnessed_when = p2p.protocol_v2_active
-    p2p.checkpoint_peers = [_checkpoint_peer(peer) for peer in config.checkpoint_peers]
+    p2p.checkpoint_peers = effective_checkpoint_peers
     if config.snapshot_every:
         p2p.snapshots = SnapshotKeeper(_snapshots_path(path), every=config.snapshot_every)
         p2p.snapshots.load()
@@ -1181,9 +1340,9 @@ async def run_node(
                                 committee=config.witnesses)   # the beacon of #431
     p2p.personhood_scope = config.personhood_scope
     p2p.personhood_verifiers = frozenset(config.personhood_verifiers)
-    p2p.witness_peers = [_checkpoint_peer(peer) for peer in config.witness_peers]
+    p2p.witness_peers = effective_witness_peers
     is_witness = node.pub in config.witnesses
-    if config.witness_peers or is_witness or p2p.activation is not None:
+    if effective_witness_peers or is_witness or p2p.activation is not None:
         # witnessed issuance counts bonded attesters only
         p2p.bonds = BondView(node.network, min_bond=config.attester_bond)
         p2p.bond_amount, p2p.bond_epochs = config.lock_bond, config.bond_epochs
@@ -1193,7 +1352,7 @@ async def run_node(
                 dynamic, epoch_of_ms=lambda ms: (ms - config.checkpoint_genesis_ms)
                 // config.epoch_length_ms)
         p2p.restore_bond_state(store.load_bond_state(_bonds_path(path)) or {})
-        if config.witness_peers:
+        if effective_witness_peers:
             treasury.bonded = p2p.bonded
         elif p2p.activation is not None:   # only from the activation epoch on
             treasury.bonded = lambda pub: not treasury.witnessed or p2p.bonded(pub)
@@ -1240,6 +1399,8 @@ async def run_node(
         treasury.draw_committee(cid, p2p.owner_of)
     await p2p.start()
     print(f"knitweb node {node.address} listening on {p2p.host}:{p2p.port}")
+    for note in bootstrap_notes:
+        print(note)
     relays = None
     if relay_urls:
         relays = RelayPool.from_urls(relay_urls, poster=relay_poster)
@@ -1298,6 +1459,12 @@ async def run_node(
     chaser = (asyncio.create_task(_chase_loop(p2p, stop, witness_poll_s))
               if p2p.witness_peers else None)
     epochs = asyncio.create_task(duty.run(stop)) if duty is not None else None
+    # Run after the daemon is already listening, ready, and serving: a bootstrap-peers file is
+    # for a real network, where some entries are routinely unreachable, and the daemon must
+    # never delay (or refuse) its own start waiting on them.
+    bootstrapper = (asyncio.create_task(
+        _bootstrap_dial(p2p, bootstrap_pex_seeds, config.bootstrap_peers_file)
+    ) if bootstrap_pex_seeds else None)
     try:
         await stop.wait()
     finally:
@@ -1306,6 +1473,8 @@ async def run_node(
             chaser.cancel()
         if epochs is not None:
             epochs.cancel()
+        if bootstrapper is not None:
+            bootstrapper.cancel()
         _save_state(node, path, p2p)  # final snapshot on clean shutdown
         await p2p.stop()
         if relays is not None:
@@ -1544,6 +1713,12 @@ def _build_parser() -> argparse.ArgumentParser:
     n.add_argument("--checkpoint-peer", action="append", default=None,
                    help="HOST:PORT or peer URI that receives checkpoint votes and slashing "
                         "evidence (repeatable; env PULSE_CHECKPOINT_PEERS)")
+    n.add_argument("--bootstrap-peers", default=None, metavar="FILE",
+                   help="local JSON file of {peer_id, address, roles} entries "
+                        "(testnet/bootstrap_peers.example.json's schema; never a URL) this node "
+                        "dials at start; witness/checkpoint-role entries are added to "
+                        "--witness-peer/--checkpoint-peer (needs --checkpoints), every entry is "
+                        "also a one-shot peer-discovery seed (env PULSE_BOOTSTRAP_PEERS)")
     n.add_argument("--coop", action="store_true", default=None,
                    help="verify records cooperatively over the witness keys; needs "
                         "--checkpoints (default off; env PULSE_COOP)")
@@ -1719,6 +1894,7 @@ def main(argv: list[str] | None = None) -> int:
                 epoch_ms=args.epoch_ms,
                 checkpoint_genesis_ms=args.checkpoint_genesis_ms,
                 checkpoint_peers=tuple(args.checkpoint_peer) if args.checkpoint_peer else None,
+                bootstrap_peers_file=args.bootstrap_peers,
                 coop=args.coop,
                 coop_replication=args.coop_replication,
                 coop_quorum=args.coop_quorum,
