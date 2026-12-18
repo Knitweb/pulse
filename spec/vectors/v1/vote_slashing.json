@@ -1,0 +1,1425 @@
+{
+ "version": 1,
+ "suite": "vote_slashing",
+ "note": "Evidence that a witness signed two slashable records: double vote, surround vote, double debit. False work and false attestation need re-execution and are not in v1 except for the refusal without it.",
+ "cases": [
+  {
+   "id": "vote_slashing/slashable_offence/double-vote",
+   "op": "slashable_offence",
+   "a": {
+    "kind": "checkpoint-vote",
+    "network": 1,
+    "source": {
+     "epoch": 2,
+     "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+    },
+    "target": {
+     "epoch": 3,
+     "cid": "bafyreicoxb7bz3dmuuglfoqfzrhvu5aceia4v3ov3ok4xcyfub4ybqe5lm"
+    },
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "b": {
+    "kind": "checkpoint-vote",
+    "network": 1,
+    "source": {
+     "epoch": 2,
+     "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+    },
+    "target": {
+     "epoch": 3,
+     "cid": "bafyreihc2rea45kmayhl3mskkbxwwl5hp4zfusoutzqe6pzu5chkvahhmm"
+    },
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "offence": "double-vote",
+   "expect": "accept"
+  },
+  {
+   "id": "vote_slashing/slashable_offence/double-vote-other-sources",
+   "op": "slashable_offence",
+   "a": {
+    "kind": "checkpoint-vote",
+    "network": 1,
+    "source": {
+     "epoch": 1,
+     "cid": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi"
+    },
+    "target": {
+     "epoch": 3,
+     "cid": "bafyreicoxb7bz3dmuuglfoqfzrhvu5aceia4v3ov3ok4xcyfub4ybqe5lm"
+    },
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "b": {
+    "kind": "checkpoint-vote",
+    "network": 1,
+    "source": {
+     "epoch": 2,
+     "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+    },
+    "target": {
+     "epoch": 3,
+     "cid": "bafyreihc2rea45kmayhl3mskkbxwwl5hp4zfusoutzqe6pzu5chkvahhmm"
+    },
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "offence": "double-vote",
+   "expect": "accept"
+  },
+  {
+   "id": "vote_slashing/slashable_offence/surround-vote",
+   "op": "slashable_offence",
+   "a": {
+    "kind": "checkpoint-vote",
+    "network": 1,
+    "source": {
+     "epoch": 0,
+     "cid": "bafyreic7fpfvpvwhpapojxenv3y7534eprqcwqpfumqnday3ltjhhqyfhy"
+    },
+    "target": {
+     "epoch": 4,
+     "cid": "bafyreib2aeuviywahfzf6yp2xxw23x3gz5wgkyjey6jpge5f5yaoxg6mti"
+    },
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "b": {
+    "kind": "checkpoint-vote",
+    "network": 1,
+    "source": {
+     "epoch": 1,
+     "cid": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi"
+    },
+    "target": {
+     "epoch": 3,
+     "cid": "bafyreicoxb7bz3dmuuglfoqfzrhvu5aceia4v3ov3ok4xcyfub4ybqe5lm"
+    },
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "offence": "surround-vote",
+   "expect": "accept"
+  },
+  {
+   "id": "vote_slashing/slashable_offence/surround-vote-reversed",
+   "op": "slashable_offence",
+   "a": {
+    "kind": "checkpoint-vote",
+    "network": 1,
+    "source": {
+     "epoch": 1,
+     "cid": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi"
+    },
+    "target": {
+     "epoch": 3,
+     "cid": "bafyreicoxb7bz3dmuuglfoqfzrhvu5aceia4v3ov3ok4xcyfub4ybqe5lm"
+    },
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "b": {
+    "kind": "checkpoint-vote",
+    "network": 1,
+    "source": {
+     "epoch": 0,
+     "cid": "bafyreic7fpfvpvwhpapojxenv3y7534eprqcwqpfumqnday3ltjhhqyfhy"
+    },
+    "target": {
+     "epoch": 4,
+     "cid": "bafyreib2aeuviywahfzf6yp2xxw23x3gz5wgkyjey6jpge5f5yaoxg6mti"
+    },
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "offence": "surround-vote",
+   "expect": "accept"
+  },
+  {
+   "id": "vote_slashing/slashable_offence/identical-votes",
+   "op": "slashable_offence",
+   "a": {
+    "kind": "checkpoint-vote",
+    "network": 1,
+    "source": {
+     "epoch": 2,
+     "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+    },
+    "target": {
+     "epoch": 3,
+     "cid": "bafyreicoxb7bz3dmuuglfoqfzrhvu5aceia4v3ov3ok4xcyfub4ybqe5lm"
+    },
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "b": {
+    "kind": "checkpoint-vote",
+    "network": 1,
+    "source": {
+     "epoch": 2,
+     "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+    },
+    "target": {
+     "epoch": 3,
+     "cid": "bafyreicoxb7bz3dmuuglfoqfzrhvu5aceia4v3ov3ok4xcyfub4ybqe5lm"
+    },
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "offence": null,
+   "expect": "reject"
+  },
+  {
+   "id": "vote_slashing/slashable_offence/different-witness",
+   "op": "slashable_offence",
+   "a": {
+    "kind": "checkpoint-vote",
+    "network": 1,
+    "source": {
+     "epoch": 2,
+     "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+    },
+    "target": {
+     "epoch": 3,
+     "cid": "bafyreicoxb7bz3dmuuglfoqfzrhvu5aceia4v3ov3ok4xcyfub4ybqe5lm"
+    },
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "b": {
+    "kind": "checkpoint-vote",
+    "network": 1,
+    "source": {
+     "epoch": 2,
+     "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+    },
+    "target": {
+     "epoch": 3,
+     "cid": "bafyreihc2rea45kmayhl3mskkbxwwl5hp4zfusoutzqe6pzu5chkvahhmm"
+    },
+    "witness": "pls1adordwzp2bk5rvicp45qigeymp4u4xpj6a"
+   },
+   "offence": null,
+   "expect": "reject"
+  },
+  {
+   "id": "vote_slashing/slashable_offence/different-network",
+   "op": "slashable_offence",
+   "a": {
+    "kind": "checkpoint-vote",
+    "network": 1,
+    "source": {
+     "epoch": 2,
+     "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+    },
+    "target": {
+     "epoch": 3,
+     "cid": "bafyreicoxb7bz3dmuuglfoqfzrhvu5aceia4v3ov3ok4xcyfub4ybqe5lm"
+    },
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "b": {
+    "kind": "checkpoint-vote",
+    "network": 2,
+    "source": {
+     "epoch": 2,
+     "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+    },
+    "target": {
+     "epoch": 3,
+     "cid": "bafyreihc2rea45kmayhl3mskkbxwwl5hp4zfusoutzqe6pzu5chkvahhmm"
+    },
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "offence": null,
+   "expect": "reject"
+  },
+  {
+   "id": "vote_slashing/slashable_offence/disjoint-epochs",
+   "op": "slashable_offence",
+   "a": {
+    "kind": "checkpoint-vote",
+    "network": 1,
+    "source": {
+     "epoch": 0,
+     "cid": "bafyreic7fpfvpvwhpapojxenv3y7534eprqcwqpfumqnday3ltjhhqyfhy"
+    },
+    "target": {
+     "epoch": 1,
+     "cid": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi"
+    },
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "b": {
+    "kind": "checkpoint-vote",
+    "network": 1,
+    "source": {
+     "epoch": 2,
+     "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+    },
+    "target": {
+     "epoch": 3,
+     "cid": "bafyreicoxb7bz3dmuuglfoqfzrhvu5aceia4v3ov3ok4xcyfub4ybqe5lm"
+    },
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "offence": null,
+   "expect": "reject"
+  },
+  {
+   "id": "vote_slashing/slashable_offence/chained-votes",
+   "op": "slashable_offence",
+   "a": {
+    "kind": "checkpoint-vote",
+    "network": 1,
+    "source": {
+     "epoch": 1,
+     "cid": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi"
+    },
+    "target": {
+     "epoch": 2,
+     "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+    },
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "b": {
+    "kind": "checkpoint-vote",
+    "network": 1,
+    "source": {
+     "epoch": 2,
+     "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+    },
+    "target": {
+     "epoch": 3,
+     "cid": "bafyreicoxb7bz3dmuuglfoqfzrhvu5aceia4v3ov3ok4xcyfub4ybqe5lm"
+    },
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "offence": null,
+   "expect": "reject"
+  },
+  {
+   "id": "vote_slashing/slashable_offence/same-source-later-target",
+   "op": "slashable_offence",
+   "a": {
+    "kind": "checkpoint-vote",
+    "network": 1,
+    "source": {
+     "epoch": 1,
+     "cid": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi"
+    },
+    "target": {
+     "epoch": 2,
+     "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+    },
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "b": {
+    "kind": "checkpoint-vote",
+    "network": 1,
+    "source": {
+     "epoch": 1,
+     "cid": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi"
+    },
+    "target": {
+     "epoch": 3,
+     "cid": "bafyreicoxb7bz3dmuuglfoqfzrhvu5aceia4v3ov3ok4xcyfub4ybqe5lm"
+    },
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "offence": null,
+   "expect": "reject"
+  },
+  {
+   "id": "vote_slashing/slashable_offence/same-target-later-source-is-double",
+   "op": "slashable_offence",
+   "a": {
+    "kind": "checkpoint-vote",
+    "network": 1,
+    "source": {
+     "epoch": 1,
+     "cid": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi"
+    },
+    "target": {
+     "epoch": 3,
+     "cid": "bafyreicoxb7bz3dmuuglfoqfzrhvu5aceia4v3ov3ok4xcyfub4ybqe5lm"
+    },
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "b": {
+    "kind": "checkpoint-vote",
+    "network": 1,
+    "source": {
+     "epoch": 2,
+     "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+    },
+    "target": {
+     "epoch": 3,
+     "cid": "bafyreicoxb7bz3dmuuglfoqfzrhvu5aceia4v3ov3ok4xcyfub4ybqe5lm"
+    },
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "offence": "double-vote",
+   "expect": "accept"
+  },
+  {
+   "id": "vote_slashing/slashable_offence/equal-span-edges-not-strict",
+   "op": "slashable_offence",
+   "a": {
+    "kind": "checkpoint-vote",
+    "network": 1,
+    "source": {
+     "epoch": 1,
+     "cid": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi"
+    },
+    "target": {
+     "epoch": 4,
+     "cid": "bafyreib2aeuviywahfzf6yp2xxw23x3gz5wgkyjey6jpge5f5yaoxg6mti"
+    },
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "b": {
+    "kind": "checkpoint-vote",
+    "network": 1,
+    "source": {
+     "epoch": 1,
+     "cid": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi"
+    },
+    "target": {
+     "epoch": 3,
+     "cid": "bafyreicoxb7bz3dmuuglfoqfzrhvu5aceia4v3ov3ok4xcyfub4ybqe5lm"
+    },
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "offence": null,
+   "expect": "reject"
+  },
+  {
+   "id": "vote_slashing/slashable_offence/malformed-vote",
+   "op": "slashable_offence",
+   "a": {
+    "kind": "checkpoint-vote",
+    "network": 1,
+    "source": {
+     "epoch": 2,
+     "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+    },
+    "target": {
+     "epoch": 3,
+     "cid": "bafyreicoxb7bz3dmuuglfoqfzrhvu5aceia4v3ov3ok4xcyfub4ybqe5lm"
+    },
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4",
+    "extra": 1
+   },
+   "b": {
+    "kind": "checkpoint-vote",
+    "network": 1,
+    "source": {
+     "epoch": 2,
+     "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+    },
+    "target": {
+     "epoch": 3,
+     "cid": "bafyreihc2rea45kmayhl3mskkbxwwl5hp4zfusoutzqe6pzu5chkvahhmm"
+    },
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "offence": null,
+   "expect": "reject"
+  },
+  {
+   "id": "vote_slashing/slashable_offence/double-debit",
+   "op": "slashable_offence",
+   "a": {
+    "kind": "knit-debit",
+    "knit": "bk1",
+    "from": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+    "network": 1,
+    "from_nonce": 7,
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "b": {
+    "kind": "knit-debit",
+    "knit": "bk2",
+    "from": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+    "network": 1,
+    "from_nonce": 7,
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "offence": "double-debit",
+   "expect": "accept"
+  },
+  {
+   "id": "vote_slashing/slashable_offence/same-knit-twice",
+   "op": "slashable_offence",
+   "a": {
+    "kind": "knit-debit",
+    "knit": "bk1",
+    "from": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+    "network": 1,
+    "from_nonce": 7,
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "b": {
+    "kind": "knit-debit",
+    "knit": "bk1",
+    "from": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+    "network": 1,
+    "from_nonce": 7,
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "offence": null,
+   "expect": "reject"
+  },
+  {
+   "id": "vote_slashing/slashable_offence/debit-other-nonce",
+   "op": "slashable_offence",
+   "a": {
+    "kind": "knit-debit",
+    "knit": "bk1",
+    "from": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+    "network": 1,
+    "from_nonce": 7,
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "b": {
+    "kind": "knit-debit",
+    "knit": "bk2",
+    "from": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+    "network": 1,
+    "from_nonce": 8,
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "offence": null,
+   "expect": "reject"
+  },
+  {
+   "id": "vote_slashing/slashable_offence/debit-other-witness",
+   "op": "slashable_offence",
+   "a": {
+    "kind": "knit-debit",
+    "knit": "bk1",
+    "from": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+    "network": 1,
+    "from_nonce": 7,
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "b": {
+    "kind": "knit-debit",
+    "knit": "bk2",
+    "from": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+    "network": 1,
+    "from_nonce": 7,
+    "witness": "pls1adordwzp2bk5rvicp45qigeymp4u4xpj6a"
+   },
+   "offence": null,
+   "expect": "reject"
+  },
+  {
+   "id": "vote_slashing/slashable_offence/debit-other-network",
+   "op": "slashable_offence",
+   "a": {
+    "kind": "knit-debit",
+    "knit": "bk1",
+    "from": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+    "network": 1,
+    "from_nonce": 7,
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "b": {
+    "kind": "knit-debit",
+    "knit": "bk2",
+    "from": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+    "network": 2,
+    "from_nonce": 7,
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "offence": null,
+   "expect": "reject"
+  },
+  {
+   "id": "vote_slashing/slashable_offence/debit-other-sender",
+   "op": "slashable_offence",
+   "a": {
+    "kind": "knit-debit",
+    "knit": "bk1",
+    "from": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+    "network": 1,
+    "from_nonce": 7,
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "b": {
+    "kind": "knit-debit",
+    "knit": "bk2",
+    "from": "02b5a080a567f46bece44decf96cd70a2076645edbff0c9f19ff261c70c0fc1226",
+    "network": 1,
+    "from_nonce": 7,
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "offence": null,
+   "expect": "reject"
+  },
+  {
+   "id": "vote_slashing/slashable_offence/vote-and-debit",
+   "op": "slashable_offence",
+   "a": {
+    "kind": "checkpoint-vote",
+    "network": 1,
+    "source": {
+     "epoch": 2,
+     "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+    },
+    "target": {
+     "epoch": 3,
+     "cid": "bafyreicoxb7bz3dmuuglfoqfzrhvu5aceia4v3ov3ok4xcyfub4ybqe5lm"
+    },
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "b": {
+    "kind": "knit-debit",
+    "knit": "bk1",
+    "from": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+    "network": 1,
+    "from_nonce": 7,
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "offence": null,
+   "expect": "reject"
+  },
+  {
+   "id": "vote_slashing/slashable_offence/malformed-debit",
+   "op": "slashable_offence",
+   "a": {
+    "kind": "knit-debit",
+    "knit": "bk1",
+    "from": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+    "network": 1,
+    "from_nonce": 7,
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4",
+    "nonce": 1
+   },
+   "b": {
+    "kind": "knit-debit",
+    "knit": "bk2",
+    "from": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+    "network": 1,
+    "from_nonce": 7,
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "offence": null,
+   "expect": "reject"
+  },
+  {
+   "id": "vote_slashing/slashable_offence/negative-nonce-debit",
+   "op": "slashable_offence",
+   "a": {
+    "kind": "knit-debit",
+    "knit": "bk1",
+    "from": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+    "network": 1,
+    "from_nonce": -1,
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "b": {
+    "kind": "knit-debit",
+    "knit": "bk2",
+    "from": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+    "network": 1,
+    "from_nonce": -1,
+    "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+   },
+   "offence": null,
+   "expect": "reject"
+  },
+  {
+   "id": "vote_slashing/vote_slashing/double-vote",
+   "op": "vote_slashing",
+   "record": {
+    "kind": "vote-slashing",
+    "offence": "double-vote",
+    "author_pub": "02b5a080a567f46bece44decf96cd70a2076645edbff0c9f19ff261c70c0fc1226",
+    "vote_a": {
+     "record": {
+      "kind": "checkpoint-vote",
+      "network": 1,
+      "source": {
+       "epoch": 2,
+       "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+      },
+      "target": {
+       "epoch": 3,
+       "cid": "bafyreihc2rea45kmayhl3mskkbxwwl5hp4zfusoutzqe6pzu5chkvahhmm"
+      },
+      "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+     },
+     "sig": "30440220206fc44c8c42b981eb854eb05bd79e6e6a2472b40d86b87a1a90a57aa333507602203ba7f901473eef227e805703ab828520eb512d423f689abf812e3a250ccd76ed"
+    },
+    "vote_b": {
+     "record": {
+      "kind": "checkpoint-vote",
+      "network": 1,
+      "source": {
+       "epoch": 2,
+       "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+      },
+      "target": {
+       "epoch": 3,
+       "cid": "bafyreicoxb7bz3dmuuglfoqfzrhvu5aceia4v3ov3ok4xcyfub4ybqe5lm"
+      },
+      "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+     },
+     "sig": "3044022057f2bec29ae8aa086a8fdfdb67f4102febec7fc40faba438c03f1de245c9f97e02205ad748a692ad97f8a815cf83dc55a48e0b831c588cbe6ce2044f786dbfaa27e5"
+    },
+    "reporter": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4"
+   },
+   "cid": "bafyreiaxewhqck4w5lcfdwrsnyvycvj2t3gwooicmlt6imxrbgmesb3p6i",
+   "expect": "accept"
+  },
+  {
+   "id": "vote_slashing/vote_slashing/surround-vote",
+   "op": "vote_slashing",
+   "record": {
+    "kind": "vote-slashing",
+    "offence": "surround-vote",
+    "author_pub": "02b5a080a567f46bece44decf96cd70a2076645edbff0c9f19ff261c70c0fc1226",
+    "vote_a": {
+     "record": {
+      "kind": "checkpoint-vote",
+      "network": 1,
+      "source": {
+       "epoch": 1,
+       "cid": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi"
+      },
+      "target": {
+       "epoch": 3,
+       "cid": "bafyreicoxb7bz3dmuuglfoqfzrhvu5aceia4v3ov3ok4xcyfub4ybqe5lm"
+      },
+      "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+     },
+     "sig": "3045022100bfee40662765aaf60baf5655b3788443f02c187209e58fffcd1599ab183c331d02202073fa934cf9a64c4a0addd0004952f3f84af7ec3d76060b71acf49b14abaa7c"
+    },
+    "vote_b": {
+     "record": {
+      "kind": "checkpoint-vote",
+      "network": 1,
+      "source": {
+       "epoch": 0,
+       "cid": "bafyreic7fpfvpvwhpapojxenv3y7534eprqcwqpfumqnday3ltjhhqyfhy"
+      },
+      "target": {
+       "epoch": 4,
+       "cid": "bafyreib2aeuviywahfzf6yp2xxw23x3gz5wgkyjey6jpge5f5yaoxg6mti"
+      },
+      "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+     },
+     "sig": "304402206ef17ebf107688d59c07120a6da532efc400f6b7a9a2f001bd6f0afd29c3dd600220235ba854cf7decf47f2a7cc7414538d21387f70b67f01ea26f3c4ad620ebcbbb"
+    },
+    "reporter": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4"
+   },
+   "cid": "bafyreiar36bd6io4ko2bnogfj6qs3vvwp34pn3cblv4sb5iiluvj3fj4im",
+   "expect": "accept"
+  },
+  {
+   "id": "vote_slashing/vote_slashing/double-debit",
+   "op": "vote_slashing",
+   "record": {
+    "kind": "vote-slashing",
+    "offence": "double-debit",
+    "author_pub": "02b5a080a567f46bece44decf96cd70a2076645edbff0c9f19ff261c70c0fc1226",
+    "vote_a": {
+     "record": {
+      "kind": "knit-debit",
+      "knit": "bk1",
+      "from": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+      "network": 1,
+      "from_nonce": 7,
+      "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+     },
+     "sig": "3045022100df6b13b9b898dcbdef9f75ae1f67ac6dc686a7c7a2b68065621d83a123beee40022040da1e8797981ac745098786c0d7e07bc1d7691172265cc7957e617e8a46977d"
+    },
+    "vote_b": {
+     "record": {
+      "kind": "knit-debit",
+      "knit": "bk2",
+      "from": "0263d1fff5655db4775ae331626ba040139878278657f5a46452e8521e95a643a6",
+      "network": 1,
+      "from_nonce": 7,
+      "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+     },
+     "sig": "30440220333ed195b68edee74715c385d626d95db3fca858e4ce7e8fd68a8ccf1342c6b602205f22ff312f4734d84f89877c40c784d33f4ce50c86879fb0b1b1ee6879f0a5a7"
+    },
+    "reporter": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4"
+   },
+   "cid": "bafyreie4ldeovbb7qwva4sbtzcg2b4e2fpzusixdegsmjptkuqbocizmdq",
+   "expect": "accept"
+  },
+  {
+   "id": "vote_slashing/vote_slashing/double-vote-high-s-signatures",
+   "op": "vote_slashing",
+   "record": {
+    "kind": "vote-slashing",
+    "offence": "double-vote",
+    "author_pub": "02b5a080a567f46bece44decf96cd70a2076645edbff0c9f19ff261c70c0fc1226",
+    "vote_a": {
+     "record": {
+      "kind": "checkpoint-vote",
+      "network": 1,
+      "source": {
+       "epoch": 2,
+       "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+      },
+      "target": {
+       "epoch": 3,
+       "cid": "bafyreihc2rea45kmayhl3mskkbxwwl5hp4zfusoutzqe6pzu5chkvahhmm"
+      },
+      "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+     },
+     "sig": "30450220206fc44c8c42b981eb854eb05bd79e6e6a2472b40d86b87a1a90a57aa3335076022100c45806feb8c110dd817fa8fc547d7addcf5dafa46fe0057c3ea42467c368ca54"
+    },
+    "vote_b": {
+     "record": {
+      "kind": "checkpoint-vote",
+      "network": 1,
+      "source": {
+       "epoch": 2,
+       "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+      },
+      "target": {
+       "epoch": 3,
+       "cid": "bafyreicoxb7bz3dmuuglfoqfzrhvu5aceia4v3ov3ok4xcyfub4ybqe5lm"
+      },
+      "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+     },
+     "sig": "3045022057f2bec29ae8aa086a8fdfdb67f4102febec7fc40faba438c03f1de245c9f97e022100a528b7596d52680757ea307c23aa5b70af2bc08e228a3359bb82e61f108c195c"
+    },
+    "reporter": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4"
+   },
+   "cid": "bafyreic5kdp6wnmui5bf5gefjg7o5so2376biudmbj57jiwgkcyqofsyca",
+   "expect": "accept-for-now",
+   "why": "high-s-twin"
+  },
+  {
+   "id": "vote_slashing/vote_slashing/flipped-signature-bit",
+   "op": "vote_slashing",
+   "record": {
+    "kind": "vote-slashing",
+    "offence": "double-vote",
+    "author_pub": "02b5a080a567f46bece44decf96cd70a2076645edbff0c9f19ff261c70c0fc1226",
+    "vote_a": {
+     "record": {
+      "kind": "checkpoint-vote",
+      "network": 1,
+      "source": {
+       "epoch": 2,
+       "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+      },
+      "target": {
+       "epoch": 3,
+       "cid": "bafyreihc2rea45kmayhl3mskkbxwwl5hp4zfusoutzqe6pzu5chkvahhmm"
+      },
+      "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+     },
+     "sig": "30440220206fc44c8c42b981eb854eb05bd79e6e6a2472b40d86b87a1a90a57aa333507602203ba7f901473eef227e805703ab828520eb512d423f689abf812e3a250ccd76ec"
+    },
+    "vote_b": {
+     "record": {
+      "kind": "checkpoint-vote",
+      "network": 1,
+      "source": {
+       "epoch": 2,
+       "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+      },
+      "target": {
+       "epoch": 3,
+       "cid": "bafyreicoxb7bz3dmuuglfoqfzrhvu5aceia4v3ov3ok4xcyfub4ybqe5lm"
+      },
+      "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+     },
+     "sig": "3044022057f2bec29ae8aa086a8fdfdb67f4102febec7fc40faba438c03f1de245c9f97e02205ad748a692ad97f8a815cf83dc55a48e0b831c588cbe6ce2044f786dbfaa27e5"
+    },
+    "reporter": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4"
+   },
+   "cid": "bafyreieu3xrx47g6igqa7guonanwefvn6elu7bnv45aezs3obddnqwk2jq",
+   "expect": "reject",
+   "why": "signature"
+  },
+  {
+   "id": "vote_slashing/vote_slashing/second-signature-is-the-first",
+   "op": "vote_slashing",
+   "record": {
+    "kind": "vote-slashing",
+    "offence": "double-vote",
+    "author_pub": "02b5a080a567f46bece44decf96cd70a2076645edbff0c9f19ff261c70c0fc1226",
+    "vote_a": {
+     "record": {
+      "kind": "checkpoint-vote",
+      "network": 1,
+      "source": {
+       "epoch": 2,
+       "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+      },
+      "target": {
+       "epoch": 3,
+       "cid": "bafyreihc2rea45kmayhl3mskkbxwwl5hp4zfusoutzqe6pzu5chkvahhmm"
+      },
+      "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+     },
+     "sig": "30440220206fc44c8c42b981eb854eb05bd79e6e6a2472b40d86b87a1a90a57aa333507602203ba7f901473eef227e805703ab828520eb512d423f689abf812e3a250ccd76ed"
+    },
+    "vote_b": {
+     "record": {
+      "kind": "checkpoint-vote",
+      "network": 1,
+      "source": {
+       "epoch": 2,
+       "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+      },
+      "target": {
+       "epoch": 3,
+       "cid": "bafyreicoxb7bz3dmuuglfoqfzrhvu5aceia4v3ov3ok4xcyfub4ybqe5lm"
+      },
+      "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+     },
+     "sig": "30440220206fc44c8c42b981eb854eb05bd79e6e6a2472b40d86b87a1a90a57aa333507602203ba7f901473eef227e805703ab828520eb512d423f689abf812e3a250ccd76ed"
+    },
+    "reporter": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4"
+   },
+   "cid": "bafyreigrmyhgpoigzd6ntabdsicwnlt5bpbvpi4hihzabrgmhl45gzbf5q",
+   "expect": "reject",
+   "why": "signature"
+  },
+  {
+   "id": "vote_slashing/vote_slashing/mislabelled-as-surround",
+   "op": "vote_slashing",
+   "record": {
+    "kind": "vote-slashing",
+    "offence": "surround-vote",
+    "author_pub": "02b5a080a567f46bece44decf96cd70a2076645edbff0c9f19ff261c70c0fc1226",
+    "vote_a": {
+     "record": {
+      "kind": "checkpoint-vote",
+      "network": 1,
+      "source": {
+       "epoch": 2,
+       "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+      },
+      "target": {
+       "epoch": 3,
+       "cid": "bafyreihc2rea45kmayhl3mskkbxwwl5hp4zfusoutzqe6pzu5chkvahhmm"
+      },
+      "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+     },
+     "sig": "30440220206fc44c8c42b981eb854eb05bd79e6e6a2472b40d86b87a1a90a57aa333507602203ba7f901473eef227e805703ab828520eb512d423f689abf812e3a250ccd76ed"
+    },
+    "vote_b": {
+     "record": {
+      "kind": "checkpoint-vote",
+      "network": 1,
+      "source": {
+       "epoch": 2,
+       "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+      },
+      "target": {
+       "epoch": 3,
+       "cid": "bafyreicoxb7bz3dmuuglfoqfzrhvu5aceia4v3ov3ok4xcyfub4ybqe5lm"
+      },
+      "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+     },
+     "sig": "3044022057f2bec29ae8aa086a8fdfdb67f4102febec7fc40faba438c03f1de245c9f97e02205ad748a692ad97f8a815cf83dc55a48e0b831c588cbe6ce2044f786dbfaa27e5"
+    },
+    "reporter": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4"
+   },
+   "cid": "bafyreiddtaseiyuyui5w3g3y4luplafyundpss2u6v2ss37c7npmy3l2fu",
+   "expect": "reject",
+   "why": "offence"
+  },
+  {
+   "id": "vote_slashing/vote_slashing/mislabelled-as-double-debit",
+   "op": "vote_slashing",
+   "record": {
+    "kind": "vote-slashing",
+    "offence": "double-debit",
+    "author_pub": "02b5a080a567f46bece44decf96cd70a2076645edbff0c9f19ff261c70c0fc1226",
+    "vote_a": {
+     "record": {
+      "kind": "checkpoint-vote",
+      "network": 1,
+      "source": {
+       "epoch": 2,
+       "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+      },
+      "target": {
+       "epoch": 3,
+       "cid": "bafyreihc2rea45kmayhl3mskkbxwwl5hp4zfusoutzqe6pzu5chkvahhmm"
+      },
+      "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+     },
+     "sig": "30440220206fc44c8c42b981eb854eb05bd79e6e6a2472b40d86b87a1a90a57aa333507602203ba7f901473eef227e805703ab828520eb512d423f689abf812e3a250ccd76ed"
+    },
+    "vote_b": {
+     "record": {
+      "kind": "checkpoint-vote",
+      "network": 1,
+      "source": {
+       "epoch": 2,
+       "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+      },
+      "target": {
+       "epoch": 3,
+       "cid": "bafyreicoxb7bz3dmuuglfoqfzrhvu5aceia4v3ov3ok4xcyfub4ybqe5lm"
+      },
+      "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+     },
+     "sig": "3044022057f2bec29ae8aa086a8fdfdb67f4102febec7fc40faba438c03f1de245c9f97e02205ad748a692ad97f8a815cf83dc55a48e0b831c588cbe6ce2044f786dbfaa27e5"
+    },
+    "reporter": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4"
+   },
+   "cid": "bafyreihop6y5bubxuomartuqmpmhyq4e5jqgp5ctyzzlaeqs3bt7yfpcci",
+   "expect": "reject",
+   "why": "offence"
+  },
+  {
+   "id": "vote_slashing/vote_slashing/surround-labelled-double",
+   "op": "vote_slashing",
+   "record": {
+    "kind": "vote-slashing",
+    "offence": "double-vote",
+    "author_pub": "02b5a080a567f46bece44decf96cd70a2076645edbff0c9f19ff261c70c0fc1226",
+    "vote_a": {
+     "record": {
+      "kind": "checkpoint-vote",
+      "network": 1,
+      "source": {
+       "epoch": 1,
+       "cid": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi"
+      },
+      "target": {
+       "epoch": 3,
+       "cid": "bafyreicoxb7bz3dmuuglfoqfzrhvu5aceia4v3ov3ok4xcyfub4ybqe5lm"
+      },
+      "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+     },
+     "sig": "3045022100bfee40662765aaf60baf5655b3788443f02c187209e58fffcd1599ab183c331d02202073fa934cf9a64c4a0addd0004952f3f84af7ec3d76060b71acf49b14abaa7c"
+    },
+    "vote_b": {
+     "record": {
+      "kind": "checkpoint-vote",
+      "network": 1,
+      "source": {
+       "epoch": 0,
+       "cid": "bafyreic7fpfvpvwhpapojxenv3y7534eprqcwqpfumqnday3ltjhhqyfhy"
+      },
+      "target": {
+       "epoch": 4,
+       "cid": "bafyreib2aeuviywahfzf6yp2xxw23x3gz5wgkyjey6jpge5f5yaoxg6mti"
+      },
+      "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+     },
+     "sig": "304402206ef17ebf107688d59c07120a6da532efc400f6b7a9a2f001bd6f0afd29c3dd600220235ba854cf7decf47f2a7cc7414538d21387f70b67f01ea26f3c4ad620ebcbbb"
+    },
+    "reporter": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4"
+   },
+   "cid": "bafyreih57c2oetofg7bdhfdrwtqr6lle2xffsakxc7hpst5mmhvkmv7smi",
+   "expect": "reject",
+   "why": "offence"
+  },
+  {
+   "id": "vote_slashing/vote_slashing/unknown-offence",
+   "op": "vote_slashing",
+   "record": {
+    "kind": "vote-slashing",
+    "offence": "equivocation",
+    "author_pub": "02b5a080a567f46bece44decf96cd70a2076645edbff0c9f19ff261c70c0fc1226",
+    "vote_a": {
+     "record": {
+      "kind": "checkpoint-vote",
+      "network": 1,
+      "source": {
+       "epoch": 2,
+       "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+      },
+      "target": {
+       "epoch": 3,
+       "cid": "bafyreihc2rea45kmayhl3mskkbxwwl5hp4zfusoutzqe6pzu5chkvahhmm"
+      },
+      "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+     },
+     "sig": "30440220206fc44c8c42b981eb854eb05bd79e6e6a2472b40d86b87a1a90a57aa333507602203ba7f901473eef227e805703ab828520eb512d423f689abf812e3a250ccd76ed"
+    },
+    "vote_b": {
+     "record": {
+      "kind": "checkpoint-vote",
+      "network": 1,
+      "source": {
+       "epoch": 2,
+       "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+      },
+      "target": {
+       "epoch": 3,
+       "cid": "bafyreicoxb7bz3dmuuglfoqfzrhvu5aceia4v3ov3ok4xcyfub4ybqe5lm"
+      },
+      "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+     },
+     "sig": "3044022057f2bec29ae8aa086a8fdfdb67f4102febec7fc40faba438c03f1de245c9f97e02205ad748a692ad97f8a815cf83dc55a48e0b831c588cbe6ce2044f786dbfaa27e5"
+    },
+    "reporter": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4"
+   },
+   "cid": "bafyreidl3w7y4whi6bupeubf6lc2b3ulfu5b7p4gwla5ehetidodjsyeia",
+   "expect": "reject",
+   "why": "offence"
+  },
+  {
+   "id": "vote_slashing/vote_slashing/empty-offence",
+   "op": "vote_slashing",
+   "record": {
+    "kind": "vote-slashing",
+    "offence": "",
+    "author_pub": "02b5a080a567f46bece44decf96cd70a2076645edbff0c9f19ff261c70c0fc1226",
+    "vote_a": {
+     "record": {
+      "kind": "checkpoint-vote",
+      "network": 1,
+      "source": {
+       "epoch": 2,
+       "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+      },
+      "target": {
+       "epoch": 3,
+       "cid": "bafyreihc2rea45kmayhl3mskkbxwwl5hp4zfusoutzqe6pzu5chkvahhmm"
+      },
+      "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+     },
+     "sig": "30440220206fc44c8c42b981eb854eb05bd79e6e6a2472b40d86b87a1a90a57aa333507602203ba7f901473eef227e805703ab828520eb512d423f689abf812e3a250ccd76ed"
+    },
+    "vote_b": {
+     "record": {
+      "kind": "checkpoint-vote",
+      "network": 1,
+      "source": {
+       "epoch": 2,
+       "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+      },
+      "target": {
+       "epoch": 3,
+       "cid": "bafyreicoxb7bz3dmuuglfoqfzrhvu5aceia4v3ov3ok4xcyfub4ybqe5lm"
+      },
+      "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+     },
+     "sig": "3044022057f2bec29ae8aa086a8fdfdb67f4102febec7fc40faba438c03f1de245c9f97e02205ad748a692ad97f8a815cf83dc55a48e0b831c588cbe6ce2044f786dbfaa27e5"
+    },
+    "reporter": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4"
+   },
+   "cid": "bafyreidznfaidce67vjncmdybqx2pbv6a4hg5dwpgvj6y57f7yd7owdnje",
+   "expect": "reject",
+   "why": "offence"
+  },
+  {
+   "id": "vote_slashing/vote_slashing/identical-votes",
+   "op": "vote_slashing",
+   "record": {
+    "kind": "vote-slashing",
+    "offence": "double-vote",
+    "author_pub": "02b5a080a567f46bece44decf96cd70a2076645edbff0c9f19ff261c70c0fc1226",
+    "vote_a": {
+     "record": {
+      "kind": "checkpoint-vote",
+      "network": 1,
+      "source": {
+       "epoch": 2,
+       "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+      },
+      "target": {
+       "epoch": 3,
+       "cid": "bafyreicoxb7bz3dmuuglfoqfzrhvu5aceia4v3ov3ok4xcyfub4ybqe5lm"
+      },
+      "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+     },
+     "sig": "3044022057f2bec29ae8aa086a8fdfdb67f4102febec7fc40faba438c03f1de245c9f97e02205ad748a692ad97f8a815cf83dc55a48e0b831c588cbe6ce2044f786dbfaa27e5"
+    },
+    "vote_b": {
+     "record": {
+      "kind": "checkpoint-vote",
+      "network": 1,
+      "source": {
+       "epoch": 2,
+       "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+      },
+      "target": {
+       "epoch": 3,
+       "cid": "bafyreicoxb7bz3dmuuglfoqfzrhvu5aceia4v3ov3ok4xcyfub4ybqe5lm"
+      },
+      "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+     },
+     "sig": "3044022057f2bec29ae8aa086a8fdfdb67f4102febec7fc40faba438c03f1de245c9f97e02205ad748a692ad97f8a815cf83dc55a48e0b831c588cbe6ce2044f786dbfaa27e5"
+    },
+    "reporter": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4"
+   },
+   "cid": "bafyreiclpszspvbbfxbrehrvgx3v5u57rfvhc5mjjvrp5pdturb432nafu",
+   "expect": "reject",
+   "why": "no-offence"
+  },
+  {
+   "id": "vote_slashing/vote_slashing/votes-do-not-conflict",
+   "op": "vote_slashing",
+   "record": {
+    "kind": "vote-slashing",
+    "offence": "double-vote",
+    "author_pub": "02b5a080a567f46bece44decf96cd70a2076645edbff0c9f19ff261c70c0fc1226",
+    "vote_a": {
+     "record": {
+      "kind": "checkpoint-vote",
+      "network": 1,
+      "source": {
+       "epoch": 0,
+       "cid": "bafyreic7fpfvpvwhpapojxenv3y7534eprqcwqpfumqnday3ltjhhqyfhy"
+      },
+      "target": {
+       "epoch": 1,
+       "cid": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi"
+      },
+      "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+     },
+     "sig": "3045022100d5ddaed9534d8003911349769082435efb5633932f4681b011e18bbf039da51a0220338eb4f896cb3c19533195197ab27d65c49c5f4069fd1ca51302807ab3fce8e3"
+    },
+    "vote_b": {
+     "record": {
+      "kind": "checkpoint-vote",
+      "network": 1,
+      "source": {
+       "epoch": 2,
+       "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+      },
+      "target": {
+       "epoch": 3,
+       "cid": "bafyreicoxb7bz3dmuuglfoqfzrhvu5aceia4v3ov3ok4xcyfub4ybqe5lm"
+      },
+      "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+     },
+     "sig": "3044022057f2bec29ae8aa086a8fdfdb67f4102febec7fc40faba438c03f1de245c9f97e02205ad748a692ad97f8a815cf83dc55a48e0b831c588cbe6ce2044f786dbfaa27e5"
+    },
+    "reporter": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4"
+   },
+   "cid": "bafyreiget4fc7rn4abcnjsuiv5r2kowlscx5gs5vl4dvnvxn22bxxpzxba",
+   "expect": "reject",
+   "why": "no-offence"
+  },
+  {
+   "id": "vote_slashing/vote_slashing/author-pub-is-not-the-witness",
+   "op": "vote_slashing",
+   "record": {
+    "kind": "vote-slashing",
+    "offence": "double-vote",
+    "author_pub": "02812efea6f14c6a9eabf5bf6ea9f40ff05c56321dfaf26fc1857bde4047a40178",
+    "vote_a": {
+     "record": {
+      "kind": "checkpoint-vote",
+      "network": 1,
+      "source": {
+       "epoch": 2,
+       "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+      },
+      "target": {
+       "epoch": 3,
+       "cid": "bafyreihc2rea45kmayhl3mskkbxwwl5hp4zfusoutzqe6pzu5chkvahhmm"
+      },
+      "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+     },
+     "sig": "30440220206fc44c8c42b981eb854eb05bd79e6e6a2472b40d86b87a1a90a57aa333507602203ba7f901473eef227e805703ab828520eb512d423f689abf812e3a250ccd76ed"
+    },
+    "vote_b": {
+     "record": {
+      "kind": "checkpoint-vote",
+      "network": 1,
+      "source": {
+       "epoch": 2,
+       "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+      },
+      "target": {
+       "epoch": 3,
+       "cid": "bafyreicoxb7bz3dmuuglfoqfzrhvu5aceia4v3ov3ok4xcyfub4ybqe5lm"
+      },
+      "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+     },
+     "sig": "3044022057f2bec29ae8aa086a8fdfdb67f4102febec7fc40faba438c03f1de245c9f97e02205ad748a692ad97f8a815cf83dc55a48e0b831c588cbe6ce2044f786dbfaa27e5"
+    },
+    "reporter": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4"
+   },
+   "cid": "bafyreig7slkajfzauwt7e52mhjb27iq5qugt4avd5kkxae7ocaxxln5qny",
+   "expect": "reject",
+   "why": "author"
+  },
+  {
+   "id": "vote_slashing/vote_slashing/one-vote-by-another-witness",
+   "op": "vote_slashing",
+   "record": {
+    "kind": "vote-slashing",
+    "offence": "double-vote",
+    "author_pub": "02b5a080a567f46bece44decf96cd70a2076645edbff0c9f19ff261c70c0fc1226",
+    "vote_a": {
+     "record": {
+      "kind": "checkpoint-vote",
+      "network": 1,
+      "source": {
+       "epoch": 2,
+       "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+      },
+      "target": {
+       "epoch": 3,
+       "cid": "bafyreihc2rea45kmayhl3mskkbxwwl5hp4zfusoutzqe6pzu5chkvahhmm"
+      },
+      "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+     },
+     "sig": "30440220206fc44c8c42b981eb854eb05bd79e6e6a2472b40d86b87a1a90a57aa333507602203ba7f901473eef227e805703ab828520eb512d423f689abf812e3a250ccd76ed"
+    },
+    "vote_b": {
+     "record": {
+      "kind": "checkpoint-vote",
+      "network": 1,
+      "source": {
+       "epoch": 2,
+       "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+      },
+      "target": {
+       "epoch": 3,
+       "cid": "bafyreicoxb7bz3dmuuglfoqfzrhvu5aceia4v3ov3ok4xcyfub4ybqe5lm"
+      },
+      "witness": "pls1adordwzp2bk5rvicp45qigeymp4u4xpj6a"
+     },
+     "sig": "3045022100c2f31312cdfde65ecddea57c9f60b7edaeaa87eb7f4f0bd69615f47f0f5f220802207a1543872295f06d818e6296e265be2802b3613f4b1a22086f1e05aafd454d9c"
+    },
+    "reporter": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4"
+   },
+   "cid": "bafyreigdy35slipl6jecjyp66viihvultnpedci7kmrfxxrw6hoh6lqu5y",
+   "expect": "reject",
+   "why": "author"
+  },
+  {
+   "id": "vote_slashing/vote_slashing/author-pub-upper-case",
+   "op": "vote_slashing",
+   "record": {
+    "kind": "vote-slashing",
+    "offence": "double-vote",
+    "author_pub": "02B5A080A567F46BECE44DECF96CD70A2076645EDBFF0C9F19FF261C70C0FC1226",
+    "vote_a": {
+     "record": {
+      "kind": "checkpoint-vote",
+      "network": 1,
+      "source": {
+       "epoch": 2,
+       "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+      },
+      "target": {
+       "epoch": 3,
+       "cid": "bafyreihc2rea45kmayhl3mskkbxwwl5hp4zfusoutzqe6pzu5chkvahhmm"
+      },
+      "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+     },
+     "sig": "30440220206fc44c8c42b981eb854eb05bd79e6e6a2472b40d86b87a1a90a57aa333507602203ba7f901473eef227e805703ab828520eb512d423f689abf812e3a250ccd76ed"
+    },
+    "vote_b": {
+     "record": {
+      "kind": "checkpoint-vote",
+      "network": 1,
+      "source": {
+       "epoch": 2,
+       "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+      },
+      "target": {
+       "epoch": 3,
+       "cid": "bafyreicoxb7bz3dmuuglfoqfzrhvu5aceia4v3ov3ok4xcyfub4ybqe5lm"
+      },
+      "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+     },
+     "sig": "3044022057f2bec29ae8aa086a8fdfdb67f4102febec7fc40faba438c03f1de245c9f97e02205ad748a692ad97f8a815cf83dc55a48e0b831c588cbe6ce2044f786dbfaa27e5"
+    },
+    "reporter": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4"
+   },
+   "cid": "bafyreia7cudgtxt743if4ndjyyv4e6czfx4ycbsgs2jkg5s7omznueo74m",
+   "expect": "reject",
+   "why": "notation"
+  },
+  {
+   "id": "vote_slashing/vote_slashing/missing-vote-b",
+   "op": "vote_slashing",
+   "record": {
+    "kind": "vote-slashing",
+    "offence": "double-vote",
+    "author_pub": "02b5a080a567f46bece44decf96cd70a2076645edbff0c9f19ff261c70c0fc1226",
+    "vote_a": {
+     "record": {
+      "kind": "checkpoint-vote",
+      "network": 1,
+      "source": {
+       "epoch": 2,
+       "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+      },
+      "target": {
+       "epoch": 3,
+       "cid": "bafyreihc2rea45kmayhl3mskkbxwwl5hp4zfusoutzqe6pzu5chkvahhmm"
+      },
+      "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+     },
+     "sig": "30440220206fc44c8c42b981eb854eb05bd79e6e6a2472b40d86b87a1a90a57aa333507602203ba7f901473eef227e805703ab828520eb512d423f689abf812e3a250ccd76ed"
+    },
+    "reporter": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4"
+   },
+   "cid": "bafyreibjy7o4ue6pgtjgwrvj3tkehegkincqqkbbwkadkfqfbvaswsmwke",
+   "expect": "reject",
+   "why": "structure"
+  },
+  {
+   "id": "vote_slashing/vote_slashing/vote-a-is-null",
+   "op": "vote_slashing",
+   "record": {
+    "kind": "vote-slashing",
+    "offence": "double-vote",
+    "author_pub": "02b5a080a567f46bece44decf96cd70a2076645edbff0c9f19ff261c70c0fc1226",
+    "vote_a": null,
+    "vote_b": {
+     "record": {
+      "kind": "checkpoint-vote",
+      "network": 1,
+      "source": {
+       "epoch": 2,
+       "cid": "bafyreige7o5vlz47ipbvzeof2dfv2boqaajwzrnddydahcpwcp3rmqwdyq"
+      },
+      "target": {
+       "epoch": 3,
+       "cid": "bafyreicoxb7bz3dmuuglfoqfzrhvu5aceia4v3ov3ok4xcyfub4ybqe5lm"
+      },
+      "witness": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+     },
+     "sig": "3044022057f2bec29ae8aa086a8fdfdb67f4102febec7fc40faba438c03f1de245c9f97e02205ad748a692ad97f8a815cf83dc55a48e0b831c588cbe6ce2044f786dbfaa27e5"
+    },
+    "reporter": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4"
+   },
+   "cid": "bafyreiaimk3ygo5py62va4vmwvtxznbh3y3teegubudvgbje3her4eynsq",
+   "expect": "reject",
+   "why": "structure"
+  },
+  {
+   "id": "vote_slashing/vote_slashing/false-work-without-reexecution",
+   "op": "vote_slashing",
+   "record": {
+    "kind": "vote-slashing",
+    "offence": "false-work",
+    "author_pub": "02b5a080a567f46bece44decf96cd70a2076645edbff0c9f19ff261c70c0fc1226",
+    "vote_a": {
+     "record": {
+      "kind": "pls-work-attestation",
+      "issuance": "bafyreiafpakrnkygwhivwlhnrkjuwnrywatkpgetz3my2g57uvryg4e6pm",
+      "job": "bafyreibykonzw7pjepwe6t6evtb2cmapaot5erjdauwpv4kogwssltgshm",
+      "job_digest": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+      "verdict": "useful",
+      "attester": "pls1abemrz3r5fu26yrrwvku3g7gruhxvtevt4"
+     },
+     "sig": "3044022079fedacf58ccedce35134eceece36248c424b084c047a80ffa5724cfd894a95f022019c2ce7dc863bcb7a744b19fa94a7432eb15e2a9e1d0940e0536c2eddfbc0db0"
+    },
+    "vote_b": {
+     "record": {
+      "kind": "job",
+      "code": "x"
+     },
+     "sig": ""
+    },
+    "reporter": "pls1acwk7oj27wy35eunfuac5ypkf53o774li4"
+   },
+   "cid": "bafyreifn3f3odg7shr4k3jbd6hn2r4hj6drcdsvmq5byrgb6o62n5hcfje",
+   "expect": "reject",
+   "why": "needs-reexecution"
+  }
+ ]
+}

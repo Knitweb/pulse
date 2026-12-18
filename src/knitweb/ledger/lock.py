@@ -40,7 +40,7 @@ from typing import Collection, Iterable, Optional
 from ..core import canonical, crypto
 from . import blob
 from .fiber import Fiber
-from .finality import DebitAttestation, DebitWitness, FinalityError
+from .finality import DEBIT_KIND, DebitAttestation, DebitWitness, FinalityError
 from .knit import MAINNET
 from .node import AccountNode
 
@@ -59,6 +59,11 @@ __all__ = [
     "confirm_release",
     "exposure_record",
     "verify_exposure",
+    "BOND_PROOF_KIND",
+    "BondView",
+    "bond_proof",
+    "count_lock_confirmations",
+    "verify_bond_proof",
 ]
 
 LOCK_KIND = "pls-lock"
@@ -236,18 +241,22 @@ def verify_exposure(record) -> Optional[str]:
 class Supply:
     """One witness view's PLS supply, in PLS-wei.
 
-    ``genesis + funded == circulating + locked + burned`` after every operation.
+    ``genesis + minted + funded == circulating + locked + burned`` after every operation. In a
+    daemon nothing else funds a view, so there ``genesis + minted == circulating + locked +
+    burned``.
     """
 
     genesis: int        # the view's genesis balances (development only)
-    funded: int         # credits the view accepted from elsewhere (``DebitWitness.fund``)
+    minted: int         # issuance the view credited (``DebitWitness.credit_issuance``, #410)
+    funded: int         # other credits the view accepted (``DebitWitness.fund``)
     circulating: int    # balances of keys that are not frozen
     locked: int         # locks not yet released or burned
     burned: int         # burned locks, plus what frozen (exposed) keys hold
 
     @property
     def conserved(self) -> bool:
-        return self.genesis + self.funded == self.circulating + self.locked + self.burned
+        return (self.genesis + self.minted + self.funded
+                == self.circulating + self.locked + self.burned)
 
 
 class LockBook:
@@ -280,7 +289,7 @@ class LockBook:
     def supply(self) -> Supply:
         w = self.witness
         frozen = w.total(NATIVE, frozen=True)
-        return Supply(genesis=self.genesis, funded=w.funded,
+        return Supply(genesis=self.genesis, minted=w.minted, funded=w.funded - w.minted,
                       circulating=w.total(NATIVE, frozen=False), locked=self.locked,
                       burned=self.burned_locks + frozen)
 
@@ -381,3 +390,151 @@ class LockBook:
         self.burned_locks += amount
         self.locked -= amount
         return amount
+
+    # persistence
+
+    def to_record(self) -> dict:
+        """The book as a canonical record; it is saved with the witness view, before a reply."""
+        return {
+            "kind": "lock-book",
+            "witness": self.witness.pub,
+            "locks": [[lock.to_wire(), self.state[cid]] for cid, lock in sorted(self.locks.items())],
+            "releases": [[cid, att.record, att.sig] for cid, att in sorted(self._releases.items())],
+            "burned": self.burned_locks,
+            "exposures": [rec for _, rec in sorted(self.exposures.items())],
+        }
+
+    @classmethod
+    def from_record(cls, witness: DebitWitness, record: dict) -> "LockBook":
+        """Restore a book saved with :meth:`to_record` onto ``witness``, its restored view."""
+        if not isinstance(record, dict) or record.get("kind") != "lock-book":
+            raise ValueError("not a lock book record")
+        if record.get("witness") != witness.pub:
+            raise ValueError("the lock book belongs to another witness")
+        book = cls(witness)
+        for wire, st in record.get("locks") or []:
+            lock = Lock.from_wire(wire)
+            if not lock.verify() or st not in ("locked", "released", "burned"):
+                raise ValueError("a saved lock does not verify")
+            book.locks[lock.cid], book.state[lock.cid] = lock, st
+            book._by_owner.setdefault(lock.owner, []).append(lock.cid)
+            if st == "locked":
+                book.locked += lock.amount
+        for cid, rec, sig in record.get("releases") or []:
+            att = DebitAttestation(rec, witness.pub, sig)
+            if book.state.get(cid) != "released" or rec.get("lock") != cid or not att.verify():
+                raise ValueError("a saved release does not verify")
+            book._releases[cid] = att
+        burned = record.get("burned", 0)
+        if not _int(burned) or burned < 0:
+            raise ValueError("burned must be a non-negative int")
+        book.burned_locks = burned
+        for rec in record.get("exposures") or []:
+            pub = verify_exposure(rec)
+            if pub is None:
+                raise ValueError("a saved exposure does not verify")
+            book.exposures[pub] = rec
+        return book
+
+
+# -- bonds known outside the witnesses ---------------------------------------------------------
+
+
+BOND_PROOF_KIND = "attester-bond-proof"
+
+
+def count_lock_confirmations(lock: Lock, attestations: Iterable, policy) -> int:
+    """Distinct trusted witnesses whose valid ``knit-debit`` attestation debited ``lock``."""
+    expected = {"kind": DEBIT_KIND, "knit": lock.cid, "from": lock.owner,
+                "network": lock.network, "from_nonce": lock.from_nonce}
+    confirmed: set[str] = set()
+    for att in attestations:
+        pub, record = getattr(att, "author_pub", None), getattr(att, "record", None)
+        if not isinstance(pub, str) or pub not in policy.witnesses or not isinstance(record, dict):
+            continue
+        if set(record) != set(expected) | {"witness"} or any(
+                record.get(k) != v for k, v in expected.items()):
+            continue
+        if record.get("witness") == crypto.address(pub) and \
+                DebitAttestation(record, pub, getattr(att, "sig", None)).verify():
+            confirmed.add(pub)
+    return len(confirmed)
+
+
+def bond_proof(lock: Lock, debits: Iterable[DebitAttestation]) -> dict:
+    """A portable proof of a bond: the signed lock and the witnesses' debits of it."""
+    return {"kind": BOND_PROOF_KIND, "lock": lock.to_wire(),
+            "debits": [[a.record, a.author_pub, a.sig]
+                       for a in sorted(debits, key=lambda a: a.author_pub)]}
+
+
+def verify_bond_proof(record, policy, network: int) -> Optional[Lock]:
+    """The bond's lock iff ``record`` is a signed ``attester-bond`` lock of this web that a
+    quorum of ``policy``'s witnesses debited; else ``None``. Never raises."""
+    try:
+        if not isinstance(record, dict) or record.get("kind") != BOND_PROOF_KIND:
+            return None
+        lock = Lock.from_wire(record.get("lock"))
+        if lock.purpose != ATTESTER_BOND or lock.network != network or not lock.verify():
+            return None
+        debits = [DebitAttestation(rec, pub, sig) for rec, pub, sig in record.get("debits")]
+        if count_lock_confirmations(lock, debits, policy) < policy.required:
+            return None
+        return lock
+    except (TypeError, ValueError, AttributeError, canonical.CanonicalError):
+        return None
+
+
+class BondView:
+    """The attester bonds a node knows from bond proofs, and the keys barred from bonding.
+
+    Any node can hold one: a proof carries its own quorum of witness debits, so the node needs
+    no lock book (#439). A bond counts while its ``until`` is after the finalised epoch, since
+    no witness releases it before then. A key counts as unbonded once it is :meth:`bar`-red:
+    slashed (its bond burns at every witness) or exposed.
+    """
+
+    def __init__(self, network: int, *, min_bond: int = 1) -> None:
+        if not _int(min_bond) or min_bond < 1:
+            raise ValueError("min_bond must be an int >= 1")
+        self.network = network
+        self.min_bond = min_bond
+        self.proofs: dict[str, dict] = {}            # lock CID -> its bond proof
+        self._locks: dict[str, list[Lock]] = {}      # owner key -> its proven bond locks
+        self.barred: set[str] = set()                # slashed or exposed keys
+
+    def add(self, record, policy) -> Optional[Lock]:
+        """Keep a valid bond proof (checked against ``policy``); return its lock, else ``None``."""
+        lock = verify_bond_proof(record, policy, self.network)
+        if lock is not None and lock.cid not in self.proofs:
+            self.proofs[lock.cid] = record
+            self._locks.setdefault(lock.owner, []).append(lock)
+        return lock
+
+    def bar(self, pub: str) -> None:
+        self.barred.add(pub)
+
+    def bond(self, pub: str, epoch: int) -> int:
+        """PLS-wei ``pub`` holds as attester bonds past ``epoch`` (0 when barred)."""
+        if pub in self.barred:
+            return 0
+        return sum(lock.amount for lock in self._locks.get(pub, ()) if lock.until > epoch)
+
+    def bonded(self, pub: str, epoch: int) -> bool:
+        return self.bond(pub, epoch) >= self.min_bond
+
+    def proofs_of(self, pub: str, epoch: int) -> list[dict]:
+        """The proofs of ``pub``'s bonds that still count past ``epoch``."""
+        return [self.proofs[lock.cid] for lock in self._locks.get(pub, ()) if lock.until > epoch]
+
+    def to_record(self) -> dict:
+        return {"kind": "bond-view", "proofs": [p for _, p in sorted(self.proofs.items())],
+                "barred": sorted(self.barred)}
+
+    def restore(self, record, policy) -> None:
+        """Load a :meth:`to_record` snapshot; proofs are checked again against ``policy``."""
+        if not isinstance(record, dict) or record.get("kind") != "bond-view":
+            raise ValueError("not a bond view record")
+        for proof in record.get("proofs") or []:
+            self.add(proof, policy)
+        self.barred |= {pub for pub in record.get("barred") or [] if isinstance(pub, str)}

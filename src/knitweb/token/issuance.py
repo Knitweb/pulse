@@ -21,7 +21,10 @@ that, and a false ``useful`` attestation is ``false-work`` evidence (#426). The 
 3. the settlement Knit: the consumer paid ``escrow`` to the worker, signed by both;
 4. the owners: each record resolves now, as on the release path;
 5. at least ``attestations_required`` distinct owners other than the consumer's and the worker's
-   attested ``useful`` (:func:`~knitweb.token.mint.counted_attestations`).
+   attested ``useful`` (:func:`~knitweb.token.mint.counted_attestations`);
+6. with bonds on (``ClaimCheck.bonds``, #439): each of those attesting keys holds a live attester
+   bond. The claim carries the bond proofs (``bonds``): each is the signed lock with a quorum of
+   the witnesses' debits, so a witness that missed the lock can still check it.
 
 A witness that accepts the claim debits the settlement in its view and credits the mint
 (:meth:`~knitweb.ledger.finality.DebitWitness.credit_issuance`), at most once per issuance and
@@ -35,12 +38,15 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from typing import Collection, Optional
+from dataclasses import field
+from typing import Callable, Collection, Optional
 
 from ..core import crypto
 from ..fabric.attest import Attestation, attest
 from ..ledger import knitweb as kw
+from ..ledger.finality import FinalityPolicy
 from ..ledger.knit import Knit
+from ..ledger.lock import BondView
 from ..p2p.owner import resolve_owner, resolve_person
 from ..p2p.wire import (
     WireError,
@@ -67,6 +73,11 @@ CLAIM_KIND = "pls-release-claim"
 METERED = "metered"   # the R1 rule: the mint follows the metered units of the job
 _FIELDS = {"kind", "network", "minter", "issuance", "worker", "worker_pub", "job", "consumer",
            "units", "settlement", "attestations", "owners"}
+_OPTIONAL = {"bonds"}   # bond proofs of the attesters (#439)
+
+
+def _no_epoch() -> int:
+    return 0
 
 
 class ClaimError(ValueError):
@@ -80,6 +91,10 @@ class ClaimCheck:
     They mirror the daemon settings every node of the web shares: ``network``, ``k``
     (``--attestations-required``), ``policy`` (``EmissionPolicy(unit_price=--mint-unit-price)``)
     and, in personhood mode, the scope and the trusted verifiers (#411).
+
+    With ``bonds`` (#439) only attesters with a live bond count toward k. The bond proofs a
+    claim carries are checked against ``witnesses`` (the web's witness set) and kept in
+    ``bonds``; ``epoch()`` gives the last finalised epoch, after which a bond must run.
     """
 
     network: int
@@ -87,6 +102,13 @@ class ClaimCheck:
     policy: EmissionPolicy = EmissionPolicy(unit_price=1)
     personhood_scope: Optional[str] = None
     personhood_verifiers: Collection[str] = ()
+    bonds: Optional[BondView] = None
+    witnesses: Optional[FinalityPolicy] = None
+    epoch: Callable[[], int] = field(default=_no_epoch)
+
+    def __post_init__(self) -> None:
+        if self.bonds is not None and self.witnesses is None:
+            raise ValueError("checking bonds needs the web's witness set")
 
     def resolve(self, records, now_ms: int):
         """``(address, owner)`` for one owner record tuple, or ``None``."""
@@ -123,9 +145,13 @@ def claim_record(
     settlement: Optional[Knit],
     attestations,
     owners,
+    bonds=None,
 ) -> dict:
-    """The unsigned release claim for ``issuance`` (sign it with :func:`sign_claim`)."""
-    return {
+    """The unsigned release claim for ``issuance`` (sign it with :func:`sign_claim`).
+
+    ``bonds`` are the bond proofs of the attesters (:func:`knitweb.ledger.lock.bond_proof`).
+    """
+    record = {
         "kind": CLAIM_KIND,
         "network": network,
         "minter": METERED,
@@ -139,6 +165,9 @@ def claim_record(
         "attestations": [attestation_to_record(a) for a in attestations],
         "owners": [list(r) for r in owners],
     }
+    if bonds is not None:
+        record["bonds"] = list(bonds)
+    return record
 
 
 def sign_claim(record: dict, worker_priv: str) -> Attestation:
@@ -166,7 +195,8 @@ def verify_claim(claim: Attestation, check: ClaimCheck, now_ms: Optional[int] = 
 
 def _verify_claim(claim: Attestation, check: ClaimCheck, now_ms: int) -> VerifiedClaim:
     rec = claim.record
-    if not isinstance(rec, dict) or rec.get("kind") != CLAIM_KIND or set(rec) != _FIELDS:
+    if not isinstance(rec, dict) or rec.get("kind") != CLAIM_KIND or not (
+            _FIELDS <= set(rec) <= _FIELDS | _OPTIONAL):
         raise ClaimError("not a release claim")
     if rec["network"] != check.network:
         raise ClaimError("the claim is for another PLS web")
@@ -210,12 +240,21 @@ def _verify_claim(claim: Attestation, check: ClaimCheck, now_ms: int) -> Verifie
         atts = [attestation_from_record(a) for a in rec["attestations"]]
     except WireError as exc:
         raise ClaimError(f"malformed attestation: {exc}") from None
+    bonded, which = None, ""
+    if check.bonds is not None:
+        proofs = rec.get("bonds") or []
+        if not isinstance(proofs, list):
+            raise ClaimError("bonds must be a list")
+        for proof in proofs:
+            check.bonds.add(proof, check.witnesses)   # an invalid proof is ignored
+        epoch, bonds = check.epoch(), check.bonds
+        bonded, which = (lambda pub: bonds.bonded(pub, epoch)), "bonded "
     owners = counted_attestations(atts, issuance_cid=cid, job_cid=rec["job"],
                                   job_digest=issuance.job_digest, owner_of=owner_of,
-                                  excluded=parties, units=units)
+                                  excluded=parties, units=units, bonded=bonded)
     if len(owners) < check.attestations_required:
-        raise ClaimError(f"{len(owners)} of {check.attestations_required} independent owners "
-                         "attested this work with these units")
+        raise ClaimError(f"{len(owners)} of {check.attestations_required} independent {which}"
+                         "owners attested this work with these units")
     return VerifiedClaim(cid, issuance.job_digest, worker_pub, amount, settlement)
 
 

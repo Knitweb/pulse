@@ -47,7 +47,7 @@ escrow; then :meth:`Treasury.release` pays it out on independent attestation.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Iterable, Mapping
+from typing import Callable, Iterable, Mapping
 
 from ..core import canonical, crypto
 from ..core.pulse import Pulse
@@ -306,13 +306,16 @@ def counted_attestations(
     excluded: set,
     members: Iterable[str] | None = None,
     units: int | None = None,
+    bonded: Callable[[str], bool] | None = None,
 ) -> dict[str, Attestation]:
     """The work attestations that count toward a release, one per owner (#387, #411).
 
     An attestation counts when it is validly signed by its ``attester``, names the issuance,
     the job CID and the job digest with the verdict ``"useful"`` (and, when ``units`` is given,
     those metered units), and the attester has a known owner outside ``excluded`` (and inside
-    ``members`` when given). Returns owner -> the attestation of its smallest attesting key.
+    ``members`` when given). With ``bonded`` only an attesting key for which it is true counts:
+    under witnessed issuance that is a key holding a live attester bond (#439).
+    Returns owner -> the attestation of its smallest attesting key.
     Malformed entries are skipped. :meth:`Treasury.release` and the witnesses' claim check
     (:func:`knitweb.token.issuance.verify_claim`) count the same way.
     """
@@ -337,6 +340,8 @@ def counted_attestations(
                 continue
             if members is not None and owner not in members:
                 continue  # not drawn for this reward
+            if bonded is not None and not bonded(att.author_pub):
+                continue  # no bond: nothing to burn if this attestation is false
             if att.verify(author_field="attester"):
                 kept = owners.get(owner)
                 if kept is None or att.author_pub < kept.author_pub:
@@ -413,6 +418,9 @@ class Treasury:
         # pending`` keeps counting them until then: they are not spendable.
         self.witnessed = bool(witnessed)
         self._awaiting: dict[str, _AwaitingWitness] = {}
+        # ``bonded(attester_pub)``: when set, only bonded attesters count toward k. The daemon
+        # sets it under witnessed issuance, from the bond proofs it knows (#439).
+        self.bonded: Callable[[str], bool] | None = None
         self.policy = policy or EmissionPolicy()
         # The Pulse binds issuance to the heartbeat: the epoch a mint falls in is
         # derived from its (injected) timestamp via ``pulse.epoch_at``. ``None``
@@ -664,7 +672,7 @@ class Treasury:
         owners = counted_attestations(
             attestations, issuance_cid=issuance_cid, job_cid=entry.job_cid,
             job_digest=issuance.job_digest, owner_of=owner_of, excluded=excluded,
-            members=members,
+            members=members, bonded=self.bonded,
         )
         k = self.attestations_required
         if len(owners) < k:

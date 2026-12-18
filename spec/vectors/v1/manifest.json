@@ -1,0 +1,46 @@
+{
+ "version": 1,
+ "generator": "tools/gen_conformance_vectors.py",
+ "capabilities": {
+  "map-key-non-text": "maps whose keys are integers or byte strings (JS objects only have text keys)"
+ },
+ "total": 450,
+ "files": {
+  "canonical.json": {
+   "cases": 205,
+   "sha256": "d827f8ee048fe5fb611ec08aaa676191c7dce430d28f2b487b35f3d28546c7b7"
+  },
+  "cid.json": {
+   "cases": 11,
+   "sha256": "e7c30ca8b17eab31ad134ebeddbc56056fd75ae0603d1f2a81c16a7752c5ae5c"
+  },
+  "keys.json": {
+   "cases": 26,
+   "sha256": "8d5af48e617500c3c88d36700a2cce188852503b429b92592e9d868b0a4148d4"
+  },
+  "signatures.json": {
+   "cases": 96,
+   "sha256": "9b51b536a078969dd377c3180fe51a78434ee64ddc642e93395dac1cdcf0f9d9"
+  },
+  "node_records.json": {
+   "cases": 8,
+   "sha256": "a28576563aea80c41ff45659be3abf8313a2038fcd0b30a93311b389928615b3"
+  },
+  "signed_records.json": {
+   "cases": 20,
+   "sha256": "db46425aab6583171ba5ddf3dceafeb2690f6b2bc5f888059a2e2590b0e3405e"
+  },
+  "attestations.json": {
+   "cases": 12,
+   "sha256": "43f167e7ff2bb8196d2c985c9b21ad5f0c8263e419cea7baae2ea2690db3e587"
+  },
+  "checkpoint_votes.json": {
+   "cases": 31,
+   "sha256": "9eea47341562f6547968d6da4121a0985d13e16cb837e43271554cf2fd67e2bd"
+  },
+  "vote_slashing.json": {
+   "cases": 41,
+   "sha256": "2bff118576461f53de219156694d33776b71246070956f73b2980d55b49954d5"
+  }
+ }
+}

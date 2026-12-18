@@ -30,3 +30,16 @@ jobs:
       # The long randomised run is the nightly workflow fuzz-nightly.yml.
       - name: Fuzz (bounded)
         run: python -m pytest tests/fuzz -m fuzz -q
+      # Cross-client conformance vectors (spec/vectors/README.md). Python runs them in the Tests
+      # step above (tests/test_conformance_vectors.py); web/lightnode.js runs the same files here, as
+      # its own step with its own Node, so a missing Node fails the job instead of skipping.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Conformance vectors (web/lightnode.js)
+        run: node --test tests/js/conformance.test.mjs
+      - name: Conformance vectors (a released version never changes)
+        if: github.event_name == 'pull_request'
+        run: |
+          git fetch --no-tags --depth=1 origin "+refs/heads/${GITHUB_BASE_REF}:refs/remotes/origin/${GITHUB_BASE_REF}"
+          python tools/gen_conformance_vectors.py --immutable-since "origin/${GITHUB_BASE_REF}"
