@@ -34,7 +34,8 @@ same state, in any order.
 |---|---|
 | `snapshot-meta` | version, web id, epoch, the witness set (validator set) and quorum in force. Exactly one. |
 | `snap-account` | a key, its balances and its sender nonce (the view of a witness, `DebitWitness`) |
-| `snap-supply` | `minted` and `funded` of the view; with the lock book's `snap-burned` these are the supply counters |
+| `snap-supply` | `minted` and `funded` of the view, and `bootstrap_minted` when it is not 0; with the lock book's `snap-burned` these are the supply counters |
+| `snap-bootstrap` | the next record number of one bootstrap-allowance authority (`docs/PLS_ECONOMICS.md` §3.2); only when the web has credited an allowance |
 | `snap-frozen` | a key that was exposed: no debit from it is attested |
 | `snap-issued` | a work digest and the issuance that credited it, so a restored witness never credits the same work twice |
 | `snap-lock`, `snap-burned`, `snap-exposure` | the lock book: every signed lock with its state (`locked`, `released`, `burned`), the burned total and the key exposures. The attester set is the locks of purpose `attester-bond`. |
