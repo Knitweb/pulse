@@ -16,26 +16,45 @@ provable:
     worker's Braid, tagged with the issuance CID — so the Braid's existing
     spent-knit guard makes a given issuance un-replayable (no double-mint), and the
     :class:`Treasury` tracks cumulative supply for audit.
+  * **Escrowed until independently attested.** A minted reward is held in escrow
+    (:attr:`Treasury.total_pending`). It is paid out only by :meth:`Treasury.release`,
+    once at least ``attestations_required`` (default 1) nodes have attested that the job
+    produced useful data — they re-executed it (:func:`attest_useful_work`) — and each
+    of those nodes has a known owner different from both the consumer's and the worker's
+    owner. Jobs where consumer and worker share an owner are eligible like any other;
+    only the payout depends on other nodes. Unattested escrow never pays out
+    (:meth:`Treasury.expire_pending` can return it to the cap headroom).
 
 The full economic loop is :meth:`Treasury.reward_verified_work`: verify → settle the
-consumer's escrow to the worker (conservation-preserving) → mint the bounded reward.
+consumer's escrow to the worker (conservation-preserving) → mint the bounded reward into
+escrow; then :meth:`Treasury.release` pays it out on independent attestation.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Iterable, Mapping
 
-from ..core import canonical
+from ..core import canonical, crypto
 from ..core.pulse import Pulse
+from ..fabric.attest import Attestation, attest
 from ..ledger import blob
 from ..ledger.fiber import Fiber
 from ..ledger.node import AccountNode
 from ..p2p.standing import BASE_WEIGHT_BPS, PeerStanding
 from ..pouw.job import SynapticCompileJob, WorkProof, verify
 
-__all__ = ["NATIVE", "EmissionPolicy", "Issuance", "Treasury"]
+__all__ = [
+    "NATIVE",
+    "WORK_ATTESTATION_KIND",
+    "EmissionPolicy",
+    "Issuance",
+    "Treasury",
+    "attest_useful_work",
+]
 
 NATIVE = "PLS"
+WORK_ATTESTATION_KIND = "pls-work-attestation"
 
 
 @dataclass(frozen=True)
@@ -131,16 +150,58 @@ class Issuance:
         return canonical.cid(self.to_record())
 
 
+def attest_useful_work(
+    job: SynapticCompileJob, proof: WorkProof, issuance: Issuance, attester_priv: str
+) -> Attestation:
+    """Re-execute ``job`` and, only if the proof verifies, sign a work attestation.
+
+    The attestation binds the attester's address to ``issuance`` (by CID) and the proof
+    digest. Raises ``ValueError`` when the work does not verify, so no attestation exists
+    for a job that did not produce useful data.
+    """
+    if issuance.job_digest != proof.digest or not verify(job, proof):
+        raise ValueError("work does not verify: nothing to attest")
+    record = {
+        "kind": WORK_ATTESTATION_KIND,
+        "issuance": issuance.cid,
+        "job_digest": proof.digest,
+        "attester": crypto.address(crypto.public_from_private(attester_priv)),
+    }
+    return attest(record, attester_priv, author_field="attester")
+
+
+@dataclass(frozen=True)
+class _EscrowedReward:
+    issuance: Issuance
+    worker: AccountNode
+    consumer_address: str
+
+
 class Treasury:
     """The native-PLS issuer. Mints only via verified PoUW; tracks cumulative supply.
 
     There is intentionally **no** raw, ungated ``mint`` method exposed: the only way
     to create native PLS is :meth:`reward_verified_work`, which proves the work first.
+    Its reward is escrowed until :meth:`release`. ``total_minted`` counts every mint,
+    escrowed or paid out; ``total_pending`` is the escrowed part, so the sum of all
+    balances is ``genesis + total_minted - total_pending``.
     """
 
     def __init__(
-        self, policy: EmissionPolicy | None = None, pulse: Pulse | None = None
+        self,
+        policy: EmissionPolicy | None = None,
+        pulse: Pulse | None = None,
+        *,
+        attestations_required: int = 1,
     ) -> None:
+        if not isinstance(attestations_required, int) or isinstance(attestations_required, bool):
+            raise TypeError("attestations_required must be int")
+        if attestations_required < 1:
+            raise ValueError("attestations_required must be >= 1")
+        # Independent owners that must attest a job before its reward is paid out.
+        self.attestations_required = attestations_required
+        self.total_pending = 0
+        self._escrowed: dict[str, _EscrowedReward] = {}  # issuance CID -> escrowed reward
         self.policy = policy or EmissionPolicy()
         # The Pulse binds issuance to the heartbeat: the epoch a mint falls in is
         # derived from its (injected) timestamp via ``pulse.epoch_at``. ``None``
@@ -168,6 +229,8 @@ class Treasury:
     ) -> Issuance | None:
         """Run the full PoUW economic loop. Returns the Issuance, or None on fraud.
 
+        The minted reward is escrowed, not credited: see :meth:`release`.
+
         1. **Gate** on sampled re-execution (`pouw.job.verify`). Fraud ⇒ None,
            nothing settles, nothing mints.
         2. **Anti-replay**: a given piece of work (its proof digest) is rewarded at
@@ -176,7 +239,7 @@ class Treasury:
            "no infinite mint" soundness requirement. A duplicate ⇒ None, no-op.
         3. **Settle** the consumer's ``escrow`` to the worker (a normal Knit
            transfer — conservation-preserving, no issuance).
-        4. **Mint** the bounded reward to the worker as a coinbase, record it.
+        4. **Mint** the bounded reward into escrow for the worker, record it.
 
         When ``standing`` is supplied, the policy's base reward is scaled by the
         worker's :meth:`~knitweb.p2p.standing.PeerStanding.apply_weight` before
@@ -252,13 +315,81 @@ class Treasury:
             epoch=epoch,
         )
         if amount > 0:
-            self._coinbase(worker, amount, issuance)
+            self._escrowed[issuance.cid] = _EscrowedReward(issuance, worker, consumer.address)
+            self.total_pending += amount
             self.total_minted += amount
             if epoch is not None:
                 self._epoch_minted[epoch] = self._epoch_minted.get(epoch, 0) + amount
         self.issuances.append(issuance)
         self._rewarded_digests.add(proof.digest)
         return issuance
+
+    @property
+    def pending_rewards(self) -> dict[str, Issuance]:
+        """Escrowed issuances awaiting attestation, by issuance CID."""
+        return {cid: e.issuance for cid, e in self._escrowed.items()}
+
+    def release(
+        self,
+        issuance_cid: str,
+        attestations: Iterable[Attestation],
+        owner_of: Mapping[str, str],
+    ) -> Issuance | None:
+        """Pay out an escrowed reward once enough independent owners attested the work.
+
+        ``owner_of`` maps a PLS address to its owner id (for example a personhood subject
+        digest, as in ``pouw.committee.select_committee(subject_of=...)``). An attestation
+        counts when it is validly signed by its ``attester``, names this issuance and its job
+        digest, and the attester has a known owner that differs from the consumer's and the
+        worker's owner. Attestations are counted per distinct owner. Returns the issuance when
+        paid out, else ``None`` (it stays escrowed).
+        """
+        entry = self._escrowed.get(issuance_cid)
+        if entry is None:
+            return None
+        issuance = entry.issuance
+        excluded = {owner_of.get(entry.consumer_address), owner_of.get(issuance.worker)}
+        owners: set[str] = set()
+        for att in attestations:
+            if not isinstance(att, Attestation) or not isinstance(att.record, dict):
+                continue
+            record = att.record
+            if (
+                record.get("kind") != WORK_ATTESTATION_KIND
+                or record.get("issuance") != issuance_cid
+                or record.get("job_digest") != issuance.job_digest
+            ):
+                continue
+            owner = owner_of.get(record.get("attester"))
+            if not owner or owner in excluded:
+                continue
+            if att.verify(author_field="attester"):
+                owners.add(owner)
+        if len(owners) < self.attestations_required:
+            return None
+        self._coinbase(entry.worker, issuance.amount, issuance)
+        self.total_pending -= issuance.amount
+        del self._escrowed[issuance_cid]
+        return issuance
+
+    def expire_pending(self, now: int, max_age: int) -> int:
+        """Drop escrowed rewards older than ``max_age``; return the PLS-wei dropped.
+
+        Expired escrow is never paid out; it is removed from ``total_minted`` and its epoch
+        so it no longer counts against ``max_supply`` or ``epoch_cap``.
+        """
+        dropped = 0
+        for cid, entry in list(self._escrowed.items()):
+            issuance = entry.issuance
+            if issuance.timestamp + max_age > now:
+                continue
+            del self._escrowed[cid]
+            dropped += issuance.amount
+            if issuance.epoch is not None:
+                self._epoch_minted[issuance.epoch] -= issuance.amount
+        self.total_pending -= dropped
+        self.total_minted -= dropped
+        return dropped
 
     def _coinbase(self, worker: AccountNode, amount: int, issuance: Issuance) -> Fiber:
         """Append a coinbase Fiber crediting ``amount`` PLS to ``worker``.
