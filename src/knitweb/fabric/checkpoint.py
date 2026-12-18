@@ -214,6 +214,7 @@ class FinalityGadget:
         network: int = MAINNET,
         on_slash: Optional[Callable[[VoteSlashing], None]] = None,
         work_check: Optional[Callable[[dict, str], bool]] = None,
+        min_attester_bond: int = 1,
     ) -> None:
         if genesis.epoch != 0:
             raise CheckpointError("genesis must be the epoch-0 checkpoint")
@@ -226,6 +227,10 @@ class FinalityGadget:
         # (``pouw.job.job_record_contradicts``), and the attester keys it may name.
         self.work_check = work_check
         self.attesters: set[str] = set()
+        if not isinstance(min_attester_bond, int) or isinstance(min_attester_bond, bool) \
+                or min_attester_bond < 1:
+            raise CheckpointError("min_attester_bond must be an int >= 1")
+        self.min_attester_bond = min_attester_bond   # PLS-wei an attester must hold locked
         self.initial = FinalityPolicy(frozenset(witnesses), quorum)
         self.checkpoints: dict[str, Checkpoint] = {genesis.cid: genesis}
         # Every stored vote per witness key, by record CID (kept for evidence and recounting).
@@ -421,8 +426,16 @@ class FinalityGadget:
             self._slash(evidence)
         return evidence
 
-    def register_attester(self, pub: str) -> None:
-        """Make ``pub`` a key whose false-work evidence this gadget accepts (#412)."""
+    def register_attester(self, pub: str, *, bond: int) -> None:
+        """Make ``pub`` a key whose false-work evidence this gadget accepts (#412).
+
+        Only a bonded attester is registered: ``bond`` is the PLS-wei ``pub`` holds locked as an
+        attester bond (``ledger.lock.LockBook.bond``), and it must be at least
+        ``min_attester_bond``. Its evidence then reaches ``on_slash``, where
+        ``LockBook.on_slash`` burns the bond.
+        """
+        if not isinstance(bond, int) or isinstance(bond, bool) or bond < self.min_attester_bond:
+            raise CheckpointError(f"an attester needs a bond of at least {self.min_attester_bond}")
         self.attesters.add(pub)
 
     def add_evidence(self, evidence: VoteSlashing, *, verifiers: Iterable[str] = ()) -> bool:

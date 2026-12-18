@@ -11,7 +11,7 @@ import pytest
 
 from knitweb.core import canonical, crypto
 from knitweb.fabric.attest import attest
-from knitweb.fabric.checkpoint import Checkpoint, FinalityGadget
+from knitweb.fabric.checkpoint import Checkpoint, CheckpointError, FinalityGadget
 from knitweb.fabric.equivocation import FALSE_WORK, prove_false_work, verify_vote_slashing
 from knitweb.p2p.wire import vote_slashing_from_record
 from knitweb.pouw.job import SynapticCompileJob, execute, job_record_contradicts
@@ -91,10 +91,13 @@ def test_the_gadget_slashes_only_registered_attesters_through_on_slash():
     gadget = FinalityGadget(Checkpoint(0, None, "state-0"), [witness],
                             on_slash=slashed.append, work_check=job_record_contradicts)
     assert not gadget.add_evidence(ev)  # not a registered attester
-    gadget.register_attester(ev.author_pub)
+    with pytest.raises(CheckpointError):
+        gadget.register_attester(ev.author_pub, bond=0)  # no bond, no registration
+    assert not gadget.add_evidence(ev)
+    gadget.register_attester(ev.author_pub, bond=1)
     assert gadget.add_evidence(ev) and slashed == [ev]
     assert gadget.add_evidence(ev) and slashed == [ev]  # once per key
     no_check = FinalityGadget(Checkpoint(0, None, "state-0"), [witness])
-    no_check.register_attester(ev.author_pub)
+    no_check.register_attester(ev.author_pub, bond=1)
     assert not no_check.add_evidence(ev)
     assert gadget.policy().witnesses == frozenset({witness})  # witness set untouched

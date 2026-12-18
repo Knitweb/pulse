@@ -74,6 +74,18 @@ Because the reward is a fraction of the escrow, a PLS web that starts with zero 
 
 `token/par.py` mints a second symbol, PAR, under the same rules against observation bounties. It has its own supply and its own policy cap. It is out of scope here.
 
+### 3.4 Locked and burned PLS (#410, #412)
+
+`ledger/lock.py` adds a lock: PLS that is in no one's balance and that no key can move.
+
+- **Lock.** The owner signs a `pls-lock` record `{owner, amount, purpose, until, from_nonce, network, timestamp}` (`lock_funds`). It consumes the owner's next sender nonce, and the owner's braid debits the amount at once. Each witness of the PLS web debits it in its view (`LockBook.lock`) and signs the usual `knit-debit` record, with the lock's CID in the `knit` field. A lock and a Knit signed for one nonce are therefore a double debit, which the existing evidence already covers.
+- **Release, by rule only.** A witness releases a lock once a checkpoint at or after epoch `until` is finalised, and only if the owner's key has no slashing evidence and is not exposed (`LockBook.release`). It credits the amount back in its view and signs a `lock-release` record. The owner's braid credits it at a quorum of those, once per lock (`confirm_release`).
+- **Burn on a slash.** `LockBook.on_slash` is a `FinalityGadget` `on_slash` hook: it burns every lock of the offending key. A witness that missed the hook still burns at release, because release checks `gadget.evidence`.
+- **Burn on exposure.** See §6.
+- **Supply.** `LockBook.supply()` reports the view's supply. Every operation keeps `genesis + funded = circulating + locked + burned`, which is checked after every step of random runs (`tests/property/test_lock_burn_bond.py`). Burned PLS is never credited again.
+
+The lock books live at every witness, and a release needs a quorum of them. A lock is therefore held by the web's witness set, not by the owner or by any one witness.
+
 ## 4. Escrow lifecycle
 
 There are two escrows, and they behave differently.
@@ -145,7 +157,7 @@ It credits each issuance once, and each job digest once across the web. A self-c
 
 - **Earn:** nothing.
 - **Cost:** one full recompilation of the job per attestation.
-- **Risk:** nothing. There is no bond. A node that colludes can also sign the record without re-executing: `release` checks the signature and the fields, not the work.
+- **Risk:** nothing. There is no bond. A node that colludes can also sign the record without re-executing: `release` checks the signature and the fields, not the work. *Since #412 (R4b)*, an attester is registered for slashing only with a bond in a lock (`LockBook.register_attester`). `false-work` evidence burns that bond.
 - **Who they are:** the worker chooses them. Any foreign-owner attestation counts, and an owner is any `did:key` that signed a delegation. `pouw.committee.select_committee` (which accepts a personhood filter, `require_subject`) and the k-of-n verdicts in `pouw/quorum.py` are used by the marketplace, not by the release path.
 
 **Marketplace verifiers** (`pouw/marketplace.py`). `VerifierRewardLedger` credits 2% of the spider's mint to the committee. This is accounting only: nothing transfers it. It is also not deducted from the spider's mint, so paying it out would be extra issuance that `total_minted` does not count.
@@ -154,9 +166,9 @@ It credits each issuance once, and each job digest once across the web. A self-c
 
 - `pouw/dispute.py` and `pouw/collateral.py` size and record slashing of worker collateral. `collateral_slashed` is a counter, though: no PLS moves, and the daemon path has no collateral at all.
 - The finality work planned in #403 (part of #400) adds slashable evidence for double and surround attestations, reusing `fabric/equivocation.py`. It is not merged at the time of writing.
-- The hook covers witness equivocation. A false `useful` attestation is a separate offence. It is objectively provable, because re-executing a deterministic job disagrees with it. But it can only be punished once attesters hold a bond (recommendation R4).
+- The hook covers witness equivocation. A false `useful` attestation is a separate offence. It is objectively provable, because re-executing a deterministic job disagrees with it (`false-work`, #426). Since #412 (R4b) it burns the attester's bond (§3.4).
 
-## 6. Burn on exposure (owner decision, not implemented)
+## 6. Burn on exposure (owner decision, implemented in the witness view)
 
 **The rule.** When a wallet's private key is shown to be exposed, the wallet loses its PLS and stops being eligible to earn or to receive PLS. This makes a leaked, sold or delegated key worthless, which deters custodial key holding, key rental and identity farming.
 
@@ -170,7 +182,20 @@ It credits each issuance once, and each job digest once across the web. A self-c
 
 **In the simulation**, an exposed wallet's balance is burned, its escrowed rewards are forfeited, and the owner continues with a new key.
 
-**Limit of the rule.** It only bites keys that hold value. Attester keys hold nothing, so exposing or renting them costs nothing until attesters post a bond (R4).
+**Implemented (#412).**
+
+- The record is `exposure_record(priv)`: `{kind: "key-exposure", pub, priv, reporter}`. Its check is `d·G == pub` (`verify_exposure`).
+- `LockBook.expose(record)` burns every lock of the key and freezes the key in the witness's view. A frozen key gets no debit attested any more, so the drain race ends at each witness that has seen the record. What the view holds for the key counts as burned.
+
+These points are still open, and are owner decisions:
+
+- the window before the witnesses have seen the record;
+- a successor key against griefing;
+- whether to refuse incoming transfers to a frozen key (today they are accepted and count as burned);
+- the quantum carve-out;
+- serving exposure records from `pulse node`.
+
+**Limit of the rule.** It only bites keys that hold value. Attester keys held nothing before R4b; since #412 a registered attester holds a bond, which an exposure burns.
 
 ## 7. Sinks and fees
 
@@ -180,7 +205,8 @@ It credits each issuance once, and each job digest once across the web. A self-c
 | collateral slashing (`pouw/dispute.py`) | none: it is a counter, and no PLS moves | accounting only |
 | crowdfunding fee (`campaign.settlement_fee`) | none: an opt-in transfer to the campaign's `fee_payee` | implemented, per campaign |
 | verifier kickback (`VerifierRewardLedger`) | none today: it is never transferred | accounting only |
-| burn on exposure | burns the exposed balance | owner decision, not implemented |
+| burn on exposure | burns the exposed balance and its locks | in the witness view (`LockBook.expose`, #412); not yet served by `pulse node` |
+| burn on a slash | burns the offender's locks, such as an attester bond | in the witness view (`LockBook.on_slash`, #412); not yet served by `pulse node` |
 | transfer or attestation fees | n/a | do not exist |
 
 Circulating supply therefore only grows. Spam is limited only by p2p rate limits (`ServeBudget`, reputation, policing), not by a price.
@@ -344,6 +370,15 @@ Exact as well. `tests/property/test_witnessed_issuance.py` measures the double s
 | 4/5 | 1000 | 800 | 1000 |
 | 1/1 | 1000 | 1000 | 1000 |
 
+#### Attester bond (R4b): smallest bond at which a false `useful` attestation does not pay (10-unit job, escrow 10000, mint 5000, k = 1)
+
+| gain per false attestation | before R4b: bond lost | bond needed, 100.0% of false attestations proven | bond needed, 50.0% of false attestations proven | bond needed, 5.0% of false attestations proven |
+|---|---|---|---|---|
+| the 10% attester fee (500) | 0 | 500 | 1000 | 10000 |
+| the whole mint, to an accomplice (5000) | 0 | 5000 | 10000 | 100000 |
+
+This table is exact. The bond burns at the first proof, so an attester whose false attestations are proven with chance p expects 1/p of them before it loses the bond. The bond must exceed `gain / p`. Before R4b nothing was at stake, so every false attestation was free.
+
 ## 9. Gaps
 
 Ordered by impact on a large PLS web.
@@ -422,7 +457,16 @@ These are proposed follow-up changes and are not implemented here. Each keeps th
      - Two limits apply:
        - The attester's node holds the fee as pending credit until its witnesses confirm the worker's debit, and today they cannot (G6, R2).
        - At a full recompilation, which is what `attest_useful_work` does today, a 10% fee rewards attesters but does not cover their cost. The 100% release below assumes sampled re-execution, which is not yet implemented.
-   - **The bond (R4b) is still open (#412).** The finality slashing path (`on_slash`, #407 and #419) takes evidence of two conflicting records by one witness key. A false work attestation is one record, proven false by re-execution, and attester keys are not witnesses. The bond must sit in a lock that no single party can spend.
+   - **The bond (R4b) is in the library (#412).**
+     - The bond is a lock (§3.4) with purpose `attester-bond`, held by the web's witnesses.
+     - `FinalityGadget.register_attester(pub, bond=...)` refuses a bond below `min_attester_bond`. `LockBook.register_attester` passes the bond that `pub` holds locked past the last finalised epoch.
+     - `false-work` evidence (#426) reaches `on_slash`, and `LockBook.on_slash` burns the bond.
+     - An expired bond with no evidence is released.
+     - The table in §8.2 sizes the bond.
+     - Still open:
+       - serving locks, releases and exposure records from `pulse node`, which needs the witness role of R2 (#410);
+       - the bond size and duration, which are owner decisions;
+       - the attester's units claim, which is not yet slashable.
    - Measured with no altruism: honest rewards released go from 0.0% to 100.0% with 5% re-execution and a 10% fee at k=1.
    - Full re-execution cannot be funded from the mint.
    - **Sizing rule.** A paid attester covers its cost when `fee_bps >= k * reexec_bps * compute_cost / (rate * price)`. For k=3, 5% re-execution and 800/500 this gives 24%, hence the 25% below.

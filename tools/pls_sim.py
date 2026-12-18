@@ -107,6 +107,17 @@ def min_corrupt_double_spend(n: int, q: int, overlap: int) -> int:
     return max(0, 2 * q - 2 * n + overlap)
 
 
+def min_attester_bond(gain: int, proven_bps: int) -> int:
+    """Smallest bond (PLS-wei) at which false ``useful`` attestations do not pay (R4b, #412).
+
+    Each false attestation gains ``gain`` and is proven false (re-executed by someone, and the
+    evidence published) with chance ``proven_bps``. The bond burns at the first proof, so the
+    attester expects ``BPS / proven_bps`` false attestations before it loses the bond. The
+    bond must exceed what they gain: ``gain * BPS / proven_bps``, rounded up.
+    """
+    return -(-gain * BPS // proven_bps)
+
+
 def r2_witness_rows(n: int) -> list[tuple[str, str, str]]:
     """Before and after R2 (#410): a witness set per receiver versus one set per PLS web.
 
@@ -680,6 +691,22 @@ def report(seed: int = 400, epochs: int = 52) -> str:
     for rn, rd in ((1, 2), (4, 5), (1, 1)):
         out.append(f"| {rn}/{rd} | 1000 | {standing_reward(1000, BPS, rate_num=rn, rate_den=rd)} "
                    f"| {standing_reward(1000, 12_500, rate_num=rn, rate_den=rd)} |")
+
+    units = base.max_units
+    escrow = units * base.price
+    mint = escrow * base.rate_num // base.rate_den
+    fee = mint * 1_000 // BPS
+    proven = (BPS, 5_000, 500)
+    out += ["", f"### Attester bond (R4b): smallest bond at which a false `useful` attestation "
+            f"does not pay ({units}-unit job, escrow {escrow}, mint {mint}, k = 1)", "",
+            "| gain per false attestation | before R4b: bond lost | "
+            + " | ".join(f"bond needed, {_pct(p)} of false attestations proven" for p in proven)
+            + " |", "|---|---|" + "---|" * len(proven)]
+    for label, gain in ((f"the 10% attester fee ({fee})", fee),
+                        (f"the whole mint, to an accomplice ({mint})", mint)):
+        out.append(f"| {label} | 0 | "
+                   + " | ".join(f"{min_attester_bond(gain, p)}" for p in proven) + " |")
+
     return "\n".join(out)
 
 
