@@ -198,13 +198,13 @@ and peers take shares as `attestation` messages, as the daemon does.
   (`tests/devnet/test_devnet_coop.py`). `tests/interop/test_fabric_coop.py` runs five nodes, all
   in the committee, one of them silent.
 
-Measured on the devnet with the beacon and peer sessions (#443), two runs, per node:
+Measured on the devnet with the beacon and peer sessions (#443), three runs, per node:
 
 | per node | coop off | coop on, with the beacon |
 |---|---|---|
-| record signature checks (incl. batches and beacon shares) | 452 | 231 – 255 (51 – 56 %) |
-| ECDSA verifications + ECDH of the process | 481 | 264 – 286 (55 – 59 %) |
-| all records everywhere after | 12 – 20 s | 25 – 71 s |
+| record signature checks (incl. batches and beacon shares) | 452 | 227 – 255 (50 – 56 %) |
+| ECDSA verifications + ECDH of the process | 481 | 258 – 286 (54 – 59 %) |
+| all records everywhere after | 12 – 24 s | 25 – 71 s |
 
 - **Record checks.** They stay near `r/N + s` (about 160).
 - **Share cost.** Each node checks one share per committee member and epoch, also in epochs without
