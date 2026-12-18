@@ -202,6 +202,9 @@ sync, equivocation gossip, PEX, and a two-party Knit (payment) handshake.
   subject the node holds pending, once per attester key, after checking it:
   - `knit-debit` (witness): the Knit id must be in `account.pending` and the key
     in its `FinalityPolicy`. At quorum the credit is confirmed (`"confirmed"`).
+    On a node with a `gadget`, an attestation that conflicts with an earlier one
+    of the same witness for the same sender nonce is answered with `"slashable"`
+    and becomes `double-debit` evidence.
   - `pls-work-attestation` (re-execution): the issuance CID must be escrowed in
     the node's `treasury`. The record names the job CID, the result digest and the
     verdict `"useful"`. The attester's owner comes from the signed `node-profile`
@@ -210,7 +213,6 @@ sync, equivocation gossip, PEX, and a two-party Knit (payment) handshake.
     owner is unknown and the attestation is refused. At `attestations_required`
     distinct foreign owners the reward is paid out (`"released"`). Browser and
     BT nodes (Ed25519 or P-256 keys) cannot sign work attestations yet.
-
   - `checkpoint-vote` (finality gadget, `fabric/checkpoint.py`): only on a node
     with a `gadget`. The checkpoint records the vote needs ride along in
     `checkpoints`. The status is `"kept"`, `"duplicate"` or `"slashable"`. A
@@ -220,7 +222,7 @@ sync, equivocation gossip, PEX, and a two-party Knit (payment) handshake.
   A repeated or re-signed attestation returns `"duplicate"` and counts once.
   How a witness learns of a debit is unchanged (`DebitWitness`).
 - **Slashing evidence** — `gossip_slashing_evidence` sends a `vote-slashing`
-  record (a double or surround vote) as `slashing-evidence`. The receiver
+  record (a double or surround vote, or a double debit) as `slashing-evidence`. The receiver
   re-verifies it from its own bytes before the key is slashed; the reply is
   `slashing-ack`. Checkpoints, finalisation, witness-set changes and the safety
   argument are in [`FINALITY.md`](FINALITY.md).
@@ -246,6 +248,10 @@ environment variables.
 | `--bootstrap PATH` | `PULSE_BOOTSTRAP` | none | A signed `bootstrap-registry` record (JSON). Its relays join the pool after the `--relay` URLs. |
 | `--bootstrap-publisher KEY` | `PULSE_BOOTSTRAP_PUBLISHER` | none | The public key the registry must be signed by. Required with `--bootstrap`. |
 | `--region TAG` | `PULSE_REGION` | none | This node's coarse region, `EU` or `EU-NL`. Registry relays in that region are tried first. |
+| `--checkpoints` | `PULSE_CHECKPOINTS` | off | Run the finality gadget over the `--witness` set ([`FINALITY.md`](FINALITY.md#daemon)). |
+| `--checkpoint-genesis-ms MS` | `PULSE_CHECKPOINT_GENESIS_MS` | none | Genesis time shared by all daemons of the web. Required with `--checkpoints`. |
+| `--epoch-ms MS` | `PULSE_EPOCH_MS` | 60000 | Checkpoint epoch length. |
+| `--checkpoint-peer ADDR` (repeatable) | `PULSE_CHECKPOINT_PEERS` (comma-separated) | none | `HOST:PORT` or peer URI that receives checkpoint votes and slashing evidence. |
 
 - **Relays.** The relays form a `RelayPool` sharing one random mailbox; the node
   prints its `relay://mailbox@url` address at start.
