@@ -279,9 +279,10 @@ def verify_exposure(record) -> Optional[str]:
 class Supply:
     """One witness view's PLS supply, in PLS-wei.
 
-    ``genesis + minted + funded == circulating + locked + burned`` after every operation. In a
-    daemon nothing else funds a view, so there ``genesis + minted == circulating + locked +
-    burned``.
+    ``genesis + minted + bootstrap_minted + funded == circulating + locked + burned`` after every
+    operation. In a daemon nothing else funds a view, so there ``genesis + minted +
+    bootstrap_minted == circulating + locked + burned``. ``bootstrap_minted`` is the capped
+    bootstrap allowance (``token.bootstrap``), on a line of its own.
     """
 
     genesis: int        # the view's genesis balances (development only)
@@ -290,10 +291,11 @@ class Supply:
     circulating: int    # balances of keys that are not frozen
     locked: int         # locks not yet released or burned
     burned: int         # burned locks, plus what frozen (exposed) keys hold
+    bootstrap_minted: int = 0   # bootstrap allowance the view credited (``credit_bootstrap``)
 
     @property
     def conserved(self) -> bool:
-        return (self.genesis + self.minted + self.funded
+        return (self.genesis + self.minted + self.bootstrap_minted + self.funded
                 == self.circulating + self.locked + self.burned)
 
 
@@ -341,9 +343,10 @@ class LockBook:
     def supply(self) -> Supply:
         w = self.witness
         frozen = w.total(NATIVE, frozen=True)
-        return Supply(genesis=self.genesis, minted=w.minted, funded=w.funded - w.minted,
+        return Supply(genesis=self.genesis, minted=w.minted,
+                      funded=w.funded - w.minted - w.bootstrap_minted,
                       circulating=w.total(NATIVE, frozen=False), locked=self.locked,
-                      burned=self.burned_locks + frozen)
+                      burned=self.burned_locks + frozen, bootstrap_minted=w.bootstrap_minted)
 
     # operations
 
