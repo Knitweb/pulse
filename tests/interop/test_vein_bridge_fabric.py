@@ -5,8 +5,8 @@ without ``await``, so on a running node nothing was woven or announced. These
 tests publish a contract and its proof on node A and check that B holds both
 records and the ``executes`` edge, over direct TCP and over the relay mailbox.
 
-They need no ``knitweb_vein``: the bridge only reads attributes of the job and
-proof, so plain stand-ins are enough (CI does not install ``knitweb_vein``).
+They run on plain stand-ins: the bridge only reads attributes of the job and proof, so
+no executor is needed here (the executor flow is tests/interop/test_vein_p2p.py).
 """
 
 from __future__ import annotations
