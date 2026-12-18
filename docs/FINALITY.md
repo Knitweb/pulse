@@ -291,8 +291,29 @@ worker's own view.
 **Debits.** A daemon that receives a Knit asks the witness peers to attest the payer's debit
 (`debit-request`). A witness attests against its view, which now holds the minted PLS.
 
+**A witness that missed a claim** (#447). The worker resends a claim only while its daemon
+runs. A witness that was offline then lacks the credit, and its view refuses the consumer's
+next nonce or the worker's spend. On such a refusal (and on a claim it can no longer verify)
+the witness answers `refused` or `bad-claim` at once, and in the background:
+
+1. It asks each witness peer which credits it holds for the keys involved
+   (`claim-request {pub}`, the newest 64), and keeps those missing in its own view.
+2. For each one it asks the peers that hold it in turn (`claim-request {issuance}`): the first
+   answer carries the issuance record and the settlement Knit that peer kept with its credit,
+   and every answer carries that peer's own `issuance-credit` and `knit-debit` attestations. It
+   stops at a quorum.
+3. `credit_witnessed` credits only when the settlement Knit's signatures hold, it pays the
+   escrow to the issuance's worker, and a witness quorum signed both the credit and the debit.
+   It applies the fetched credits in the consumers' nonce order.
+
+It does not re-run `verify_claim`: at least one honest witness in the quorum did when the
+claim was fresh, and the checks that depend on the time (owner records that resolve now, a bond
+that runs past the current epoch) would refuse an old claim that was valid. A key is fetched at
+most once every 2 s. The next chase round of the worker or payee then finds the view complete.
+
 **Persistence.** A witness daemon saves its view (balances, nonces, signed debit slots,
-issuance credits) in `<wallet>.witness` before any attestation leaves it. A witness that forgot
+issuance credits, and since #447 the issuance record and settlement Knit of each credit, which
+it serves to peers that missed it) in `<wallet>.witness` before any attestation leaves it. A witness that forgot
 a nonce it attested could attest a second Knit for it, and that is slashable as a double debit.
 
 **Compute.** Witnesses check signatures, owner records and integer bounds. Only the k attesters
@@ -413,17 +434,50 @@ before.
   in its view.
 - **Hooks.** `run_node(on_slash=…)` is passed to the gadget unchanged.
 
+### Catch-up from peers (#447)
+
+A daemon that was offline pulls what it missed from its peers and checks it as if it had seen
+it live (`p2p/catchup.py`).
+
+- **Checkpoints.** The epoch loop runs `catch_up` before the first epoch after a start (unless
+  the web is younger than two epochs), and again whenever a peer votes from a source this
+  daemon has not justified (`sync_hint`).
+  1. It asks one checkpoint peer at a time with `checkpoint-sync {network, after, cid}`: its
+     last finalised checkpoint.
+  2. The peer answers `checkpoint-chain` with every checkpoint from there up to its last
+     justified one, and its slashing evidence. For each justified checkpoint it adds one
+     quorum of the votes of a link that justifies it (`FinalityGadget.justifying_votes`: the
+     parent link first, and only as many keys as the requester needs, not every vote). The
+     quorum is sized for the requester's view: above its last finalised checkpoint a declared
+     set has not been handed over yet, so the old set must co-sign there. A reply
+     holds at most 64 justified checkpoints; `more` says another page follows.
+  3. The daemon checks the evidence from its own bytes, adds the checkpoints, and replays the
+     votes through `add_vote`. That checks each signature, the witness sets (including the
+     hand-over of a declared set) and the 2/3 threshold, and derives justification and
+     finality itself. A peer cannot make it finalise anything the witnesses did not sign: a
+     chain with too few valid votes, or with votes by keys outside the set, moves nothing.
+  4. It stops at the first peer that moved it forward. The witness then votes from a justified
+     source at or above its stored one, so its slashing protection lets it vote again.
+- **Issuance credits.** See [Witnessed issuance](#witnessed-issuance-and-one-witness-set-per-pls-web-410):
+  a witness whose view refuses a claim or a Knit fetches the credits it lacks for those keys
+  (`claim-request`) and credits each one only with a witness quorum of credits and settlement
+  debits (`token.issuance.credit_witnessed`).
+- **Devnet.** `checkpoints = true` in the devnet config makes the node wallet keys the witness
+  set. `tests/devnet/test_devnet_catch_up.py` kills a node, lets the others finalise three
+  epochs, restarts it, and checks that the others count its votes again.
+
 ## Limits
 
 - The gadget does not choose an epoch's `state`. Witnesses must agree on it, for example the
   head of a feed they all replicate.
-- A restarted or late daemon does not sync past checkpoints. Its gadget starts from genesis
-  and does not store votes, so it cannot justify recent checkpoints again. Its slashing
-  protection keeps it from signing slashable votes, but it stays an observer. Checkpoint sync
-  belongs to the snapshot and fast-sync item of #400.
-- After a restart, evidence is gone and `account.finality` falls back to the configured
-  `--witness` set, including keys that were removed before the restart. Dropping such a key
-  from `--witness` does not help either, because the genesis commits to the set.
+- A restarted daemon replays the chain from genesis or from its last finalised checkpoint
+  (#447): the gadget is not saved, so one peer must answer the first sync. With no peer
+  reachable it stays an observer until one is, and its slashing protection keeps it from
+  signing slashable votes meanwhile. The replay checks one quorum of signatures per epoch;
+  a snapshot that skips old epochs belongs to the fast-sync item of #400.
+- After a restart, evidence and declared sets come back with the first sync, and at most 64
+  pieces of evidence travel per reply. Until that sync `account.finality` is the configured
+  `--witness` set, including keys that were removed before the restart.
 - The default epoch `state` carries no payload yet.
 - Removing a slashed key relies on the next checkpoint being built with `propose()`.
   `cast_checkpoint_vote` votes for any target, including one that keeps the key. Nodes that
@@ -431,8 +485,8 @@ before.
   until the evidence has spread.
 - Votes, evidence and the debit index live in memory. Only the witness's last vote persists.
 - Bonds (#439) follow the gadget's last finalised epoch. Right after a restart that epoch is
-  genesis again, so a bond that has expired counts until the daemon finalises recent epochs
-  again, and no lock is released before then. A slashed or exposed key stays barred
+  genesis again until the first sync (#447), so a bond that has expired can count briefly, and
+  no lock is released before then. A slashed or exposed key stays barred
   (`<wallet>.bonds`), and a burned lock stays burned (`<wallet>.witness`).
 - A reward that the worker released on a bond the witnesses no longer accept waits for the
   witnesses forever, because their answer `bad-claim` is final. This happens when they hold
