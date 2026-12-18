@@ -70,6 +70,9 @@ class IdentitySource(Enum):
     #: A no-round-trip :class:`~knitweb.p2p.identity.PiggybackProof` verified
     #: (signature good *and* timestamp fresh); the key is ``node:<pubkey>``.
     PIGGYBACK = "piggyback"
+    #: A session proof (#443) verified: an HMAC under the pairwise key this gate
+    #: derived after an earlier full proof from the same key.
+    SESSION = "session"
     #: No proof was presented, or the presented proof failed to verify / was
     #: stale; the verdict falls back to the carrier (``tcp:``/``relay:``) key, so
     #: every pre-gate peer keeps its existing behavior unchanged.
@@ -103,6 +106,9 @@ class GateVerdict:
     pubkey: Optional[str]
     #: The carrier key the connection arrived on (always present, for audit).
     carrier_key: str
+    #: Peer sessions (#443): True when this request's full proof opened or renewed a
+    #: session, False when its session proof failed, None otherwise.
+    session: Optional[bool] = None
 
     @property
     def accepted(self) -> bool:
@@ -141,6 +147,8 @@ class PeerIdentityGate:
         proof_window_s: int = identity.DEFAULT_PROOF_WINDOW_S,
         nonce_source: Optional[Callable[[], bytes]] = None,
         seen_proof_cap: int = identity.DEFAULT_SEEN_PROOF_CAP,
+        session_ttl_s: int = identity.DEFAULT_SESSION_TTL_S,
+        session_cap: int = identity.DEFAULT_SESSION_CAP,
     ) -> None:
         if not isinstance(reputation, PeerReputation):
             raise TypeError("reputation must be a PeerReputation")
@@ -154,6 +162,9 @@ class PeerIdentityGate:
         # Replay-within-window cache (#90): a verbatim PiggybackProof is accepted at
         # most once. Bounded + integer-only; the clock is injected per resolve().
         self._seen = identity.SeenProofCache(capacity=seen_proof_cap)
+        # Pairwise session keys by peer network pubkey (#443), opened only by a
+        # verified full proof, so a session proof never triggers an ECDH.
+        self._sessions = identity.SessionKeys(ttl=session_ttl_s, capacity=session_cap)
 
     # ── Connection setup ──────────────────────────────────────────────────────
 
@@ -176,6 +187,7 @@ class PeerIdentityGate:
         proof: Optional[Union[Proof, PiggybackProof]] = None,
         now: Optional[int] = None,
         binding: bytes = b"",
+        own_key: Optional[str] = None,
     ) -> GateVerdict:
         """Resolve the reputation key for a connection and rule ACCEPT/REJECT.
 
@@ -204,6 +216,12 @@ class PeerIdentityGate:
         rejected to carrier fallback. Default empty binding preserves the unbound
         behaviour for callers that do not bind.
 
+        Peer sessions (#443): with ``own_key`` (this node's network private key), a
+        verified full piggyback proof opens or renews a session for its pubkey. A
+        session proof from that pubkey is then checked by HMAC under the pairwise
+        key, with the same binding, freshness and replay checks. A session proof
+        without a live session falls back to the carrier.
+
         Never raises on a bad/forged/stale/replayed proof — a failed proof is simply
         a carrier fallback (defence-in-depth: a malformed proof must not be a DoS
         lever against the handshake).
@@ -213,6 +231,7 @@ class PeerIdentityGate:
         rep_key = carrier_key
         source = IdentitySource.CARRIER
         pubkey: Optional[str] = None
+        session: Optional[bool] = None
 
         if isinstance(proof, Proof) and challenge is not None:
             proven = identity.verify_proof(challenge, proof)
@@ -225,8 +244,9 @@ class PeerIdentityGate:
                 raise ValueError("now is required to verify a PiggybackProof")
             if not isinstance(now, int) or isinstance(now, bool):
                 raise TypeError("now must be int")
+            key = self._sessions.get(proof.pubkey, now=now) if proof.mac else None
             resolved = identity.verify_id_proof(
-                proof, now=now, window=self._window, binding=binding
+                proof, now=now, window=self._window, binding=binding, session=key
             )
             # Accept at most once within the window: a verbatim replay of an
             # already-seen proof is treated as unproven (carrier fallback), so a
@@ -237,7 +257,14 @@ class PeerIdentityGate:
                 # verify_id_proof already returns the namespaced node:<pubkey>.
                 rep_key = resolved
                 pubkey = proof.pubkey
-                source = IdentitySource.PIGGYBACK
+                if proof.mac:
+                    source = IdentitySource.SESSION
+                else:
+                    source = IdentitySource.PIGGYBACK
+                    if own_key is not None:
+                        session = self._open_session(proof.pubkey, own_key, now)
+            elif proof.mac:
+                session = False
 
         decision = (
             GateDecision.REJECT
@@ -250,7 +277,18 @@ class PeerIdentityGate:
             decision=decision,
             pubkey=pubkey,
             carrier_key=carrier_key,
+            session=session,
         )
+
+    def _open_session(self, pubkey: str, own_key: str, now: int) -> Optional[bool]:
+        """Open or renew the session for ``pubkey``; one ECDH only when it is new."""
+        key = self._sessions.get(pubkey, now=now)
+        if key is None:
+            key = identity.session_key(own_key, pubkey)
+            if key is None:
+                return None
+        self._sessions.put(pubkey, key, now=now)
+        return True
 
     # ── Consequence — routes through the verdict's resolved key ────────────────
 
@@ -272,6 +310,7 @@ class PeerIdentityGate:
             decision=GateDecision.REJECT if now_banned else GateDecision.ACCEPT,
             pubkey=verdict.pubkey,
             carrier_key=verdict.carrier_key,
+            session=verdict.session,
         )
 
     def is_banned(self, verdict: GateVerdict) -> bool:

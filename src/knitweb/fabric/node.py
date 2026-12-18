@@ -1150,7 +1150,7 @@ class FabricNode(BaseNode):
                 f"peer {key} timed out; backing off for {math.ceil(until - now)}s"
             )
         try:
-            resp = await self.dialer.dial(peer, self._stamp_id_proof(msg))
+            resp = await self._dial_with_id(peer, msg)
         except TimeoutError:
             self.metrics.incr("dial_timeouts")
             pause = min(PEER_BACKOFF_MAX_S, PEER_BACKOFF_MIN_S << min(strikes, 16))
