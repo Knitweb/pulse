@@ -126,28 +126,43 @@ jobs:
           with open("throwaway.sigstore.json", encoding="utf-8") as fh:
               bundle = json.load(fh)
 
-          # Walk the bundle looking for a "rawBytes" field holding the signing certificate.
-          # Done this way (rather than a fixed key path) because the exact nesting of the
-          # sigstore bundle schema has changed across versions; this stays correct as long
-          # as the field name itself does not.
-          def find_raw_bytes(node):
+          # The exact shape of a cosign --bundle file has changed across cosign versions.
+          # cosign 2.4.1's `sign-blob --bundle` writes the older, flat
+          # {"base64Signature": ..., "cert": "<base64 PEM>", "rekorBundle": {...}} shape
+          # (its top-level "cert" is a base64-encoded PEM certificate). Newer/other tooling
+          # may instead write the sigstore-bundle-spec shape, where the certificate sits as
+          # base64 DER under verificationMaterial.certificate.rawBytes. Handle both: find
+          # the first "cert" or "rawBytes" field anywhere in the document, and write out
+          # whatever it decodes to -- PEM text is used as-is, raw DER bytes are wrapped in
+          # PEM headers -- so `openssl x509` can read it either way.
+          def find_cert_field(node):
               if isinstance(node, dict):
-                  if "rawBytes" in node:
-                      yield node["rawBytes"]
+                  for key in ("cert", "rawBytes"):
+                      if key in node and isinstance(node[key], str):
+                          yield node[key]
                   for value in node.values():
-                      yield from find_raw_bytes(value)
+                      yield from find_cert_field(value)
               elif isinstance(node, list):
                   for item in node:
-                      yield from find_raw_bytes(item)
+                      yield from find_cert_field(item)
 
-          candidates = list(find_raw_bytes(bundle))
+          candidates = list(find_cert_field(bundle))
           if not candidates:
               raise SystemExit(
-                  "no rawBytes field found in the bundle; top-level keys: "
+                  "no cert/rawBytes field found in the bundle; top-level keys: "
                   + ", ".join(bundle.keys())
               )
 
-          with open("throwaway-cert.der", "wb") as fh:
-              fh.write(base64.b64decode(candidates[0]))
+          decoded = base64.b64decode(candidates[0])
+          if decoded.startswith(b"-----BEGIN"):
+              pem = decoded
+          else:
+              pem = (
+                  b"-----BEGIN CERTIFICATE-----\n"
+                  + base64.encodebytes(decoded)
+                  + b"-----END CERTIFICATE-----\n"
+              )
+          with open("throwaway-cert.pem", "wb") as fh:
+              fh.write(pem)
           PY
-          openssl x509 -in throwaway-cert.der -inform der -noout -ext subjectAltName
+          openssl x509 -in throwaway-cert.pem -noout -ext subjectAltName
