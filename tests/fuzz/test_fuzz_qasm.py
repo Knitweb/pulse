@@ -29,3 +29,13 @@ def test_simulator_front_end(qasm):
 @given(st.text(alphabet="qreg[]0123456789;\n rxyzhcpiswt(),.-*/", max_size=200))
 def test_simulator_on_qasm_shaped_noise(qasm):
     fz.check_qasm(qasm)
+
+
+@given(fz.shots_values)
+def test_shots_are_validated_and_capped(shots):
+    fz.check_shots(shots)
+
+
+@given(st.lists(st.floats(0, 1e6), min_size=1, max_size=40), st.floats(0, 1))
+def test_sampling_lookup_matches_the_linear_scan(weights, r):
+    fz.check_sampling_matches_linear_scan(weights, r)

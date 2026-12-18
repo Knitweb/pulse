@@ -27,6 +27,10 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from cryptography.hazmat.primitives.asymmetric.utils import (
+    decode_dss_signature,
+    encode_dss_signature,
+)
 from hypothesis import strategies as st
 
 from knitweb.core import canonical, crypto
@@ -267,6 +271,7 @@ def check_verify_mutation(index: int, message: bytes, which: str, ops) -> None:
     priv, pub = keypairs()[index % len(keypairs())]
     sig = crypto.sign(priv, message)
     assert crypto.verify(pub, message, sig) is True
+    assert crypto.is_low_s(sig), "sign produced a high-s signature"
     with time_cap("crypto.verify"):
         if which == "sig":
             other = mutate(bytes.fromhex(sig), ops).hex()
@@ -292,6 +297,34 @@ def check_notation_variants(index: int, message: bytes) -> None:
     for sig2 in (sig.upper(), " " + sig, sig + " ", "0x" + sig, sig + "00", sig[:-2]):
         if sig2 != sig:
             assert crypto.verify(pub, message, sig2) is False, sig2
+
+
+def check_canonical_signature(sig: Any) -> None:
+    """``canonical_signature`` raises only ``ValueError``; its result is low-s and a fixed point."""
+    with time_cap("canonical_signature"):
+        try:
+            low = crypto.canonical_signature(sig)
+        except ValueError:
+            assert crypto.is_low_s(sig) is False
+            return
+    assert crypto.is_low_s(low) and crypto.canonical_signature(low) == low
+    assert crypto.is_low_s(sig) is (low == sig)
+
+
+def check_signature_twin(index: int, message: bytes) -> None:
+    """Both spellings of a signature (``s`` and ``n - s``) map to the one low-s form.
+
+    ``verify`` still accepts the high-s twin: refusing it is a protocol decision that has not
+    been taken. When it is, this is the property to flip.
+    """
+    priv, pub = keypairs()[index % len(keypairs())]
+    low = crypto.sign(priv, message)
+    r, s = decode_dss_signature(bytes.fromhex(low))
+    high = encode_dss_signature(r, crypto._ORDER - s).hex()
+    assert high != low and not crypto.is_low_s(high)
+    assert crypto.canonical_signature(high) == low == crypto.canonical_signature(low)
+    assert crypto.verify(pub, message, low) is True
+    assert crypto.verify(pub, message, high) is True   # accepted for now
 
 
 def check_address_text(text_: Any) -> None:
@@ -748,6 +781,39 @@ def check_qasm(qasm: str) -> None:
             return
     assert sum(counts.values()) == shots
     assert counts == simulator.simulate_counts(qasm, shots, 7)  # deterministic
+
+
+shots_values = st.one_of(
+    st.integers(-5, 120), st.integers(-(2**70), 2**70), st.floats(), st.none(), st.text(max_size=4),
+    st.booleans(), st.binary(max_size=2), st.sampled_from([50, 51, 49, 0, 1, simulator.MAX_SHOTS + 1]),
+)
+
+
+def check_shots(shots: Any) -> None:
+    """``shots`` is validated before any sampling: a bad value is a ``ValueError``, above the
+    limit too, and a value inside it gives a histogram of exactly that many shots."""
+    qasm = "OPENQASM 2.0;\nqreg q[2];\nh q[0];\ncx q[0],q[1];"
+    with time_cap("simulate_counts(shots)"):
+        try:
+            counts = simulator.simulate_counts(qasm, shots, 3, max_shots=50)
+        except ValueError:
+            assert not (type(shots) is int and 1 <= shots <= 50), shots
+            return
+    assert type(shots) is int and 1 <= shots <= 50
+    assert sum(counts.values()) == shots
+
+
+def check_sampling_matches_linear_scan(weights: list[float], r: float) -> None:
+    """The O(log) lookup picks the index the original linear scan did."""
+    total = sum(weights) or 1.0
+    cum, running = [], 0.0
+    for w in weights:
+        running += w / total
+        cum.append(running)
+    k = 0
+    while k < len(cum) - 1 and r > cum[k]:
+        k += 1
+    assert min(simulator.bisect.bisect_left(cum, r), len(cum) - 1) == k
 
 
 # ---------------------------------------------------------------------------
