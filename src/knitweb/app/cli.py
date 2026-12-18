@@ -43,6 +43,7 @@ from ..lens import KnitwebLensAdapter
 from ..ledger.finality import FinalityPolicy
 from ..ledger.node import AccountNode
 from ..p2p.node import AsyncioP2PNode, PeerAddress
+from ..p2p.bootstrap import check_region, order_relays, verify_registry
 from ..p2p.owner import did_key, profile_record
 from ..p2p.relay import HttpPoster, RelayPool
 from ..token.mint import Treasury
@@ -368,6 +369,14 @@ class NodeConfig:
       e.g. ``https://5mart.ml``. The daemon is then also reachable through them (a
       :class:`~knitweb.p2p.relay.RelayPool`: fanout, failover, backoff) and dials
       ``relay://`` peers through them. One URL works like a single relay.
+    * ``bootstrap`` (``--bootstrap``, ``PULSE_BOOTSTRAP``): path to a signed
+      ``bootstrap-registry`` record (JSON, :mod:`knitweb.p2p.bootstrap`). Its relays join
+      the pool after the ``--relay`` URLs. ``bootstrap_publisher``
+      (``--bootstrap-publisher``, ``PULSE_BOOTSTRAP_PUBLISHER``) is the public key the
+      record must be signed by; it is required with ``bootstrap``.
+    * ``region`` (``--region``, ``PULSE_REGION``): this node's self-declared coarse
+      region, ``EU`` or ``EU-NL``. Registry relays in the same country, then the same
+      continent, are tried first. Optional; never looked up from an IP address.
 
     Invalid values raise ``ValueError`` here, so the daemon does not start with them.
     """
@@ -377,6 +386,9 @@ class NodeConfig:
     attestations_required: int = 1
     delegation: str | None = None
     relays: tuple[str, ...] = ()
+    bootstrap: str | None = None
+    bootstrap_publisher: str | None = None
+    region: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "witnesses", tuple(self.witnesses))
@@ -384,6 +396,12 @@ class NodeConfig:
         for url in self.relays:
             if not url.startswith(("https://", "http://")):
                 raise ValueError(f"relay must be an http(s) base URL, got {url!r}")
+        if self.region is not None:
+            object.__setattr__(self, "region", check_region(self.region))
+        if self.bootstrap is not None and self.bootstrap_publisher is None:
+            raise ValueError("a bootstrap registry needs the publisher key it must be signed by")
+        if self.bootstrap_publisher is not None:
+            crypto.address(self.bootstrap_publisher)  # raises unless canonical key hex
         for key in self.witnesses:
             crypto.address(key)  # raises unless lowercase 33-byte compressed hex
         if self.witness_quorum is not None and not self.witnesses:
@@ -407,9 +425,29 @@ class NodeConfig:
             "relays": tuple(
                 u.strip() for u in environ.get("PULSE_RELAYS", "").split(",") if u.strip()
             ),
+            "bootstrap": environ.get("PULSE_BOOTSTRAP") or None,
+            "bootstrap_publisher": environ.get("PULSE_BOOTSTRAP_PUBLISHER") or None,
+            "region": environ.get("PULSE_REGION") or None,
         }
         values.update({k: v for k, v in flags.items() if v is not None})
         return cls(**{k: v for k, v in values.items() if v is not None})
+
+    def relay_urls(self) -> list[str]:
+        """The ``--relay`` URLs, then the bootstrap registry's relays nearest ``region`` first.
+
+        Reads and verifies the registry file; raises ``ValueError`` if it is not signed by
+        ``bootstrap_publisher`` (``OSError`` if it cannot be read). Duplicates are dropped.
+        """
+        urls = [u.rstrip("/") for u in self.relays]
+        if self.bootstrap is not None:
+            with open(self.bootstrap, encoding="utf-8") as fh:
+                record = json.load(fh)
+            if not verify_registry(record, self.bootstrap_publisher):
+                raise ValueError(
+                    f"{self.bootstrap}: not a bootstrap registry signed by the given publisher"
+                )
+            urls += order_relays(record, self.region)
+        return list(dict.fromkeys(urls))
 
     def finality(self) -> FinalityPolicy | None:
         """The witness policy, or ``None`` when no witnesses are configured."""
@@ -488,10 +526,12 @@ async def run_node(
     that confirms received Knits, and the treasury that releases escrowed rewards on
     work attestations. Escrowed rewards persist in ``<wallet>.escrow`` and are loaded at
     start. ``on_start(p2p)`` is called once the node listens, before ``ready``; record a
-    finished job with :func:`complete_job`. With ``config.relays`` the daemon also listens
+    finished job with :func:`complete_job`. With relays (``config.relays`` and the
+    bootstrap registry, see :meth:`NodeConfig.relay_urls`) the daemon also listens
     on a relay pool next to TCP (``relay_poster`` lets tests use an in-process relay).
     """
     config = NodeConfig.from_env() if config is None else config
+    relay_urls = config.relay_urls()  # a bad bootstrap registry stops the start here
     node = store.load_node(path)
     node.finality = config.finality()
     treasury = Treasury(attestations_required=config.attestations_required)
@@ -502,11 +542,12 @@ async def run_node(
     await p2p.start()
     print(f"knitweb node {node.address} listening on {p2p.host}:{p2p.port}")
     relays = None
-    if config.relays:
-        relays = RelayPool.from_urls(list(config.relays), poster=relay_poster)
+    if relay_urls:
+        relays = RelayPool.from_urls(relay_urls, poster=relay_poster)
         p2p.add_transport(relays)  # relay:// peers are dialed through the pool
         await relays.listen(p2p._dispatch, p2p._on_frame_fault)
-        print(f"  relay: {relays.local_address().uri()} ({len(config.relays)} relay(s))")
+        region = f", region {config.region}" if config.region else ""
+        print(f"  relay: {relays.local_address().uri()} ({len(relay_urls)} relay(s){region})")
     if node.finality is None:
         print("  received credit stays pending: no witnesses configured")
     else:
@@ -713,6 +754,15 @@ def _build_parser() -> argparse.ArgumentParser:
     n.add_argument("--relay", action="append", default=None,
                    help="mailbox relay base URL to be reachable through "
                         "(repeatable; env PULSE_RELAYS)")
+    n.add_argument("--bootstrap", default=None,
+                   help="signed bootstrap-registry JSON whose relays join the pool "
+                        "(env PULSE_BOOTSTRAP)")
+    n.add_argument("--bootstrap-publisher", default=None,
+                   help="public key the bootstrap registry must be signed by "
+                        "(env PULSE_BOOTSTRAP_PUBLISHER)")
+    n.add_argument("--region", default=None,
+                   help="this node's coarse region, e.g. EU or EU-NL; same-region relays "
+                        "first (optional; env PULSE_REGION)")
 
     pay = sub.add_parser("pay", help="send PLS to a running peer")
     pay.add_argument("--wallet", required=True)
@@ -799,6 +849,9 @@ def main(argv: list[str] | None = None) -> int:
                 attestations_required=args.attestations_required,
                 delegation=args.delegation,
                 relays=tuple(args.relay) if args.relay else None,
+                bootstrap=args.bootstrap,
+                bootstrap_publisher=args.bootstrap_publisher,
+                region=args.region,
             )
             asyncio.run(run_node(args.wallet, _parse_addr(args.listen), config=config))
         except (OSError, ValueError) as exc:
