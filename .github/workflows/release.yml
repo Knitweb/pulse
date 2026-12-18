@@ -1,0 +1,135 @@
+name: Release signing
+
+# Builds the release artifacts (sdist + wheel) for a tagged version and signs them with
+# sigstore/cosign using GitHub Actions OIDC ("keyless" signing) -- no stored private key.
+# See docs/RELEASE_SIGNING.md for how to verify a signed release.
+#
+# There is no release process in this repository yet (no tags, no GitHub Releases at the
+# time this workflow was added -- see issue #483). This is deliberately the minimal
+# version: build on tag push, sign, attach to the release. It introduces no packaging or
+# versioning scheme beyond the `version` already carried in pyproject.toml.
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch: {}
+  # Lets a pull request that touches this file run the dry-run job below, so the signing
+  # mechanics are exercised in CI without cutting a release or creating a tag.
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - "docs/RELEASE_SIGNING.md"
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Build and sign release artifacts
+    # Belt-and-braces: the push trigger above is already scoped to v*.*.* tags, but this
+    # keeps the job from ever running for workflow_dispatch or pull_request events.
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # to create the GitHub Release and upload assets
+      id-token: write # keyless OIDC signing; no secret is stored or read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Tag must match pyproject.toml version
+        run: |
+          set -euo pipefail
+          tag_version="${GITHUB_REF_NAME#v}"
+          pkg_version="$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")"
+          if [ "$tag_version" != "$pkg_version" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} does not match pyproject.toml version ${pkg_version}" >&2
+            exit 1
+          fi
+
+      - name: Build sdist and wheel
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@d58896d6a1865668819e1d91763c7751a165e159 # v3.7.0
+        with:
+          cosign-release: "v2.4.1"
+
+      - name: Sign release artifacts (keyless, GitHub Actions OIDC)
+        run: |
+          set -euo pipefail
+          for f in dist/*; do
+            cosign sign-blob --yes --bundle "${f}.sigstore.json" "$f"
+          done
+
+      - name: Create GitHub Release with the built + signed artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --verify-tag \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes \
+            dist/*
+
+  dry-run:
+    name: Dry run signing mechanics (no artifact, no release, no tag)
+    # Only for an explicit manual run, or a same-repo PR touching this workflow (fork PRs
+    # get no id-token, so OIDC signing is unavailable to them -- this condition keeps the
+    # job from failing loudly there; it simply does not run).
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@d58896d6a1865668819e1d91763c7751a165e159 # v3.7.0
+        with:
+          cosign-release: "v2.4.1"
+
+      - name: Sign a throwaway string (proves the OIDC + cosign mechanics only)
+        run: |
+          set -euo pipefail
+          echo "knitweb release-signing dry run $(date -u +%FT%TZ) ${GITHUB_SHA}" > throwaway.txt
+          cosign sign-blob --yes --bundle throwaway.sigstore.json throwaway.txt
+
+      - name: Verify the throwaway signature
+        run: |
+          set -euo pipefail
+          # This job runs off a branch ref (workflow_dispatch / PR head), not a release tag,
+          # so the identity is matched by a regexp here. A real release is verified against
+          # the exact tag identity -- see docs/RELEASE_SIGNING.md.
+          cosign verify-blob \
+            --bundle throwaway.sigstore.json \
+            --certificate-identity-regexp "^https://github.com/${GITHUB_REPOSITORY}/\.github/workflows/release\.yml@refs/" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            throwaway.txt
+
+      - name: Print the signing certificate identity (confirms the docs' --certificate-identity value)
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import base64
+          import json
+
+          with open("throwaway.sigstore.json", encoding="utf-8") as fh:
+              bundle = json.load(fh)
+
+          cert_der = base64.b64decode(
+              bundle["verificationMaterial"]["certificate"]["rawBytes"]
+          )
+          with open("throwaway-cert.der", "wb") as fh:
+              fh.write(cert_der)
+          PY
+          openssl x509 -in throwaway-cert.der -inform der -noout -ext subjectAltName
