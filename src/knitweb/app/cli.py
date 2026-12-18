@@ -403,6 +403,18 @@ class NodeConfig:
     * ``delegation`` (``--delegation``, ``PULSE_DELEGATION``): path to an owner-signed
       ``node-delegation`` (JSON) for the wallet's key. The daemon then signs its node
       profile, so its work attestations carry its owner.
+    * ``attester_committee`` (``--attester-committee``, ``PULSE_ATTESTER_COMMITTEE``; default
+      off): m owners drawn per escrowed reward (``Treasury(committee_size=m)``). Only their
+      attestations count, so the worker no longer picks its attesters. m must be at least
+      ``attestations_required``; m above it keeps a reward payable when a member is offline.
+    * ``personhood_scope`` (``--personhood-scope``, ``PULSE_PERSONHOOD_SCOPE``; default off):
+      owner = person. Owners then resolve only through a co-signed ``personhood-anchor`` for
+      this one scope (``p2p.owner.resolve_person``), for consumers, workers and attesters
+      alike; nodes without one keep running, but their owner stays unknown.
+      ``personhood_verifiers`` (``--personhood-verifier``, ``PULSE_PERSONHOOD_VERIFIERS``
+      comma-separated) are the trusted RP verifier addresses; at least one is required.
+      ``anchor`` (``--anchor``, ``PULSE_ANCHOR``) is this node's own anchor (JSON, the
+      ``p2p.owner.anchor_to_record`` map), sent along with its attestations.
     * ``relays`` (``--relay``, ``PULSE_RELAYS`` comma-separated): mailbox relay base URLs,
       e.g. ``https://5mart.ml``. The daemon is then also reachable through them (a
       :class:`~knitweb.p2p.relay.RelayPool`: fanout, failover, backoff) and dials
@@ -433,6 +445,10 @@ class NodeConfig:
     attestations_required: int = 1
     mint_unit_price: int = DEFAULT_MINT_UNIT_PRICE
     delegation: str | None = None
+    attester_committee: int | None = None
+    personhood_scope: str | None = None
+    personhood_verifiers: tuple[str, ...] = ()
+    anchor: str | None = None
     relays: tuple[str, ...] = ()
     bootstrap: str | None = None
     bootstrap_publisher: str | None = None
@@ -445,6 +461,7 @@ class NodeConfig:
     def __post_init__(self) -> None:
         object.__setattr__(self, "witnesses", tuple(self.witnesses))
         object.__setattr__(self, "relays", tuple(self.relays))
+        object.__setattr__(self, "personhood_verifiers", tuple(self.personhood_verifiers))
         for url in self.relays:
             if not url.startswith(("https://", "http://")):
                 raise ValueError(f"relay must be an http(s) base URL, got {url!r}")
@@ -465,6 +482,18 @@ class NodeConfig:
         price = self.mint_unit_price
         if not isinstance(price, int) or isinstance(price, bool) or price < 0:
             raise ValueError("mint_unit_price must be an integer >= 0")
+        m = self.attester_committee
+        if m is not None and (not isinstance(m, int) or isinstance(m, bool) or m < k):
+            raise ValueError("attester_committee must be an integer >= attestations_required")
+        if self.personhood_scope is not None:
+            if not isinstance(self.personhood_scope, str) or not self.personhood_scope:
+                raise ValueError("personhood_scope must be a non-empty string")
+            if not self.personhood_verifiers:
+                raise ValueError("personhood_scope needs at least one trusted verifier")
+        elif self.personhood_verifiers or self.anchor is not None:
+            raise ValueError("personhood verifiers and an anchor need a personhood_scope")
+        if self.anchor is not None and self.delegation is None:
+            raise ValueError("an anchor needs a delegation")
         self._check_checkpoints()
 
     def _check_checkpoints(self) -> None:
@@ -503,6 +532,13 @@ class NodeConfig:
             "attestations_required": _env_int(environ, "PULSE_ATTESTATIONS_REQUIRED"),
             "mint_unit_price": _env_int(environ, "PULSE_MINT_UNIT_PRICE"),
             "delegation": environ.get("PULSE_DELEGATION") or None,
+            "attester_committee": _env_int(environ, "PULSE_ATTESTER_COMMITTEE"),
+            "personhood_scope": environ.get("PULSE_PERSONHOOD_SCOPE") or None,
+            "personhood_verifiers": tuple(
+                v.strip() for v in environ.get("PULSE_PERSONHOOD_VERIFIERS", "").split(",")
+                if v.strip()
+            ),
+            "anchor": environ.get("PULSE_ANCHOR") or None,
             "relays": tuple(
                 u.strip() for u in environ.get("PULSE_RELAYS", "").split(",") if u.strip()
             ),
@@ -544,18 +580,29 @@ class NodeConfig:
         return FinalityPolicy(frozenset(self.witnesses), self.witness_quorum)
 
 
-def _attach_owner(p2p: AsyncioP2PNode, delegation_path: str) -> str:
-    """Sign this node's profile naming the delegation; return the owner DID. Raises if invalid."""
+def _attach_owner(
+    p2p: AsyncioP2PNode, delegation_path: str, anchor_path: str | None = None
+) -> str:
+    """Sign this node's profile naming the delegation; return the owner id. Raises if invalid."""
     with open(delegation_path, encoding="utf-8") as fh:
         delegation = json.load(fh)
+    anchor = None
+    if anchor_path is not None:
+        with open(anchor_path, encoding="utf-8") as fh:
+            anchor = json.load(fh)
     now_ms = time.time_ns() // 1_000_000
     profile = profile_record(p2p.account.priv, delegation, created_at=now_ms)
-    owner = p2p.learn_owner(profile, delegation, now_ms=now_ms)
-    if owner is None:
+    owner = p2p.learn_owner(profile, delegation, anchor=anchor, now_ms=now_ms)
+    if owner is None and p2p.personhood_scope is None:
         raise ValueError(
             f"{delegation_path}: not a valid owner delegation for this wallet's key right now"
         )
-    p2p.profile, p2p.delegation = profile, delegation
+    if owner is None:
+        raise ValueError(
+            f"{delegation_path}, {anchor_path}: no valid owner delegation and personhood anchor "
+            "for this wallet's key, scope and trusted verifiers right now"
+        )
+    p2p.profile, p2p.delegation, p2p.anchor = profile, delegation, anchor
     return owner
 
 
@@ -567,7 +614,7 @@ def complete_job(
     *,
     escrow: int,
     timestamp: int,
-    consumer_owner: tuple[dict, dict] | None = None,
+    consumer_owner: tuple | None = None,
 ):
     """Record a finished PoUW job in a running daemon's treasury; return its ``Issuance``.
 
@@ -575,21 +622,30 @@ def complete_job(
     the work, settles ``escrow`` from the local ``consumer`` to the daemon's wallet, and
     escrows the bounded reward. Work attestations from other owners release it
     (``AsyncioP2PNode.send_attestation``). ``consumer_owner`` is the consumer's
-    ``(profile, delegation)``; without a known consumer owner nothing pays out. The
-    daemon's wallet and escrow are saved before this returns (``p2p.save_state``);
-    persisting ``consumer`` is up to the caller.
+    ``(profile, delegation)``, plus its anchor in personhood mode; without a known consumer
+    owner nothing pays out. With an attester committee, it is drawn here, from the owners
+    the daemon knows now (``Treasury.draw_committee``); both owners must then be known, or
+    nothing settles (``ValueError``). The daemon's wallet and escrow, with the committee, are
+    saved before this returns (``p2p.save_state``); persisting ``consumer`` is up to the caller.
     """
     if consumer_owner is not None:
-        profile, delegation = consumer_owner
+        profile, delegation, *rest = consumer_owner
+        anchor = rest[0] if rest else None
         if (profile.get("node_id") != did_key(consumer.pub)
-                or p2p.learn_owner(profile, delegation) is None):
+                or p2p.learn_owner(profile, delegation, anchor=anchor) is None):
             raise ValueError("consumer profile and delegation do not resolve to the consumer")
+    if p2p.treasury.committee_size is not None and not (
+        p2p.owner_of.get(consumer.address) and p2p.owner_of.get(p2p.account.address)
+    ):
+        # Without both owners no committee can be drawn, and the reward would never pay out.
+        raise ValueError("an attester committee needs the consumer's and this node's owner")
     issuance = p2p.treasury.reward_verified_work(
         consumer, p2p.account, escrow, job, proof, timestamp
     )
     if issuance is None:
         raise ValueError("the work does not verify or was already rewarded")
-    p2p.save_state()  # the escrow and its settlement are on disk before we return
+    p2p.treasury.draw_committee(issuance.cid, p2p.owner_of)
+    p2p.save_state()  # the escrow, its committee and its settlement are on disk before we return
     return issuance
 
 
@@ -638,6 +694,7 @@ async def run_node(
     treasury = Treasury(
         EmissionPolicy(unit_price=config.mint_unit_price),
         attestations_required=config.attestations_required,
+        committee_size=config.attester_committee,
     )
     gadget = None
     if config.checkpoints:
@@ -649,6 +706,8 @@ async def run_node(
                          gadget=gadget)
     p2p.persist = lambda: _save_state(node, path, p2p)  # before every acknowledgement
     p2p.checkpoint_peers = [_checkpoint_peer(peer) for peer in config.checkpoint_peers]
+    p2p.personhood_scope = config.personhood_scope
+    p2p.personhood_verifiers = frozenset(config.personhood_verifiers)
     duty = None
     if gadget is not None:
         witness = CheckpointWitness(node.priv, network=node.network)
@@ -658,9 +717,13 @@ async def run_node(
             witness=witness, state=checkpoint_state,
             persist=lambda last: store.save_witness_memory(_witness_path(path), last),
         )
-    for profile, delegation in store.load_escrow(_escrow_path(path), treasury, node):
-        p2p.learn_owner(profile, delegation)  # re-verified; expired records drop out
-    owner = _attach_owner(p2p, config.delegation) if config.delegation else None
+    for profile, delegation, *rest in store.load_escrow(_escrow_path(path), treasury, node):
+        # re-verified; expired records drop out
+        p2p.learn_owner(profile, delegation, anchor=rest[0] if rest else None)
+    owner = (_attach_owner(p2p, config.delegation, config.anchor)
+             if config.delegation else None)
+    for cid in treasury.pending_rewards:  # escrow from before --attester-committee
+        treasury.draw_committee(cid, p2p.owner_of)
     await p2p.start()
     print(f"knitweb node {node.address} listening on {p2p.host}:{p2p.port}")
     relays = None
@@ -883,6 +946,17 @@ def _build_parser() -> argparse.ArgumentParser:
                         "(default 1; env PULSE_MINT_UNIT_PRICE)")
     n.add_argument("--delegation", default=None,
                    help="owner-signed node-delegation JSON for this wallet (env PULSE_DELEGATION)")
+    n.add_argument("--attester-committee", type=int, default=None,
+                   help="owners drawn per escrowed reward; only they can release it "
+                        "(default off; env PULSE_ATTESTER_COMMITTEE)")
+    n.add_argument("--personhood-scope", default=None,
+                   help="owner = person: resolve owners through personhood anchors for this "
+                        "scope (default off; env PULSE_PERSONHOOD_SCOPE)")
+    n.add_argument("--personhood-verifier", action="append", default=None,
+                   help="trusted personhood verifier address (repeatable; "
+                        "env PULSE_PERSONHOOD_VERIFIERS)")
+    n.add_argument("--anchor", default=None,
+                   help="this node's co-signed personhood anchor JSON (env PULSE_ANCHOR)")
     n.add_argument("--relay", action="append", default=None,
                    help="mailbox relay base URL to be reachable through "
                         "(repeatable; env PULSE_RELAYS)")
@@ -992,6 +1066,11 @@ def main(argv: list[str] | None = None) -> int:
                 attestations_required=args.attestations_required,
                 mint_unit_price=args.mint_unit_price,
                 delegation=args.delegation,
+                attester_committee=args.attester_committee,
+                personhood_scope=args.personhood_scope,
+                personhood_verifiers=(tuple(args.personhood_verifier)
+                                      if args.personhood_verifier else None),
+                anchor=args.anchor,
                 relays=tuple(args.relay) if args.relay else None,
                 bootstrap=args.bootstrap,
                 bootstrap_publisher=args.bootstrap_publisher,

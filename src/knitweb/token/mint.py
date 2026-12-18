@@ -29,6 +29,10 @@ provable:
     owner. Jobs where consumer and worker share an owner are eligible like any other;
     only the payout depends on other nodes. Unattested escrow never pays out
     (:meth:`Treasury.expire_pending` can return it to the cap headroom).
+  * **Drawn attesters (opt-in).** With ``Treasury(committee_size=m)``, the worker no longer
+    chooses who attests: :meth:`Treasury.draw_committee` draws m owners per reward from a
+    seed (:func:`committee_seed`), and only they count. With personhood-bound owners
+    (:func:`knitweb.p2p.owner.resolve_person`) each person holds one seat.
 
 The full economic loop is :meth:`Treasury.reward_verified_work`: verify → settle the
 consumer's escrow to the worker (conservation-preserving) → mint the bounded reward into
@@ -47,6 +51,7 @@ from ..ledger import blob
 from ..ledger.fiber import Fiber
 from ..ledger.node import AccountNode
 from ..p2p.standing import BASE_WEIGHT_BPS, PeerStanding
+from ..pouw.committee import select_committee
 from ..pouw.job import SynapticCompileJob, WorkProof, verify
 
 __all__ = [
@@ -57,6 +62,7 @@ __all__ = [
     "Treasury",
     "attest_useful_work",
     "metered_units",
+    "committee_seed",
 ]
 
 NATIVE = "PLS"
@@ -244,6 +250,25 @@ def _is_int(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+COMMITTEE_DOMAIN = b"knitweb-pls-attester-committee:v1"
+
+
+def committee_seed(issuance_cid: str, checkpoint: str | None = None) -> bytes:
+    """The seed that draws the attester committee of an escrowed reward (#411).
+
+    Anyone with the same inputs recomputes it. The issuance CID alone can be ground: the
+    worker chooses the timestamp and the asset, so it can try issuances until the draw suits
+    it. A ``checkpoint`` CID finalised after the issuance (``fabric.checkpoint``) cannot be
+    known when the issuance is made. ``app.cli.complete_job`` still draws at escrow time and
+    passes none; drawing at the first checkpoint finalised after the escrow is a follow-up.
+    """
+    if not isinstance(issuance_cid, str) or not issuance_cid:
+        raise ValueError("issuance_cid must be a non-empty str")
+    if checkpoint is not None and (not isinstance(checkpoint, str) or not checkpoint):
+        raise ValueError("checkpoint must be a non-empty str or None")
+    return crypto.sha256(canonical.encode([COMMITTEE_DOMAIN, issuance_cid, checkpoint or ""]))
+
+
 @dataclass(frozen=True)
 class _EscrowedReward:
     issuance: Issuance
@@ -268,13 +293,23 @@ class Treasury:
         pulse: Pulse | None = None,
         *,
         attestations_required: int = 1,
+        committee_size: int | None = None,
     ) -> None:
         if not isinstance(attestations_required, int) or isinstance(attestations_required, bool):
             raise TypeError("attestations_required must be int")
         if attestations_required < 1:
             raise ValueError("attestations_required must be >= 1")
+        if committee_size is not None:
+            if not isinstance(committee_size, int) or isinstance(committee_size, bool):
+                raise TypeError("committee_size must be int or None")
+            if committee_size < attestations_required:
+                raise ValueError("committee_size must be >= attestations_required")
         # Independent owners that must attest a job before its reward is paid out.
         self.attestations_required = attestations_required
+        # m owners drawn per escrowed reward (#411); only their attestations count. ``None``
+        # counts any independent owner (the worker asks whom it likes).
+        self.committee_size = committee_size
+        self._committees: dict[str, tuple[str, ...]] = {}  # issuance CID -> drawn owners
         self.total_pending = 0
         self._escrowed: dict[str, _EscrowedReward] = {}  # issuance CID -> escrowed reward
         self.policy = policy or EmissionPolicy()
@@ -409,6 +444,48 @@ class Treasury:
         """Escrowed issuances awaiting attestation, by issuance CID."""
         return {cid: e.issuance for cid, e in self._escrowed.items()}
 
+    def committee(self, issuance_cid: str) -> tuple[str, ...] | None:
+        """The owners drawn to attest an escrowed reward, or ``None`` if none was drawn."""
+        return self._committees.get(issuance_cid)
+
+    def draw_committee(
+        self,
+        issuance_cid: str,
+        owner_of: Mapping[str, str],
+        *,
+        seed: bytes | None = None,
+    ) -> tuple[str, ...] | None:
+        """Draw the attester committee of an escrowed reward once, and keep it (#411).
+
+        The pool is the distinct owners in ``owner_of`` at the time of the call, without the
+        consumer's and the worker's owner. ``committee_size`` of them are drawn with
+        :func:`~knitweb.pouw.committee.select_committee`, which depends only on the pool and
+        ``seed`` (default :func:`committee_seed` of the issuance CID). With personhood-bound
+        owners (``p2p.owner.resolve_person``) a person is one owner, so one seat however many
+        nodes they run. Call it when the reward is escrowed (``app.cli.complete_job`` does),
+        so owners learned later cannot join the pool. A later call returns the kept committee.
+
+        Returns ``None`` when committees are off, the issuance is not escrowed, or a party's
+        owner is unknown. A pool smaller than ``committee_size`` gives a smaller committee;
+        it can still release only with ``attestations_required`` members.
+        """
+        if self.committee_size is None:
+            return None
+        entry = self._escrowed.get(issuance_cid)
+        if entry is None:
+            return None
+        kept = self._committees.get(issuance_cid)
+        if kept is not None:
+            return kept
+        parties = {owner_of.get(entry.consumer_address), owner_of.get(entry.issuance.worker)}
+        if not all(parties):
+            return None
+        pool = sorted({o for o in owner_of.values() if isinstance(o, str) and o} - parties)
+        seed = committee_seed(issuance_cid) if seed is None else seed
+        drawn = tuple(select_committee(seed, pool, self.committee_size))
+        self._committees[issuance_cid] = drawn
+        return drawn
+
     def release(
         self,
         issuance_cid: str,
@@ -422,6 +499,8 @@ class Treasury:
         counts when it is validly signed by its ``attester``, names this issuance, its job CID
         and job digest with the verdict ``"useful"``, and the attester has a known owner that differs from the consumer's and the
         worker's owner. Attestations are counted per distinct owner; malformed ones are skipped.
+        With ``committee_size`` set, only owners of the committee drawn for this reward
+        (:meth:`draw_committee`) count, and nothing is paid out before one is drawn.
         Nothing is paid out while the consumer's or the worker's owner is unknown. Returns the
         issuance when paid out, else ``None`` (it stays escrowed).
         """
@@ -432,6 +511,11 @@ class Treasury:
         excluded = {owner_of.get(entry.consumer_address), owner_of.get(issuance.worker)}
         if not all(excluded):
             return None  # independence cannot be judged without both parties' owners
+        members = None
+        if self.committee_size is not None:
+            members = self._committees.get(issuance_cid)
+            if members is None:
+                return None  # no committee drawn yet (draw_committee)
         owners: set[str] = set()
         for att in attestations:
             if not isinstance(att, Attestation) or not isinstance(att.record, dict):
@@ -449,6 +533,8 @@ class Treasury:
                 owner = owner_of.get(record.get("attester"))
                 if not owner or owner in excluded:
                     continue
+                if members is not None and owner not in members:
+                    continue  # not drawn for this reward
                 if att.verify(author_field="attester"):
                     owners.add(owner)
             except (TypeError, ValueError):
@@ -458,6 +544,7 @@ class Treasury:
         self._coinbase(entry.worker, issuance.amount, issuance)
         self.total_pending -= issuance.amount
         del self._escrowed[issuance_cid]
+        self._committees.pop(issuance_cid, None)
         return issuance
 
     def escrow_record(self) -> dict:
@@ -474,6 +561,8 @@ class Treasury:
                     "epoch": e.issuance.epoch,
                     "consumer": e.consumer_address,
                     "job": e.job_cid,
+                    **({"committee": list(self._committees[cid])}
+                       if cid in self._committees else {}),
                 }
                 for cid, e in self._escrowed.items()
             ],
@@ -491,6 +580,7 @@ class Treasury:
         if self.total_minted or self._escrowed or self._rewarded_digests:
             raise ValueError("escrow can only be restored into a fresh treasury")
         entries = []
+        committees: dict[str, tuple[str, ...]] = {}
         for rec in record.get("escrow") or []:
             r = rec["issuance"]
             issuance = Issuance(
@@ -508,7 +598,14 @@ class Treasury:
             consumer, job_cid = rec.get("consumer"), rec.get("job")
             if not isinstance(consumer, str) or not isinstance(job_cid, str):
                 raise ValueError("escrowed reward needs a consumer address and a job CID")
+            committee = rec.get("committee")
+            if committee is not None and not (
+                isinstance(committee, list) and all(isinstance(o, str) for o in committee)
+            ):
+                raise ValueError("an escrowed committee must be a list of owner ids")
             entries.append(_EscrowedReward(issuance, worker, consumer, job_cid))
+            if committee is not None:
+                committees[issuance.cid] = tuple(committee)
         rewarded = record.get("rewarded") or []
         total_minted = record.get("total_minted", 0)
         if not all(isinstance(d, str) for d in rewarded):
@@ -523,6 +620,8 @@ class Treasury:
             if worker.braid.contains_knit(issuance.cid):
                 continue  # already paid out
             self._escrowed[issuance.cid] = entry
+            if issuance.cid in committees:
+                self._committees[issuance.cid] = committees[issuance.cid]
             self.total_pending += issuance.amount
             self.issuances.append(issuance)
             if issuance.epoch is not None:
@@ -542,6 +641,7 @@ class Treasury:
             if issuance.timestamp + max_age > now:
                 continue
             del self._escrowed[cid]
+            self._committees.pop(cid, None)
             dropped += issuance.amount
             if issuance.epoch is not None:
                 self._epoch_minted[issuance.epoch] -= issuance.amount

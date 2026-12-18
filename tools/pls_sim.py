@@ -31,9 +31,11 @@ What the model assumes (not in the code):
   escrowed rewards are forfeited and its owner continues under a new key.
 * a bootstrap balance for consumers. The code has no bootstrap: genesis balances are dev/test
   only, and with zero supply every escrow, and so every mint, is zero.
-* the proposed variants behind the recommendations: ``selection="committee"``,
-  ``attester_fee_bps`` paid at release, and ``personhood`` (owner = person, one committee seat
-  per person). The model's work unit is abstract: ``unit_price`` is set to the market
+* the variants behind the recommendations: ``selection="committee"`` (since #411
+  ``Treasury(committee_size=m)``: m owners drawn once per reward, parties excluded, only they
+  count), ``personhood`` (since #411 ``p2p.owner.resolve_person``: owner = person, one seat per
+  person), and ``attester_fee_bps`` paid at release (proposed). The model's draw cannot be
+  ground; the code's seed can until a checkpoint seeds it (docs/PLS_ECONOMICS.md). The model's work unit is abstract: ``unit_price`` is set to the market
   ``price`` per unit, where pulse meters bytes of verified output.
 
 Stdlib only, integer PLS-wei for every amount, one seeded ``random.Random`` per run.
@@ -138,7 +140,8 @@ class Params:
     # protocol parameters
     k: int = 1  # Treasury(attestations_required=k)
     personhood: bool = False  # owner = person (one seat per person) instead of did:key
-    selection: str = "solicited"  # "solicited" (code) or "committee" (proposed)
+    selection: str = "solicited"  # "solicited" or "committee" (Treasury(committee_size=m), #411)
+    committee_size: int | None = None  # m: owners drawn once per reward (None: m = k)
     mint_base: str = "escrow"  # "escrow" (before #409) or "metered": min(escrow, units * unit_price)
     unit_price: int = 1_000  # PLS-wei of mint base per work unit when metered
     rate_num: int = 1
@@ -164,6 +167,8 @@ class Params:
             raise ValueError("mint_base must be 'escrow' or 'metered'")
         if self.k < 1:
             raise ValueError("k must be >= 1")
+        if self.committee_size is not None and self.committee_size < self.k:
+            raise ValueError("committee_size must be >= k")
 
 
 @dataclass
@@ -195,6 +200,8 @@ class Reward:
     group: str | None
     born: int
     attested: dict = field(default_factory=dict)  # attester wid -> Attester
+    committee: list | None = None  # drawn once, at the first attestation round
+    members: frozenset = frozenset()  # the committee's owners
 
 
 class Sim:
@@ -263,7 +270,8 @@ class Sim:
     def qualifying(self, r: Reward) -> set[str]:
         """Distinct attesting owners that count for ``Treasury.release``."""
         parties = {self.owner(r.consumer), self.owner(r.worker)}
-        return {self.owner(a.wallet) for a in r.attested.values()} - parties
+        counted = {self.owner(a.wallet) for a in r.attested.values()} - parties
+        return counted & r.members if self.p.selection == "committee" else counted
 
     def expose(self, w: Wallet) -> int:
         """Burn on exposure: burn the balance, forfeit escrowed rewards, continue on a new key."""
@@ -312,14 +320,16 @@ class Sim:
     def candidates(self, r: Reward) -> list[Attester]:
         p = self.p
         if p.selection == "committee":
-            pool = self.attesters
-            if p.personhood:  # one seat per person
-                seen, pool = set(), []
+            if r.committee is None:  # one seat per owner, parties excluded, drawn once
+                parties = {self.owner(r.consumer), self.owner(r.worker)}
+                seats: dict[str, Attester] = {}
                 for a in self.attesters:
-                    if a.wallet.person not in seen:
-                        seen.add(a.wallet.person)
-                        pool.append(a)
-            return self.rng.sample(pool, min(p.k, len(pool)))
+                    seats.setdefault(self.owner(a.wallet), a)
+                pool = sorted(o for o in seats if o not in parties)
+                drawn = self.rng.sample(pool, min(p.committee_size or p.k, len(pool)))
+                r.committee = [seats[o] for o in drawn]
+                r.members = frozenset(drawn)
+            return r.committee
         allies = [a for a in self.attesters if r.group is not None and a.ally == r.group]
         public = [a for a in self.attesters if a.ally is None or a.ally != r.group]
         return allies + self.rng.sample(public, min(p.solicit, len(public)))
@@ -575,6 +585,19 @@ def report(seed: int = 400, epochs: int = 52) -> str:
             out.append(f"| {k} | {'on' if ph else 'off'} | {_pct(s['nonuseful_share_bps'])} "
                        f"| {_pct(s['honest_release_bps'])} | {_pct(s['dealer_release_bps'])} "
                        f"| {_pct(s['ring_release_bps'])} |")
+
+    out += ["", "### Drawn committees and personhood (attack mix, metered mint)", "",
+            "| k | attesters | owners | non-useful share | honest released "
+            "| self-dealer released | pair released |", "|---|---|---|---|---|---|---|"]
+    for k in (1, 3, 5):
+        for sel, ph, m in (("solicited", False, None), ("committee", True, k),
+                           ("committee", True, k + 2)):
+            s = run(replace(base, **ATTACK, mint_base="metered", k=k, selection=sel,
+                            personhood=ph, committee_size=m))["summary"]
+            who = "asked by the worker" if sel == "solicited" else f"committee of m={m}"
+            out.append(f"| {k} | {who} | {'person' if ph else 'did:key'} "
+                       f"| {_pct(s['nonuseful_share_bps'])} | {_pct(s['honest_release_bps'])} "
+                       f"| {_pct(s['dealer_release_bps'])} | {_pct(s['ring_release_bps'])} |")
 
     out += ["", "### Cost of collusion", "",
             "| attack | persons | k | mint base | rate | compute spent | mint gained "

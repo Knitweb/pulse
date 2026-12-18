@@ -16,7 +16,7 @@ These decisions are fixed. The table shows where the code stands on each.
 | Decision | In the code | Status |
 |---|---|---|
 | Jobs of the same owner may earn PLS, but only for useful data | `Treasury.reward_verified_work` does not look at owners. "Useful" is the verdict `"useful"` of a work attestation, and an attester can only produce it when `pouw.job.verify` reproduces the result (`token/mint.py`). Since #409, `pulse node` also bases the mint on the data a job produced: the bytes of its verified output, not the escrow. | Implemented, with *useful* meaning *reproducible* (gap G2) |
-| Payout only after independent attestation by nodes of other owners | `Treasury.release` pays out once `attestations_required` (k) distinct known owners, each different from the consumer's and the worker's owner, have attested (#387). Attestations travel over p2p (#389); `pulse node --attestations-required` sets k (#391). | Implemented |
+| Payout only after independent attestation by nodes of other owners | `Treasury.release` pays out once `attestations_required` (k) distinct known owners, each different from the consumer's and the worker's owner, have attested (#387). Attestations travel over p2p (#389); `pulse node --attestations-required` sets k (#391). Since #411, owners can be bound to persons (`--personhood-scope`) and attesters drawn per reward (`--attester-committee`), both opt-in (§4.1). | Implemented |
 | No cap per owner | There is no per-owner limit anywhere. `max_supply` and `epoch_cap` are per treasury, and the daemon sets neither. | Implemented |
 | A key that is exposed loses its PLS | No exposure record and no burn path exist in pulse or in any other Knitweb repository at the time of writing. | Not implemented (§6) |
 | Mint authority only from configured trusted authorities | vank has this for its own mint: `VANK_TRUSTED_AUTHORITIES`, fail-closed (`Knitweb/vank` `docs/MINT_TRUST.md`). For PLS, every daemon's treasury mints for its own wallet. The only configured trust anchor is the witness set (`PULSE_WITNESSES`), and it confirms received transfers, not mints. | Not implemented for PLS (gap G5) |
@@ -92,6 +92,31 @@ There are two escrows, and they behave differently.
 **Received transfers.** A `Knit` from a remote sender is credited as pending. It becomes spendable once a quorum of the receiver's configured witnesses has attested the sender's debit. The default quorum is `⌊2n/3⌋+1` (#386, #391).
 
 A `DebitWitness` attests a debit only if the sender's balance covers it *in the witness's own view*: its genesis, plus what `fund()` added, plus the transfers it attested. Nothing in pulse calls `fund()`. So a released reward cannot be spent to a remote receiver. A probe on `8af2f14` confirms this: a worker paid escrow 100 plus mint 50 tried to send 120, and the witness refused with `overdraft: balance 0 < debit 120` (gap G6).
+
+### 4.1 Who may attest: persons and drawn committees (#411)
+
+By default an owner is the `did:key` that signed a node's delegation, and the worker asks whomever it likes to attest. A `did:key` costs nothing, so one person can be any number of owners and attest their own jobs (G3). `pulse node` has two opt-in settings against this.
+
+**Owner = person** (`--personhood-scope`, `--personhood-verifier`, `--anchor`; `p2p.owner.resolve_person`). An owner becomes `person:<scope_nullifier>`, read from a co-signed `personhood-anchor` (`knitweb.personhood`). The anchor travels with the profile and delegation in every work attestation, and in `complete_job`'s consumer owner. It counts only if all of these hold:
+
+- the verifier and holder signatures are valid and distinct;
+- the anchor is for the one configured scope. A person has one nullifier per scope, so a free scope would give them one owner per scope;
+- its verifier is a configured trusted RP. With no trusted verifier, no one resolves (fail-closed);
+- it is valid now (Unix seconds);
+- its `holder_pairwise` is the delegation's owner key. So a person cannot lend their anchor to another owner, and a person who runs several nodes is one owner.
+
+In this mode the consumer, the worker and the attesters all resolve this way, so independence is judged between persons. Other nodes without an anchor keep running and keep their jobs; only the payouts that need their owner wait. A daemon whose own `--delegation` and `--anchor` do not resolve stops at start, as an expired delegation already does.
+
+**Drawn committee** (`--attester-committee m`; `Treasury(committee_size=m)`). When `complete_job` escrows a reward, `Treasury.draw_committee` draws m owners from the owners the daemon knows at that moment, without the consumer's and the worker's owner. It uses `pouw.committee.select_committee`, seeded with `committee_seed(issuance CID)`. The committee is kept with the escrow entry and survives a restart. `release` then counts only attestations from its members, still k of them.
+
+Same-owner jobs still earn, there is no cap per owner, and the payout still needs k other owners. Only who may attest changes.
+
+**Limits.**
+
+- **The seed can be ground.** The worker chooses the timestamp and the asset, so it can try issuances until the draw suits it: with k=1, until a partner is drawn. `committee_seed(issuance_cid, checkpoint)` accepts a checkpoint finalised after the issuance, which cannot be ground. `pulse node --checkpoints` runs the gadget since #419, but the daemon still draws at escrow time, from the issuance CID. Drawing at the first checkpoint finalised after the escrow is a follow-up.
+- **The pool is what the worker's node knows.** That is the persons it learned from earlier attestations and its consumers. A node that has met fewer than k persons cannot have its rewards released in committee mode. Others can check a committee only once R2 publishes the pool and the seed.
+- **The worker's node enforces it.** A modified node skips both rules until issuance is checked outside it (R2, #410). The measured effect holds for nodes that run unmodified code.
+- **Revocation is not checked.** A revoked anchor keeps resolving until it expires. `personhood.revocation` has the check, but no status commitment is configured for PLS yet.
 
 ## 5. Who mints, who attests, what they earn and risk
 
@@ -169,7 +194,7 @@ Circulating supply therefore only grows. Spam is limited only by p2p rate limits
 - the reward rule and the daemon defaults. Rows marked `metered` follow `pulse node` since #409. The other rows use the escrow base that `EmissionPolicy()` still applies without a `unit_price`. The model's work unit is abstract, and its `unit_price` equals the market price per unit;
 - the escrow, release and expiry steps;
 - release counts distinct owners other than the parties' owners;
-- the worker chooses its attesters (`selection="solicited"`);
+- the worker chooses its attesters (`selection="solicited"`), which is the default of `pulse node`. `selection="committee"` with `personhood` models #411 (§4.1): m owners drawn once per reward, the parties excluded, one seat per person. `committee_size` (m) defaults to k;
 - an honest attestation recompiles the whole job.
 
 **Assumed:**
@@ -201,9 +226,9 @@ The tables below are the output of `python3 tools/pls_sim.py` (seed 400, 52 epoc
 | attack personhood k=3 | 1.3e+13x | 100.0% | 79.9% | 83.9% | 89.4% | 92.8% | 0 |
 | attack epoch_cap | 1.25x | 91.0% | 7.4% | 100.0% | 100.0% | 100.0% | 0 |
 | attack metered | 1.46x | 32.7% | 101.1% | 99.5% | 100.0% | 100.0% | 0 |
-| attack metered+committee+fee+personhood | 1.46x | 32.7% | 100.7% | 100.0% | 99.5% | 99.8% | 0 |
+| attack metered+committee+fee+personhood | 1.46x | 33.1% | 99.2% | 100.0% | 100.0% | 100.0% | 0 |
 
-`attack epoch_cap` caps the mint at 100,000 PLS-wei per epoch. `honest+exposure` exposes each key with probability 0.5% per epoch. The last row uses k=3, a 25% attester fee and 5% re-execution.
+`attack epoch_cap` caps the mint at 100,000 PLS-wei per epoch. `honest+exposure` exposes each key with probability 0.5% per epoch. The last row uses k=3, a committee of m=3, a 25% attester fee and 5% re-execution.
 
 #### Supply over time (circulating PLS-wei)
 
@@ -227,6 +252,22 @@ The tables below are the output of `python3 tools/pls_sim.py` (seed 400, 52 epoc
 | 3 | on | 100.0% | 83.9% | 89.4% | 92.8% |
 | 5 | off | 100.0% | 41.2% | 100.0% | 61.8% |
 | 5 | on | 100.0% | 38.5% | 56.7% | 65.9% |
+
+#### Drawn committees and personhood (attack mix, metered mint)
+
+| k | attesters | owners | non-useful share | honest released | self-dealer released | pair released |
+|---|---|---|---|---|---|---|
+| 1 | asked by the worker | did:key | 32.7% | 99.5% | 100.0% | 100.0% |
+| 1 | committee of m=1 | person | 35.5% | 72.3% | 75.5% | 78.4% |
+| 1 | committee of m=3 | person | 32.9% | 98.7% | 97.1% | 99.0% |
+| 3 | asked by the worker | did:key | 36.6% | 83.4% | 100.0% | 93.3% |
+| 3 | committee of m=3 | person | 38.5% | 38.9% | 39.4% | 47.4% |
+| 3 | committee of m=5 | person | 34.7% | 87.8% | 89.9% | 92.5% |
+| 5 | asked by the worker | did:key | 49.9% | 41.2% | 100.0% | 61.8% |
+| 5 | committee of m=5 | person | 48.0% | 17.8% | 25.0% | 31.5% |
+| 5 | committee of m=7 | person | 36.8% | 72.1% | 76.4% | 85.3% |
+
+The first row of each k is `pulse node` with `--attestations-required k` (#409). The other rows add `--personhood-scope` and `--attester-committee m` (#411). Attesters are not paid here (no fee), so an honest attester attests a job with probability `altruism_bps` per epoch, and a reward expires after 4 epochs.
 
 #### Cost of collusion
 
@@ -260,7 +301,7 @@ Amounts are in PLS-wei, and compute is valued at 800 PLS-wei per unit. An honest
 | personhood | fees to the self-dealer's attesters |
 |---|---|
 | off | 19.4% |
-| on | 3.5% |
+| on | 3.9% |
 
 #### Witness quorum (n = 7 witnesses per receiver)
 
@@ -293,9 +334,9 @@ Ordered by impact on a large PLS web.
 - **G2: attestation checks reproducibility, not usefulness.** A job that nobody needs still reproduces, so honest attesters attest it.
   - Raising k does not change the non-useful share: it stays at 100% for k = 1, 2, 3 and 5.
   - Without personhood, raising k hurts honest workers but not the self-dealer, whose sybils always attest. At k=5, 41.2% of honest rewards are released against 100% of the self-dealer's.
-- **G3: owners cost nothing.** An owner is any `did:key` that signed a delegation, and the worker chooses its attesters. The `personhood/` gate (one anchor per person and scope) and `select_committee(require_subject=...)` exist, but neither is on the release path.
-  - The gate removes the self-dealer's advantage: at k=5 its released share falls from 100% to 56.7%, close to honest workers.
-  - It cuts the sybil share of attester fees from 19.4% to 3.5%.
+- **G3: owners cost nothing.** An owner is any `did:key` that signed a delegation, and the worker chooses its attesters. Addressed, opt-in, in #411 (R3, §3.3).
+  - The personhood gate alone, with attesters still chosen by the worker, cuts the self-dealer's released share at k=5 from 100% to 56.7%, close to honest workers (38.5%).
+  - It cuts the sybil share of attester fees from 19.4% to 3.9%.
   - It does not stop a ring of real persons (61.8% versus 65.9% released at k=5), nor the non-useful share.
 - **G4: attesters are unpaid and unbonded, and an attestation costs a full recompilation.**
   - With no altruism, no honest reward is released (0.0%).
@@ -333,15 +374,18 @@ These are proposed follow-up changes and are not implemented here. Each keeps th
    - Pulse also needs to ship the witness role itself. Today a daemon never acts as a witness (G6).
    - Without R2, released PLS cannot reach finality at all, and a double spend between receivers with disjoint sets needs 0 corrupt witnesses.
    - With one set (n=7, q=5) a double spend needs 3, and credit that does not exist needs 5.
-3. **R3: bind owners to personhood and let a committee choose attesters.** `owner_of` resolves to a personhood subject. A reward's attesters are drawn by `select_committee`, one seat per person, instead of being chosen by the worker. This addresses G3.
-   - Measured: at k=5 the sybil-backed self-dealer's released share falls from 100% to 56.7%, close to honest workers.
-   - The sybil share of attester fees falls from 19.4% to 3.5%.
-   - On its own it leaves the non-useful share at 100%, so it needs R1.
-4. **R4: pay and bond attesters.** Add a verification fee, paid at release and sized to k times the cost of sampled re-execution, instead of a full recompilation. Attesters post a bond, slashed through the finality slashing hook planned in #403 when a `useful` attestation provably fails re-execution. With a bond, burn on exposure also reaches attester keys. This addresses G4.
+3. **R3: bind owners to personhood and let a committee choose attesters.** Done, opt-in, in #411 (§4.1). This addresses G3.
+   - Measured with a metered mint at k=5: the worker's choice gives honest workers 41.2% against 100% for the self-dealer. A committee of m=7 persons gives 72.1% against 76.4%. The self-dealer's lead over honest workers is gone, and honest release rises.
+   - A committee with m=k is fragile: one member who does not attest blocks the payout. At k=5 it releases 17.8% of honest rewards. Choose m above k.
+   - Colluding *distinct* persons keep a smaller lead (85.3% for the pair at k=5, m=7): a committee only dilutes them, because a partner is drawn now and then and then always attests.
+   - The model's draw cannot be ground. The code's default seed can (§4.1).
+   - On its own it leaves the non-useful share at its level, so it needs R1.
+4. **R4: pay and bond attesters.** Add a verification fee, paid at release and sized to k times the cost of sampled re-execution, instead of a full recompilation. Attesters post a bond, forfeited when a `useful` attestation provably fails re-execution. With a bond, burn on exposure also reaches attester keys. This addresses G4.
+   - **Open question (#412).** The finality slashing path (`on_slash`, #407 and #419) takes evidence of two conflicting records by one witness key. A false work attestation is one record, proven false by re-execution, and attester keys are not witnesses. Where the bond lives and how it is forfeited is still to be decided.
    - Measured with no altruism: honest rewards released go from 0.0% to 100.0% with 5% re-execution and a 10% fee at k=1.
    - Full re-execution cannot be funded from the mint.
    - **Sizing rule.** A paid attester covers its cost when `fee_bps >= k * reexec_bps * compute_cost / (rate * price)`. For k=3, 5% re-execution and 800/500 this gives 24%, hence the 25% below.
-   - R1, R3 and R4 together at k=3 with a 25% fee release 100.0% of honest rewards, with useful mint at 100.7% of the honest run.
+   - R1, R3 and R4 together at k=3 with a 25% fee release 100.0% of honest rewards, with useful mint at 99.2% of the honest run.
 5. **R5: clamp the standing bonus to the escrow.** Done in #413. This fixes the first item of G10: at rate 1/1, an escrow of 1,000 now mints 1,000 instead of 1,250. There is no change at the default rate of 1/2.
 
 **Not measured, still open:**

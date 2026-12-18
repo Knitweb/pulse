@@ -55,6 +55,31 @@ def test_no_payout_without_k_foreign_owners(k, personhood, selection):
 
 
 @pytest.mark.property
+@pytest.mark.parametrize("m", [None, 5])
+def test_committee_is_drawn_once_without_the_parties_and_only_it_counts(m):
+    """The model of ``Treasury(committee_size=m)`` with personhood-bound owners (#411)."""
+    s = sim.Sim(replace(SMALL, k=3, personhood=True, selection="committee", committee_size=m))
+    drawn = {}
+    original = s.candidates
+
+    def watch(r):
+        committee = original(r)
+        assert drawn.setdefault(r.seq, list(committee)) == committee  # drawn once
+        return committee
+
+    s.candidates = watch
+    s.run()
+    assert s.releases
+    for rel in s.releases:
+        members = {s.owner(a.wallet) for a in drawn[rel["seq"]]}
+        assert len(members) == len(drawn[rel["seq"]]) <= (m or 3)  # one seat per person
+        assert not members & set(rel["parties"])
+        assert set(rel["owners"]) <= members
+    with pytest.raises(ValueError):
+        sim.Params(k=3, committee_size=2)
+
+
+@pytest.mark.property
 def test_nothing_is_paid_out_when_nobody_attests():
     res = sim.run(sim.Params(epochs=8, altruism_bps=0))
     assert res["summary"]["released"] == 0

@@ -258,15 +258,16 @@ def _knit_from_record(record):
 def save_escrow(treasury, path: str, owners=()) -> None:
     """Snapshot ``treasury``'s escrow (:meth:`~knitweb.token.mint.Treasury.escrow_record`).
 
-    ``owners`` are verified ``(profile, delegation)`` pairs (:mod:`knitweb.p2p.owner`), kept so
-    the owners a release needs are known again after a restart. Save the wallet first, then
+    ``owners`` are verified ``(profile, delegation)`` pairs (:mod:`knitweb.p2p.owner`), or
+    ``(profile, delegation, anchor)`` in personhood mode, kept so the owners a release needs
+    are known again after a restart. Save the wallet first, then
     this file: a reward paid out before this file is rewritten is dropped on load.
     """
     _write_atomic(path, {
         "kind": "escrow-snapshot",
         "v": _VERSION,
         **treasury.escrow_record(),
-        "owners": [[profile, delegation] for profile, delegation in owners],
+        "owners": [list(records) for records in owners],
     })
 
 
@@ -294,7 +295,7 @@ def load_witness_memory(path: str) -> tuple[int, int] | None:
     return source, target
 
 
-def load_escrow(path: str, treasury, worker: AccountNode) -> list[tuple[dict, dict]]:
+def load_escrow(path: str, treasury, worker: AccountNode) -> list[tuple]:
     """Restore escrow from ``path`` into a fresh ``treasury``; return the owner records.
 
     A missing file means no escrow. Payouts go to ``worker``. Owner records are returned
@@ -310,7 +311,8 @@ def load_escrow(path: str, treasury, worker: AccountNode) -> list[tuple[dict, di
     except (KeyError, TypeError, ValueError) as exc:
         raise StoreError(f"invalid escrow snapshot: {exc}") from exc
     return [
-        (pair[0], pair[1]) for pair in rec.get("owners") or []
-        if isinstance(pair, list) and len(pair) == 2
-        and isinstance(pair[0], dict) and isinstance(pair[1], dict)
+        tuple(records) for records in rec.get("owners") or []
+        if isinstance(records, list) and len(records) in (2, 3)
+        and isinstance(records[0], dict) and isinstance(records[1], dict)
+        and (len(records) == 2 or records[2] is None or isinstance(records[2], dict))
     ]
