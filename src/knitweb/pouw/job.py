@@ -20,7 +20,7 @@ path.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 # Phase 2: Import generic PoUW registry from knitfield (decoupled decision algorithm)
 from knitweb_knitfield import (
@@ -68,6 +68,23 @@ class SynapticCompileJob:
 
     asset: dict
     originator_pub: str   # the verified originator whose signature must appear
+
+    @property
+    def cid(self) -> str:
+        """Canonical CID of the job: its resolved asset and the originator key.
+
+        Built from the resolved asset (asset id, originator and relations: strings and
+        integers only), the same input the compiler reads, so every job that verifies has
+        a CID even when its raw asset carries floats.
+        """
+        asset_id, originator, relations = resolve_asset(self.asset)
+        return canonical.cid({
+            "kind": "synaptic-compile-job",
+            "asset_id": asset_id,
+            "originator": originator,
+            "relations": [asdict(r) for r in relations],
+            "originator_pub": self.originator_pub,
+        })
 
 
 @dataclass(frozen=True)

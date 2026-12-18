@@ -10,7 +10,7 @@ import random
 
 import pytest
 
-from knitweb.core import crypto
+from knitweb.core import canonical, crypto
 from knitweb.fabric.attest import Attestation
 from knitweb.ledger.node import AccountNode
 from knitweb.pouw.job import SynapticCompileJob, WorkProof, execute
@@ -178,6 +178,38 @@ def test_attestation_is_bound_to_its_issuance():
     assert t.release(iss2.cid, [att], owners) is None
     assert t.release(iss1.cid, [att], owners) is iss1
     assert (w1.balance(NATIVE), w2.balance(NATIVE)) == (10 + iss1.amount, 10)
+
+
+@pytest.mark.property
+@pytest.mark.parametrize("field,value", [("job", "bafy-other-job"), ("verdict", "not-useful")])
+def test_attestation_names_the_job_cid_and_a_useful_verdict(field, value):
+    t = Treasury()
+    consumer, worker, job, proof, iss = _one_job(t)
+    priv, addr = _node()
+    att = attest_useful_work(job, proof, iss, priv)
+    assert att.record["job"] == job.cid and att.record["verdict"] == "useful"
+    owners = {**_parties(consumer, worker), addr: "independent"}
+    altered = {**att.record, field: value}
+    other = Attestation(altered, att.author_pub, crypto.sign(priv, canonical.encode(altered)))
+    assert t.release(iss.cid, [other], owners) is None
+    assert t.release(iss.cid, [att], owners) is iss
+
+
+@pytest.mark.property
+def test_job_with_float_fields_in_its_raw_asset_still_escrows_and_releases():
+    t = Treasury()
+    priv, pub = crypto.generate_keypair()
+    job = SynapticCompileJob(asset={"origintrail_id": 7, "originator": "org-7", "score": 0.5,
+                                    "linked_sources": [{"type": "IFRS_File",
+                                                        "url": "https://x.example/7", "w": 1.5}]},
+                             originator_pub=pub)
+    proof = execute(job, priv)
+    consumer, worker = AccountNode(genesis_balances={NATIVE: 100}), AccountNode()
+    iss = t.reward_verified_work(consumer, worker, 10, job, proof, timestamp=7)
+    attester_priv, addr = _node()
+    owners = {**_parties(consumer, worker), addr: "independent"}
+    att = attest_useful_work(job, proof, iss, attester_priv)
+    assert t.release(iss.cid, [att], owners) is iss
 
 
 @pytest.mark.property

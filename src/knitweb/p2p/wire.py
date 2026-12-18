@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 
 from ..core import canonical
+from ..fabric.attest import Attestation
 from ..fabric.equivocation import EquivocationReport
 from ..fabric.feed import FeedHead
 from ..fabric.feed_multiproof import RangeMultiProof
@@ -21,6 +22,8 @@ __all__ = [
     "WIRE_VERSION",
     "WireError",
     "WireVersionError",
+    "attestation_to_record",
+    "attestation_from_record",
     "feed_head_to_record",
     "feed_head_from_record",
     "multiproof_to_record",
@@ -167,6 +170,25 @@ def knit_from_record(record: dict) -> Knit:
         network=_require_int(record, "network"),
         from_sig=_optional_str(record, "from_sig"),
         to_sig=_optional_str(record, "to_sig"),
+    )
+
+
+def attestation_to_record(att) -> dict:
+    """Return the wire map for a signed attestation envelope.
+
+    Accepts a :class:`~knitweb.fabric.attest.Attestation` or any object with the same
+    ``record`` / ``author_pub`` / ``sig`` fields (such as a ledger ``DebitAttestation``).
+    """
+    return {"record": att.record, "author_pub": att.author_pub, "sig": att.sig}
+
+
+def attestation_from_record(record: dict) -> Attestation:
+    """Parse an attestation wire map. Structural only: callers verify the signature."""
+    record = _require_dict(record)
+    return Attestation(
+        record=_require_dict(record.get("record")),
+        author_pub=_require_str(record, "author_pub"),
+        sig=_require_str(record, "sig"),
     )
 
 

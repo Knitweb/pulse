@@ -99,7 +99,12 @@ known owner (`owner_of`, an address → owner map) that differs from both the
 consumer's and the worker's owner. Jobs whose consumer and worker share an owner
 are eligible, with no cap; only the payout depends on other nodes. Unattested
 escrow never pays out; `Treasury.expire_pending(now, max_age)` drops it and
-frees its cap headroom.
+frees its cap headroom. The attestation names the issuance CID, the job CID
+(`SynapticCompileJob.cid`), the result digest (`job_digest`) and the verdict
+`"useful"`. Over p2p it travels as an `attestation` message to the node that holds
+the treasury (`AsyncioP2PNode(treasury=...)`), together with the attester's signed
+node profile and owner delegation, from which that node builds `owner_of`
+(`docs/p2p.md`).
 
 ### 4.4 Dispute, quorum & collateral (shipped — #32 dispute · #50 quorum · #51 collateral · #55 sampling · #58 committee)
 The challenge protocol yields a *verdict*; this layer turns a verdict into safe
