@@ -194,7 +194,8 @@ sync, equivocation gossip, PEX, and a two-party Knit (payment) handshake.
   it to the Braid once a quorum of trusted witnesses (`ledger/finality.py`:
   `FinalityPolicy`, default quorum `⌊2n/3⌋ + 1`) has signed `knit-debit`
   attestations. A `DebitWitness` attests at most one Knit per sender nonce and
-  only when its view of the sender's balance covers the amount.
+  only when its view of the sender's balance covers the amount. **A node with no
+  witness keys configured never confirms: its received PLS stays pending.**
 - **Attestations** — `send_attestation(peer, att)` pushes one signed envelope
   `{record, author_pub, sig}` as an `attestation` message; the reply is
   `attestation-ack` with a `status`. `_handle_attestation` keeps it only for a
@@ -214,6 +215,10 @@ sync, equivocation gossip, PEX, and a two-party Knit (payment) handshake.
   How a witness learns of a debit is unchanged (`DebitWitness`).
 
 ### Running a node (`pulse node`)
+
+> **With no witnesses configured (`--witness` / `PULSE_WITNESSES`), received
+> PLS stays pending and cannot be spent.** This is the default. Confirmation
+> needs a trusted witness set and a quorum of their attestations.
 
 `pulse node --wallet w.cbor --listen 127.0.0.1:9100` runs `run_node` from
 `app/cli.py`, an `AsyncioP2PNode` over the wallet. It autosaves the wallet when
@@ -236,6 +241,23 @@ environment variables.
 - **Treasury.** Every daemon holds a `Treasury`. A reward escrowed in it is
   released by work attestations from `K` owners that differ from both the
   consumer's owner and the worker's owner.
+  - `complete_job(p2p, consumer, job, proof, escrow=…, timestamp=…,
+    consumer_owner=(profile, delegation))` records a finished job.
+    - It completes the job the way `Marketplace.run_job` does:
+      `reward_verified_work` re-verifies the work, settles the escrow from the
+      local `consumer` to the daemon's wallet, and escrows the bounded reward.
+    - Call it from `run_node(..., on_start=...)`, which gives access to the
+      live node.
+  - **Escrow persists** in `<wallet>.escrow`.
+    - It is an atomic canonical-CBOR snapshot (`store.save_escrow` /
+      `store.load_escrow`). The autosave writes it after the wallet, and it is
+      loaded at start.
+    - It holds:
+      - the escrowed issuances (each CID re-checked on load);
+      - the rewarded job digests and `total_minted`, so a proof is not
+        rewarded twice across a restart;
+      - the verified owner records, so the consumer's owner is known again.
+    - An entry the wallet already shows as paid is dropped on load.
 - **Delegation.** At start, the daemon signs its `node-profile` naming the
   delegation, and it fails to start if the delegation is not valid for its key.
   - Its outgoing attestations then carry the profile and the delegation, so
@@ -248,10 +270,12 @@ environment variables.
   delegation stops the daemon at start.
 
 **Limits.**
-- No daemon command creates escrow yet. A caller mints into
-  `p2p.treasury` (`run_node(..., on_start=...)` gives access to the live node).
-- Escrowed rewards and kept attestations live in memory, so a restart drops
-  them.
+- The consumer of a job is a local `AccountNode`. A payment flow from a remote
+  consumer is not part of the daemon yet.
+- Kept attestations live in memory. With `K > 1`, a restart drops a partial
+  set, so attesters have to send them again.
+- Do not change the wallet or `<wallet>.escrow` from another process while
+  the daemon runs: the autosave writes them from memory.
 - The owners of a job's consumer and worker must be known before the
   attestation that would release it arrives. They come from attestation riders
   or a local `learn_owner` call. An attestation that arrives earlier stays kept,

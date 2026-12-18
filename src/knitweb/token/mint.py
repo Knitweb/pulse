@@ -174,6 +174,10 @@ def attest_useful_work(
     return attest(record, attester_priv, author_field="attester")
 
 
+def _is_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 @dataclass(frozen=True)
 class _EscrowedReward:
     issuance: Issuance
@@ -387,6 +391,76 @@ class Treasury:
         self.total_pending -= issuance.amount
         del self._escrowed[issuance_cid]
         return issuance
+
+    def escrow_record(self) -> dict:
+        """The escrow state as a canonical record, for :func:`knitweb.store.save_escrow`.
+
+        It holds the escrowed rewards, the rewarded job digests (so a proof is not rewarded
+        twice across a restart) and ``total_minted``.
+        """
+        return {
+            "escrow": [
+                {
+                    "cid": cid,
+                    "issuance": e.issuance.to_record(),
+                    "epoch": e.issuance.epoch,
+                    "consumer": e.consumer_address,
+                    "job": e.job_cid,
+                }
+                for cid, e in self._escrowed.items()
+            ],
+            "rewarded": sorted(self._rewarded_digests),
+            "total_minted": self.total_minted,
+        }
+
+    def restore_escrow(self, record: dict, worker: AccountNode) -> None:
+        """Load an :meth:`escrow_record` into this fresh treasury; payouts go to ``worker``.
+
+        Raises ``ValueError`` on a malformed record, a CID that does not match its issuance,
+        or an entry for another wallet. An entry that ``worker``'s braid already shows as
+        paid (released before the record was rewritten) is dropped.
+        """
+        if self.total_minted or self._escrowed or self._rewarded_digests:
+            raise ValueError("escrow can only be restored into a fresh treasury")
+        entries = []
+        for rec in record.get("escrow") or []:
+            r = rec["issuance"]
+            issuance = Issuance(
+                worker=r["worker"], amount=r["amount"], escrow=r["escrow"],
+                job_digest=r["job_digest"], timestamp=r["timestamp"], epoch=rec.get("epoch"),
+            )
+            if issuance.to_record() != r or issuance.cid != rec.get("cid"):
+                raise ValueError("escrowed issuance does not match its CID")
+            if not _is_int(issuance.amount) or issuance.amount <= 0:
+                raise ValueError("escrowed amount must be a positive int")
+            if issuance.epoch is not None and not _is_int(issuance.epoch):
+                raise ValueError("escrowed epoch must be int or null")
+            if issuance.worker != worker.address:
+                raise ValueError("escrowed reward belongs to another wallet")
+            consumer, job_cid = rec.get("consumer"), rec.get("job")
+            if not isinstance(consumer, str) or not isinstance(job_cid, str):
+                raise ValueError("escrowed reward needs a consumer address and a job CID")
+            entries.append(_EscrowedReward(issuance, worker, consumer, job_cid))
+        rewarded = record.get("rewarded") or []
+        total_minted = record.get("total_minted", 0)
+        if not all(isinstance(d, str) for d in rewarded):
+            raise ValueError("rewarded digests must be str")
+        if not _is_int(total_minted) or total_minted < 0:
+            raise ValueError("total_minted must be a non-negative int")
+        self._rewarded_digests.update(rewarded)
+        self.total_minted = total_minted
+        for entry in entries:
+            issuance = entry.issuance
+            self._rewarded_digests.add(issuance.job_digest)
+            if worker.braid.contains_knit(issuance.cid):
+                continue  # already paid out
+            self._escrowed[issuance.cid] = entry
+            self.total_pending += issuance.amount
+            self.issuances.append(issuance)
+            if issuance.epoch is not None:
+                self._epoch_minted[issuance.epoch] = (
+                    self._epoch_minted.get(issuance.epoch, 0) + issuance.amount
+                )
 
     def expire_pending(self, now: int, max_age: int) -> int:
         """Drop escrowed rewards older than ``max_age``; return the PLS-wei dropped.
