@@ -1,0 +1,2 @@
+# Text string with invalid UTF-8: decode raised UnicodeDecodeError instead of CanonicalError.
+61ff

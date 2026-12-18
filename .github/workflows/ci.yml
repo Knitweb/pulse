@@ -25,4 +25,8 @@ jobs:
       - name: Owner direction guard
         run: python tools/check_owner_direction.py
       - name: Tests
-        run: python -m pytest -q
+        run: python -m pytest -q -m "not fuzz"
+      # Bounded, deterministic property fuzzing of decoders and verifiers (docs/FUZZING.md).
+      # The long randomised run is the nightly workflow fuzz-nightly.yml.
+      - name: Fuzz (bounded)
+        run: python -m pytest tests/fuzz -m fuzz -q

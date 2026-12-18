@@ -1,0 +1,2 @@
+# Frame whose map key is invalid UTF-8: read_frame_bytes raised UnicodeDecodeError, not WireError.
+00000004a161ff00

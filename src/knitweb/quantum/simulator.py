@@ -65,7 +65,8 @@ def _angle(expr: str) -> float:
 
     Parsed with Python's own expression grammar (so precedence and float results
     match plain arithmetic) and evaluated over a small whitelist of nodes; any
-    other construct, or a malformed/oversized expression, yields 0.0.
+    other construct, a malformed/oversized expression, or a result that is not a
+    finite number ('1e999', 'inf - inf'), yields 0.0.
     """
     if len(expr) > MAX_ANGLE_EXPR_LEN:
         return 0.0
@@ -74,9 +75,13 @@ def _angle(expr: str) -> float:
     if not re.fullmatch(r"[-+*/(). 0-9eE]*", e):
         return 0.0
     try:
-        return float(_eval_angle_node(ast.parse(e, mode="eval")))
+        value = float(_eval_angle_node(ast.parse(e, mode="eval")))
     except Exception:
         return 0.0
+    # An expression that overflows ('1e999', '1e308*10') or has no value ('inf - inf') is as
+    # unusable as a malformed one: a non-finite angle would make a rotation raise or poison
+    # the whole statevector.
+    return value if math.isfinite(value) else 0.0
 
 
 def _qubits(qasm: str) -> int:
@@ -155,6 +160,15 @@ _SINGLE = {
     "tdg": (1, 0, 0, cmath.exp(-1j * math.pi / 4)),
 }
 
+# Operands each gate reads. A gate line that names fewer operands, or a qubit outside the
+# register, is ignored like any other instruction the simulator does not run, so a circuit
+# can never make it raise (an out-of-range index used to surface as an IndexError).
+_ARITY = {
+    **dict.fromkeys(_SINGLE, 1), **dict.fromkeys(("rx", "ry", "rz"), 1),
+    **dict.fromkeys(("cx", "cnot", "cz", "cp", "cu1", "cphase", "swap"), 2),
+    **dict.fromkeys(("ccx", "toffoli", "cswap", "fredkin"), 3),
+}
+
 
 def _rot(name: str, theta: float) -> tuple[complex, complex, complex, complex]:
     c, s = math.cos(theta / 2), math.sin(theta / 2)
@@ -194,21 +208,24 @@ def simulate_counts(qasm: str, shots: int, seed: int) -> dict[str, int]:
             continue
         gate, _, arg, operands = m.groups()
         idx = _idxs(operands)
-        if gate in _SINGLE and idx:
+        arity = _ARITY.get(gate)
+        if arity is None or len(idx) < arity or max(idx[:arity]) >= n:
+            continue
+        if gate in _SINGLE:
             _apply_1q(state, n, idx[0], _SINGLE[gate])
-        elif gate in ("rx", "ry", "rz") and idx:
+        elif gate in ("rx", "ry", "rz"):
             _apply_1q(state, n, idx[0], _rot(gate, _angle(arg or "0")))
-        elif gate in ("cx", "cnot") and len(idx) >= 2:
+        elif gate in ("cx", "cnot"):
             _apply_cx(state, n, idx[0], idx[1])
-        elif gate == "cz" and len(idx) >= 2:
+        elif gate == "cz":
             _apply_cz(state, n, idx[0], idx[1])
-        elif gate in ("cp", "cu1", "cphase") and len(idx) >= 2:
+        elif gate in ("cp", "cu1", "cphase"):
             _apply_cphase(state, n, idx[0], idx[1], _angle(arg or "0"))
-        elif gate == "swap" and len(idx) >= 2:
+        elif gate == "swap":
             _apply_swap(state, n, idx[0], idx[1])
-        elif gate in ("ccx", "toffoli") and len(idx) >= 3:
+        elif gate in ("ccx", "toffoli"):
             _apply_ccx(state, n, idx[0], idx[1], idx[2])
-        elif gate in ("cswap", "fredkin") and len(idx) >= 3:
+        elif gate in ("cswap", "fredkin"):
             # controlled swap: swap idx[1],idx[2] where idx[0]=1
             for i in range(1 << n):
                 if (i >> idx[0]) & 1:

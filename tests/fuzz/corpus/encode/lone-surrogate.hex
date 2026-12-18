@@ -1,0 +1,2 @@
+# A lone surrogate in a text string: encode raised UnicodeEncodeError instead of CanonicalError.
+eda080

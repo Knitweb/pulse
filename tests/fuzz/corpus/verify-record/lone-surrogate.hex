@@ -1,0 +1,2 @@
+# check_record promises not to raise; a lone surrogate in a record made it raise UnicodeEncodeError.
+eda080

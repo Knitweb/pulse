@@ -215,8 +215,16 @@ def _encode_general(value: Any, depth: int) -> bytes:
 
 
 def encode(value: Any) -> bytes:
-    """Return the canonical, deterministic CBOR bytes for ``value``."""
-    return _encode(value)
+    """Return the canonical, deterministic CBOR bytes for ``value``.
+
+    Raises :class:`CanonicalError`, and nothing else, for a value that has no canonical
+    encoding (a float, an unsupported type or key, too deep, a string that is not valid
+    Unicode text).
+    """
+    try:
+        return _encode(value)
+    except UnicodeEncodeError as exc:
+        raise CanonicalError(f"text string is not valid Unicode: {exc.reason}") from None
 
 
 # ---------------------------------------------------------------------------
@@ -299,7 +307,10 @@ def _decode(
                 )
         if pos + n > len(buf):
             raise CanonicalError("truncated text string: not enough body bytes")
-        return buf[pos:pos + n].decode("utf-8"), pos + n
+        try:
+            return buf[pos:pos + n].decode("utf-8"), pos + n
+        except UnicodeDecodeError:
+            raise CanonicalError("text string is not valid UTF-8") from None
     if major == 4:
         n, pos = _read_len(buf, minor, pos)
         if n > MAX_ARRAY_LEN:
@@ -324,6 +335,12 @@ def _decode(
         for _ in range(n):
             key_start = pos
             k, pos = _decode(buf, pos, deeper, count)
+            # The key types encode() writes: text, integer or bytes. Another type is not
+            # canonical, and bool/None/list/dict keys would otherwise collapse onto 1/0 or
+            # fail to hash, giving a second byte string for a value (or a TypeError).
+            kt = type(k)
+            if kt is not str and kt is not int and kt is not bytes:
+                raise CanonicalError(f"unsupported map key type: {kt.__name__}")
             key_bytes = buf[key_start:pos]
             # Keys MUST appear in strictly ascending encoded-key byte order
             # (the same order encode() emits). This rejects both unsorted maps

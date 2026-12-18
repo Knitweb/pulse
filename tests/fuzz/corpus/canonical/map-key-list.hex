@@ -1,0 +1,2 @@
+# Map whose key is an array: decode raised TypeError (unhashable) instead of CanonicalError.
+a18000
