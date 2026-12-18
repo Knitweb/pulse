@@ -74,6 +74,7 @@ __all__ = [
     "Issuance",
     "Treasury",
     "attest_useful_work",
+    "attest_sampled_work",
     "metered_units",
     "committee_seed",
     "attester_fee",
@@ -263,6 +264,65 @@ def attest_useful_work(
     return attest(record, attester_priv, author_field="attester")
 
 
+def attest_sampled_work(
+    job: SynapticCompileJob,
+    issuance: Issuance,
+    commitment: Mapping,
+    reveal: Callable[[int], dict],
+    attester_priv: str,
+    *,
+    beacon: Callable[[int], bytes | None],
+    epoch: int,
+    size: int,
+) -> Attestation:
+    """Re-execute a sample of ``job``'s units and, only if each one holds, sign (#448).
+
+    ``commitment`` is what the worker published: ``root``, ``units`` and ``blocks`` of its
+    :class:`~knitweb.pouw.units.UnitTree`, and the ``digest`` of its output. ``reveal(i)`` opens
+    unit ``i`` (:meth:`~knitweb.pouw.units.UnitTree.reveal`). The attester draws its sample from
+    ``beacon(epoch)``, opens each sampled unit against the root, checks that the root's total is
+    ``units``, and re-executes that unit alone (``pouw.job.unit_output``). It also recompiles the
+    digest, which this job class gets from the same compile. The attestation signs the
+    ``units_root`` and the ``sample`` (epoch, size, blocks), so anyone with the seed can
+    recompute which units it vouched for. Raises ``ValueError`` when the epoch has no seed (then
+    re-execute everything with :func:`attest_useful_work`) or when any sampled unit fails.
+    """
+    from ..pouw.job import job_record_contradicts, unit_output
+    from ..pouw.units import open_unit, unit_sample
+
+    seed = beacon(epoch)
+    if seed is None:
+        raise ValueError("no seed for this epoch: re-execute the whole job")
+    root, units, n, digest = (commitment["root"], commitment["units"], commitment["blocks"],
+                              commitment["digest"])
+    if issuance.job_digest != digest:
+        raise ValueError("the issuance names another digest")
+    job_record = job.to_record()
+    if job_record_contradicts(job_record, digest):
+        raise ValueError("work does not verify: nothing to attest")
+    pub = crypto.public_from_private(attester_priv)
+    for i in unit_sample(seed, job.cid, pub, root, n, size):
+        opened = reveal(i)
+        if open_unit(n, i, opened["weight"], opened["digest"], opened["path"]) != (root, units):
+            raise ValueError(f"unit {i} does not open the committed root and units")
+        block = unit_output(job_record, i)
+        if block is None or (len(block), crypto.sha256_hex(block)) != (opened["weight"],
+                                                                       opened["digest"]):
+            raise ValueError(f"unit {i} does not reproduce: nothing to attest")
+    record = {
+        "kind": WORK_ATTESTATION_KIND,
+        "issuance": issuance.cid,
+        "job": job.cid,
+        "job_digest": digest,
+        "units": units,
+        "units_root": root,
+        "sample": {"epoch": epoch, "size": size, "blocks": n},
+        "verdict": USEFUL,
+        "attester": crypto.address(pub),
+    }
+    return attest(record, attester_priv, author_field="attester")
+
+
 def _is_int(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
@@ -307,6 +367,7 @@ def counted_attestations(
     members: Iterable[str] | None = None,
     units: int | None = None,
     bonded: Callable[[str], bool] | None = None,
+    beacon: Callable[[int], bytes | None] | None = None,
 ) -> dict[str, Attestation]:
     """The work attestations that count toward a release, one per owner (#387, #411).
 
@@ -315,6 +376,8 @@ def counted_attestations(
     those metered units), and the attester has a known owner outside ``excluded`` (and inside
     ``members`` when given). With ``bonded`` only an attesting key for which it is true counts:
     under witnessed issuance that is a key holding a live attester bond (#439).
+    A sampled attestation (one with a ``sample``, #448) counts only with a ``beacon`` that has the
+    seed of its epoch, because only then can a false sampled unit be proven against it.
     Returns owner -> the attestation of its smallest attesting key.
     Malformed entries are skipped. :meth:`Treasury.release` and the witnesses' claim check
     (:func:`knitweb.token.issuance.verify_claim`) count the same way.
@@ -342,6 +405,10 @@ def counted_attestations(
                 continue  # not drawn for this reward
             if bonded is not None and not bonded(att.author_pub):
                 continue  # no bond: nothing to burn if this attestation is false
+            sample = record.get("sample")
+            if sample is not None and (beacon is None or not isinstance(sample, dict)
+                                       or beacon(sample.get("epoch")) is None):
+                continue  # a sample nobody can check against a seed proves nothing
             if att.verify(author_field="attester"):
                 kept = owners.get(owner)
                 if kept is None or att.author_pub < kept.author_pub:
@@ -421,6 +488,9 @@ class Treasury:
         # ``bonded(attester_pub)``: when set, only bonded attesters count toward k. The daemon
         # sets it under witnessed issuance, from the bond proofs it knows (#439).
         self.bonded: Callable[[str], bool] | None = None
+        # ``unit_beacon(epoch)``: the seed of an epoch's work samples (#448). Without it a
+        # sampled attestation does not count (``counted_attestations``).
+        self.unit_beacon: Callable[[int], bytes | None] | None = None
         self.policy = policy or EmissionPolicy()
         # The Pulse binds issuance to the heartbeat: the epoch a mint falls in is
         # derived from its (injected) timestamp via ``pulse.epoch_at``. ``None``
@@ -672,7 +742,7 @@ class Treasury:
         owners = counted_attestations(
             attestations, issuance_cid=issuance_cid, job_cid=entry.job_cid,
             job_digest=issuance.job_digest, owner_of=owner_of, excluded=excluded,
-            members=members, bonded=self.bonded,
+            members=members, bonded=self.bonded, beacon=self.unit_beacon,
         )
         k = self.attestations_required
         if len(owners) < k:

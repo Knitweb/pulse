@@ -245,7 +245,7 @@ Circulating supply therefore only grows. Spam is limited only by p2p rate limits
   - `personhood`: the owner is the person, and a committee gives one seat per person;
   - `selection="committee"`: k attesters are drawn per epoch;
   - `attester_fee_bps`: a fee paid at release from the mint;
-  - `reexec_bps`: sampled re-execution.
+  - `reexec_bps`: sampled re-execution as a share of the job; `sample_blocks` (#448): `s` blocks per attester, with `blocks_per_unit` blocks per work unit.
 - **Limits.** The agents are scripted, not strategic: under a metered mint the attackers keep going although they lose compute. The model has no latency and no partitions, and it uses one parameter set. Read the numbers as mechanism comparisons, not forecasts.
 
 ### 8.2 Results
@@ -333,6 +333,34 @@ Amounts are in PLS-wei, and compute is valued at 800 PLS-wei per unit. An honest
 | 100.0% | 10.0% | 0.0% | 0.0% | 0 |
 | 5.0% | 2.0% | 0.0% | 0.0% | 0 |
 | 5.0% | 10.0% | 0.0% | 100.0% | 630250 |
+
+#### Sampled re-execution (#448): detection of false units in a 64-unit job
+
+Chance that a false `units` claim is caught, predicted `1 - (C(n - bad, s) / C(n, s)) ** k` (measured over 4000 draws with the protocol's draw, `pouw.challenge.sample_indices`). One false unit is the smallest lie; 7 false units inflate the job by about 10%.
+
+| units re-executed per attester s | compute per attester | 1 false unit, k = 1 | 1 false unit, k = 3 | 7 false units, k = 1 | 7 false units, k = 3 |
+|---|---|---|---|---|---|
+| 1 | 1.6% | 1.6% (1.4%) | 4.6% (5.0%) | 10.9% (11.2%) | 29.4% (29.4%) |
+| 2 | 3.1% | 3.1% (3.2%) | 9.1% (9.1%) | 20.8% (21.5%) | 50.4% (50.9%) |
+| 4 | 6.2% | 6.2% (6.6%) | 17.6% (18.1%) | 37.8% (37.9%) | 76.0% (76.6%) |
+| 8 | 12.5% | 12.5% (12.0%) | 33.0% (32.5%) | 62.7% (62.2%) | 94.8% (94.8%) |
+| 16 | 25.0% | 25.0% (24.8%) | 57.8% (57.8%) | 88.1% (88.2%) | 99.8% (99.8%) |
+| 64 | 100.0% | 100.0% (100.0%) | 100.0% (100.0%) | 100.0% (100.0%) | 100.0% (100.0%) |
+
+#### Sampled re-execution (#448): honest rewards released at a 10% attester fee
+
+Honest economy, k = 1, no altruism. A job of u work units has 16·u blocks (16–160); an attester re-executes s of them, all of a smaller job, and attests when the fee covers that compute.
+
+| blocks re-executed per attester s | honest released | fees paid |
+|---|---|---|
+| all | 0.0% | 0 |
+| 16 | 0.0% | 0 |
+| 8 | 30.4% | 302050 |
+| 4 | 68.9% | 552700 |
+| 2 | 90.5% | 621550 |
+| 1 | 100.0% | 630250 |
+
+The two tables pull in opposite directions. A sample small enough for a 10% fee to pay for it (s = 1 or 2) catches one false unit rarely, so the bond (§8.2, the "proven" columns) has to carry the deterrence: at s = 2, k = 3 and 7 false units, 50.4% of such lies are proven, so the bond must be about twice the gain (the 50% column). The proof is exact once found: a third party with the beacon seed re-executes one unit.
 
 #### Attester fees captured by sybil owners (metered mint, committee, k=1, fee 10%, 5% re-execution)
 
@@ -456,7 +484,7 @@ These are proposed follow-up changes and are not implemented here. Each keeps th
      - The daemon pays the fees as PLS Knits to the `pay_to` address each attestation carries (`pay_attester_fees`). Unpaid fees persist with the escrow.
      - Two limits apply:
        - The attester's node holds the fee as pending credit until its witnesses confirm the worker's debit, and today they cannot (G6, R2).
-       - At a full recompilation, which is what `attest_useful_work` does today, a 10% fee rewards attesters but does not cover their cost. The 100% release below assumes sampled re-execution, which is not yet implemented.
+       - At a full recompilation, which is what `attest_useful_work` does, a 10% fee rewards attesters but does not cover their cost. Sampled re-execution is in the library since #448 (below); `pulse node` does not use it yet, because it needs the beacon of #438.
    - **The bond (R4b) is in the library (#412).**
      - The bond is a lock (§3.4) with purpose `attester-bond`, held by the web's witnesses.
      - `FinalityGadget.register_attester(pub, bond=...)` refuses a bond below `min_attester_bond`. `LockBook.register_attester` passes the bond that `pub` holds locked past the last finalised epoch.
@@ -471,8 +499,15 @@ These are proposed follow-up changes and are not implemented here. Each keeps th
        - Witnessed issuance needs `--checkpoints`.
      - Still open:
        - the bond size (default `--attester-bond 1`) and duration (`--bond-epochs 100`), which are owner decisions;
-       - the attester's units claim, which is not yet slashable;
+       - the attester's units claim, which is slashable since #448 only for sampled attestations (they sign a units root); `attest_useful_work` signs no root;
        - attester bootstrap: an attester needs PLS before it can bond, and a bond before it earns fees.
+   - **Sampled re-execution (#448) is in the library, opt-in.**
+     - The worker commits to its units in a Merkle-sum tree (`pouw.units.UnitTree`). Its total is `units`, so the root binds the metered work. For a synaptic-compile job a unit is 256 bytes of the bundle, and the total is `metered_units`: the mint does not change.
+     - `attest_sampled_work` re-executes `s` units, drawn from a beacon seed, the job, the attester's key and the root, and signs the root and the sample. Each attester draws its own sample.
+     - A false `units` claim is `false-work` evidence over one unit in the attester's own sample (`fabric.equivocation.prove_false_units`, docs/FINALITY.md). An honest attester is never reportable.
+     - The seed comes from `seed(epoch) -> bytes | None` (`pouw.units.Beacon`). The commit-reveal beacon of #438 can supply it; checkpoint CIDs cannot, because they are predictable. Without a seed an attester re-executes the whole job, and a sampled attestation counts nowhere (`counted_attestations(beacon=...)`).
+     - Limits: synaptic compile interns terms over the whole bundle, so its attester still compiles once; the sample saves what it hashes and receives. Job classes with independent units save compute in proportion to `s / n`. Neither `pulse node` nor the witnesses' claim check passes a beacon yet.
+     - Measured in §8 ("Sampled re-execution"): at a 10% fee, re-executing 2 of 16–160 blocks releases 90.5% of honest rewards, and catches 7 false units of 64 with 20.8% per attester (50.4% with k = 3).
    - Measured with no altruism: honest rewards released go from 0.0% to 100.0% with 5% re-execution and a 10% fee at k=1.
    - Full re-execution cannot be funded from the mint.
    - **Sizing rule.** A paid attester covers its cost when `fee_bps >= k * reexec_bps * compute_cost / (rate * price)`. For k=3, 5% re-execution and 800/500 this gives 24%, hence the 25% below.

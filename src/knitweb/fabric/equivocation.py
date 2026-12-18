@@ -69,6 +69,7 @@ __all__ = [
     "FALSE_ATTESTATION",
     "debit_slot",
     "prove_false_work",
+    "prove_false_units",
     "VoteSlashing",
     "vote_epochs",
     "slashable_offence",
@@ -335,6 +336,58 @@ def prove_false_work(
                         {"record": job_record, "sig": ""}, reporter)
 
 
+def _false_unit(record, unit, author_pub: str, work_check: WorkCheck, beacon) -> bool:
+    """True iff ``unit`` (a ``work-unit`` record) proves the work attestation ``record`` false.
+
+    The unit must open the attestation's ``units_root`` and lie in the attester's own sample
+    (from the beacon seed of the attestation's epoch; an attestation without a ``sample``
+    vouched for every unit). It then proves the attestation false when the root's total is not
+    the signed ``units``, or when re-executing that one unit contradicts the leaf (#448).
+    """
+    from ..pouw.units import UNIT_KIND, open_unit, unit_sample   # deferred: pouw is above fabric
+
+    if not (isinstance(record, dict) and record.get("kind") == WORK_KIND
+            and record.get("verdict") == "useful" and isinstance(record.get("units_root"), str)
+            and isinstance(unit, dict) and unit.get("kind") == UNIT_KIND):
+        return False
+    try:
+        if record.get("job") != canonical.cid(unit["job"]):
+            return False
+        n, index = unit["blocks"], unit["index"]
+        opened = open_unit(n, index, unit["weight"], unit["digest"], unit["path"])
+        if opened is None or opened[0] != record["units_root"]:
+            return False
+        sample = record.get("sample")
+        if sample is not None:
+            epoch, size = sample["epoch"], sample["size"]
+            seed = beacon(epoch) if beacon is not None else None
+            if seed is None or seed.hex() != unit["seed"] or sample.get("blocks") != n:
+                return False
+            if index not in unit_sample(seed, record["job"], author_pub, record["units_root"],
+                                        n, size):
+                return False
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
+    return opened[1] != record.get("units") or bool(work_check(unit, unit["digest"]))
+
+
+def prove_false_units(
+    attestation: Attestation, unit: dict, reporter: str, *, work_check: WorkCheck, beacon=None
+) -> Optional[VoteSlashing]:
+    """Build ``false-work`` evidence over one unit of a sampled attestation (#448), or None.
+
+    ``unit`` is a :func:`knitweb.pouw.units.unit_record`; ``beacon`` gives the seed of an epoch.
+    """
+    attestation = Attestation(attestation.record, attestation.author_pub, attestation.sig)
+    if not _false_unit(attestation.record, unit, attestation.author_pub, work_check, beacon):
+        return None
+    if not attestation.verify(author_field="attester"):
+        return None
+    return VoteSlashing(attestation.author_pub, FALSE_WORK,
+                        {"record": attestation.record, "sig": attestation.sig},
+                        {"record": unit, "sig": ""}, reporter)
+
+
 def _attests_bad_envelope(batch_record, envelope) -> bool:
     """True iff the ``records-verified`` batch names ``envelope`` and its signature fails."""
     from .coop import batch_entries, envelope_id, envelope_ok  # deferred: coop imports this module
@@ -368,14 +421,17 @@ def prove_false_attestation(
                         {"record": batch.record, "sig": batch.sig}, envelope, reporter)
 
 
-def verify_vote_slashing(evidence: VoteSlashing, *, work_check: Optional[WorkCheck] = None) -> bool:
+def verify_vote_slashing(
+    evidence: VoteSlashing, *, work_check: Optional[WorkCheck] = None, beacon=None
+) -> bool:
     """True iff the evidence, on its own, proves ``evidence.offence`` by ``evidence.author_pub``.
 
     Trustless: both signatures are re-checked against the embedded key and the offence is
     recomputed from the two records, so a forged, tampered or mislabelled record fails. False
     work has one signed record; it verifies only with a ``work_check`` that re-executes the
     embedded job. For a false attestation only ``vote_a`` is signed by the key; ``vote_b`` is the
-    envelope it vouched for, whose signature must fail.
+    envelope it vouched for, whose signature must fail. False work over one sampled unit (#448)
+    also needs ``beacon`` (``seed(epoch) -> bytes | None``) for a sampled attestation.
     """
     if getattr(evidence, "offence", None) == FALSE_WORK:
         try:
@@ -384,6 +440,10 @@ def verify_vote_slashing(evidence: VoteSlashing, *, work_check: Optional[WorkChe
             job_record = evidence.vote_b["record"]
         except (KeyError, TypeError):
             return False
+        if isinstance(job_record, dict) and job_record.get("kind") == "work-unit":
+            return (work_check is not None
+                    and _false_unit(att.record, job_record, att.author_pub, work_check, beacon)
+                    and att.verify(author_field="attester"))
         return (work_check is not None and _false_work_attestation(att.record, job_record)
                 and att.verify(author_field="attester")
                 and bool(work_check(job_record, att.record["job_digest"])))
