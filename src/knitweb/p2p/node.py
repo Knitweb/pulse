@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable
 
 from ..core import crypto
@@ -26,6 +26,7 @@ from ..fabric.checkpoint import (
 from ..fabric.coop import RECORDS_VERIFIED_KIND, CoopError, CoopVerifier
 from ..fabric.equivocation import (
     FALSE_ATTESTATION,
+    FALSE_WORK,
     EquivocationReport,
     VoteSlashing,
     prove_equivocation,
@@ -49,6 +50,18 @@ from ..ledger.finality import (
     count_issuance_confirmations,
 )
 from ..ledger.knit import Knit
+from ..ledger.lock import (
+    ATTESTER_BOND,
+    RELEASE_KIND,
+    Lock,
+    bond_proof,
+    confirm_release,
+    count_lock_confirmations,
+    count_release_confirmations,
+    lock_funds,
+    release_id,
+    verify_exposure,
+)
 from ..ledger.node import AccountNode
 from .addrbook import AddrBook
 from .discovery import (
@@ -202,6 +215,15 @@ class AsyncioP2PNode(BaseNode):
         self._answered: dict[str, set[str]] = {}         # subject -> witness peers that answered
         self._chase_task: "asyncio.Task | None" = None
         self._send_lock = asyncio.Lock()   # one outgoing Knit at a time (nonce order)
+        # Locks and attester bonds (#439). ``bonds`` (a ``BondView``) holds the bond proofs this
+        # node knows; ``lock_book`` the locks of a witness daemon; ``own_locks`` this node's own
+        # locks (CID -> _OwnLock). With ``bond_amount`` the node keeps that much locked as its
+        # attester bond, for ``bond_epochs`` checkpoint epochs at a time.
+        self.bonds = None
+        self.lock_book = None
+        self.own_locks: dict[str, _OwnLock] = {}
+        self.bond_amount = 0
+        self.bond_epochs = 100
         # Valid attestations per pending subject (Knit id or issuance CID), one per attester key.
         self.attestations: dict[str, dict[str, Attestation]] = {}
         self.feeds: dict[str, Feed] = {}
@@ -866,6 +888,10 @@ class AsyncioP2PNode(BaseNode):
                 msg["anchor"] = self.anchor
         if self.port:  # where a releasing treasury pays this node's attester fee
             msg["pay_to"] = self.address.uri()
+        if self.bonds is not None and att.record.get("kind") == "pls-work-attestation":
+            proofs = self.bonds.proofs_of(att.author_pub, self._finalised_epoch())
+            if proofs:   # this attester's bond, so that its attestation counts (#439)
+                msg["bonds"] = proofs
         reply = await self._roundtrip(peer, msg)
         if reply.get("kind") == "error":
             raise P2PError(f"{reply.get('code')}: {reply.get('message')}")
@@ -888,6 +914,10 @@ class AsyncioP2PNode(BaseNode):
         kind = att.record.get("kind")
         if kind == ISSUANCE_CREDIT_KIND:
             return self._keep_issuance_credit(att)
+        if kind == DEBIT_KIND and att.record.get("knit") in self.own_locks:
+            return self._keep_lock_debit(att)
+        if kind == RELEASE_KIND:
+            return self._keep_lock_release(att)
         if kind == DEBIT_KIND:
             return self._keep_debit_attestation(att)
         if kind == VOTE_KIND:
@@ -947,6 +977,12 @@ class AsyncioP2PNode(BaseNode):
             return self._error("unknown-owner", "the attester's owner is not known")
         if not att.verify(author_field="attester"):
             return self._error("bad-attestation", "attestation is not signed by its attester")
+        learned = self.learn_bonds(msg.get("bonds"))
+        if learned:
+            try:
+                self.save_state()   # a claim built later needs these proofs
+            except (OSError, ValueError) as exc:
+                return self._error("persist-failed", str(exc))
         pay_to = msg.get("pay_to")
         if isinstance(pay_to, str):
             try:
@@ -955,7 +991,9 @@ class AsyncioP2PNode(BaseNode):
                 pass
         status = self._keep(cid, att)
         kept = self.attestations[cid].values()
-        if status == "pending" and treasury.release(cid, kept, self.owner_of) is not None:
+        # A new bond proof can make an attestation kept earlier count (#439).
+        if (status == "pending" or learned) and \
+                treasury.release(cid, kept, self.owner_of) is not None:
             del self.attestations[cid]
             status = "released"
             try:
@@ -1015,9 +1053,14 @@ class AsyncioP2PNode(BaseNode):
         addresses = [consumer, issuance.worker, *(a.record.get("attester") for a in atts)]
         owners = [list(self.owner_records[a]) for a in dict.fromkeys(addresses)
                   if a in self.owner_records]
+        bonds = None
+        if self.treasury.bonded is not None and self.bonds is not None:
+            epoch = self._finalised_epoch()
+            bonds = [p for a in atts for p in self.bonds.proofs_of(a.author_pub, epoch)]
         claim = sign_claim(claim_record(
             issuance, worker_pub=worker.pub, job_cid=job_cid, consumer=consumer, units=units,
             network=worker.network, settlement=settlement, attestations=atts, owners=owners,
+            bonds=bonds,
         ), worker.priv)
         self._claims[cid] = claim
         return claim
@@ -1046,12 +1089,16 @@ class AsyncioP2PNode(BaseNode):
             for cid in treasury.awaiting_witness:
                 self._release_claim(cid)
         live_debits = set(account.pending) if account is not None else set()
+        lock_requests = self._lock_requests()
+        live_locks = {subject for subject, _ in lock_requests}
         for subject in list(self._answered):
-            if subject not in self._claims and subject not in live_debits:
+            if subject not in self._claims and subject not in live_debits \
+                    and subject not in live_locks:
                 del self._answered[subject]
         claims = sorted(self._claims.items(), key=lambda kv: _claim_order(kv[1]))
-        requests = [(cid, {"kind": "issuance-claim", "claim": attestation_to_record(c)})
-                    for cid, c in claims]
+        requests = lock_requests + [
+            (cid, {"kind": "issuance-claim", "claim": attestation_to_record(c)})
+            for cid, c in claims]
         if account is not None:
             requests += [(kid, {"kind": "debit-request", "knit": knit_to_record(k)})
                          for kid, k in sorted(account.pending.items(),
@@ -1076,7 +1123,8 @@ class AsyncioP2PNode(BaseNode):
             except (P2PError, WireError, OSError, asyncio.TimeoutError):
                 return kept   # unreachable now: try again next round
             if reply.get("kind") != "witness-attestation":
-                if reply.get("code") in ("bad-claim", "bad-knit", "not-a-witness"):
+                if reply.get("code") in ("bad-claim", "bad-knit", "not-a-witness", "bad-lock",
+                                         "lock-burned"):
                     answered.add(key)   # a final answer: do not ask this peer again
                 continue      # refused for now (for example a nonce it has not seen yet)
             answered.add(key)
@@ -1095,9 +1143,12 @@ class AsyncioP2PNode(BaseNode):
             return self._error("not-a-witness", "this node is not a witness of the web")
         from ..token.issuance import ClaimError, witness_claim  # deferred: token imports p2p
 
+        check = self.claim_check
+        if check.bonds is not None and self.account is not None and self.account.finality:
+            check = replace(check, witnesses=self.account.finality)   # the set in force now
         try:
             claim = attestation_from_record(msg.get("claim"))
-            credit = witness_claim(self.debit_witness, claim, self.claim_check)
+            credit = witness_claim(self.debit_witness, claim, check)
         except (WireError, ClaimError) as exc:
             return self._error("bad-claim", str(exc))
         except FinalityError as exc:
@@ -1122,6 +1173,230 @@ class AsyncioP2PNode(BaseNode):
         except (OSError, ValueError) as exc:
             return self._error("persist-failed", str(exc))
         return {"kind": "witness-attestation", "attestation": attestation_to_record(att)}
+
+    # -- locks and attester bonds (#439) -------------------------------------
+
+    def _finalised_epoch(self) -> int:
+        return self.gadget.last_finalised.epoch if self.gadget is not None else 0
+
+    def bonded(self, pub: str) -> bool:
+        """True iff ``pub`` holds a live attester bond that this node has a proof of.
+
+        Under witnessed issuance only such attesters count toward k (``Treasury.bonded``): an
+        attester without a bond has nothing to burn when its attestation is false.
+        """
+        return self.bonds is not None and self.bonds.bonded(pub, self._finalised_epoch())
+
+    def learn_bonds(self, proofs) -> int:
+        """Keep the valid bond proofs among ``proofs``; return how many were new."""
+        account = self.account
+        if self.bonds is None or account is None or account.finality is None \
+                or not isinstance(proofs, list):
+            return 0
+        before = len(self.bonds.proofs)
+        for proof in proofs[:16]:   # a few bonds per attester at most
+            self.bonds.add(proof, account.finality)
+        return len(self.bonds.proofs) - before
+
+    def _register_attester(self, pub: str) -> None:
+        """Register ``pub`` in the gadget with its bond, so its false work burns the bond."""
+        gadget = self.gadget
+        if gadget is None or pub in gadget.attesters:
+            return
+        epoch = self._finalised_epoch()
+        bond = max(self.bonds.bond(pub, epoch) if self.bonds is not None else 0,
+                   self.lock_book.bond(pub, epoch=epoch) if self.lock_book is not None else 0)
+        try:
+            gadget.register_attester(pub, bond=bond)
+        except CheckpointError:
+            pass   # no bond: the evidence is refused, and the attestation never counted
+
+    def on_slash(self, evidence) -> None:
+        """Every slashable offence burns the offender's locks (#439).
+
+        That is ``false-work``, a double or surround vote, a double debit and a
+        ``false-attestation`` alike. The key no longer counts as bonded here, and a witness
+        burns its locks in the lock book.
+        """
+        if self.bonds is not None:
+            self.bonds.bar(evidence.author_pub)
+        if self.lock_book is not None:
+            self.lock_book.on_slash(evidence)
+
+    async def lock_bond(self, amount: int, until: int, timestamp: int | None = None) -> Lock:
+        """Lock ``amount`` of this node's PLS as its attester bond until epoch ``until``.
+
+        The lock takes the next sender nonce, so it waits for any Knit being sent. It is on disk
+        before any witness sees it; the witness peers are then asked to debit it. Once a quorum
+        did, the bond proof rides along with this node's work attestations.
+        """
+        account = self.account
+        if account is None:
+            raise P2PError("node has no account")
+        ts = time.time_ns() // 1_000_000 if timestamp is None else timestamp
+        async with self._send_lock:
+            lock = lock_funds(account, amount, purpose=ATTESTER_BOND, until=until, timestamp=ts)
+            self.own_locks[lock.cid] = _OwnLock(lock)
+            self.save_state()
+        self._kick_witnesses()
+        return lock
+
+    async def keep_bond(self, timestamp: int | None = None) -> "Lock | None":
+        """Lock a new bond of ``bond_amount`` when no own bond runs past the next epoch.
+
+        The new bond runs ``bond_epochs`` past the last finalised epoch. Nothing happens
+        without ``bond_amount``, without witness peers, or when the balance does not cover it.
+        """
+        account = self.account
+        if not self.bond_amount or account is None or not self.witness_peers:
+            return None
+        epoch = self._finalised_epoch()
+        if any(o.lock.until > epoch + 1 for o in self.own_locks.values()
+               if o.lock.purpose == ATTESTER_BOND and not o.released):
+            return None
+        if account.balance() < self.bond_amount:
+            return None
+        return await self.lock_bond(self.bond_amount, epoch + self.bond_epochs, timestamp)
+
+    async def report_exposure(self, record: dict) -> int:
+        """Send a key-exposure record to the witness and checkpoint peers; return the acks."""
+        if verify_exposure(record) is None:
+            raise P2PError("not a valid exposure record")
+        self._handle_key_exposure({"exposure": record})
+        acks = 0
+        peers = {p.uri(): p for p in [*self.witness_peers, *self.checkpoint_peers]}
+        peers.pop(self.address.uri(), None)   # handled above
+        for peer in peers.values():
+            try:
+                reply = await self._roundtrip(peer, {"kind": "key-exposure", "exposure": record})
+            except (P2PError, WireError, OSError, asyncio.TimeoutError):
+                continue
+            acks += reply.get("kind") == "exposure-ack"
+        return acks
+
+    def _lock_requests(self) -> list:
+        """This node's lock and release requests for the witness peers, in nonce order."""
+        requests = []
+        epoch = self._finalised_epoch()
+        for cid, own in sorted(self.own_locks.items(), key=lambda kv: kv[1].lock.from_nonce):
+            requests.append((cid, {"kind": "lock-request", "lock": own.lock.to_wire()}))
+            if not own.released and own.lock.until <= epoch and self.gadget is not None:
+                requests.append((release_id(cid), {"kind": "release-request", "lock": cid}))
+        return requests
+
+    def _keep_lock_debit(self, att: Attestation) -> dict:
+        """Count a witness's debit of this node's own lock; at a quorum the bond is proven."""
+        cid = att.record.get("knit")
+        own, policy = self.own_locks[cid], self.account.finality
+        if policy is None or count_lock_confirmations(own.lock, [att], policy) != 1:
+            return self._error("bad-attestation", "not a trusted witness debit of this lock")
+        status = "duplicate" if att.author_pub in own.debits else "pending"
+        own.debits[att.author_pub] = att
+        if not own.proven and count_lock_confirmations(
+                own.lock, own.debits.values(), policy) >= policy.required:
+            own.proven = True
+            if self.bonds is not None and own.lock.purpose == ATTESTER_BOND:
+                self.bonds.add(bond_proof(own.lock, own.debits.values()), policy)
+            status = "bonded"
+            try:
+                self.save_state()
+            except (OSError, ValueError) as exc:
+                return self._error("persist-failed", str(exc))
+        return {"kind": "attestation-ack", "subject": cid, "status": status}
+
+    def _keep_lock_release(self, att: Attestation) -> dict:
+        """Count a witness's release of this node's own lock; at a quorum credit it back."""
+        cid = att.record.get("lock")
+        own, account = self.own_locks.get(cid), self.account
+        policy = account.finality if account is not None else None
+        if own is None or policy is None:
+            return self._error("unknown-subject", "no own lock with this id")
+        if count_release_confirmations(own.lock, [att], policy) != 1:
+            return self._error("bad-attestation", "not a trusted witness release of this lock")
+        status = "duplicate" if att.author_pub in own.releases else "pending"
+        own.releases[att.author_pub] = att
+        if not own.released and count_release_confirmations(
+                own.lock, own.releases.values(), policy) >= policy.required:
+            confirm_release(account, own.lock, own.releases.values())
+            own.released = True
+            status = "released"
+            try:
+                self.save_state()
+            except (OSError, ValueError) as exc:
+                return self._error("persist-failed", str(exc))
+        return {"kind": "attestation-ack", "subject": cid, "status": status}
+
+    def _handle_lock_request(self, msg: dict) -> dict:
+        """As a witness: debit a signed lock in the view and the lock book, persist, attest."""
+        if self.lock_book is None:
+            return self._error("not-a-witness", "this node keeps no lock book (--checkpoints)")
+        try:
+            lock = Lock.from_wire(msg.get("lock"))
+        except (TypeError, ValueError) as exc:
+            return self._error("bad-lock", str(exc))
+        if lock.network != self.lock_book.witness.network or not lock.verify():
+            return self._error("bad-lock", "not a valid lock for this web")
+        try:
+            att = self.lock_book.lock(lock)
+        except FinalityError as exc:
+            return self._error("refused", str(exc))   # for example a nonce it has not seen yet
+        return self._witness_reply(att)
+
+    def _handle_release_request(self, msg: dict) -> dict:
+        """As a witness: release a lock by rule (its epoch finalised, no evidence), or burn it."""
+        book = self.lock_book
+        if book is None or self.gadget is None:
+            return self._error("not-a-witness", "this node keeps no lock book (--checkpoints)")
+        cid = msg.get("lock")
+        if not isinstance(cid, str) or cid not in book.locks:
+            return self._error("refused", "no such lock in this view yet")
+        try:
+            att = book.release(cid, finalised_epoch=self._finalised_epoch(),
+                               slashed=self.gadget.evidence)
+        except FinalityError as exc:
+            if book.state.get(cid) != "burned":
+                return self._error("refused", str(exc))
+            try:
+                self.save_state()
+            except (OSError, ValueError) as err:
+                return self._error("persist-failed", str(err))
+            return self._error("lock-burned", str(exc))
+        return self._witness_reply(att)
+
+    def _handle_key_exposure(self, msg: dict) -> dict:
+        """Burn on exposure: a valid record (``d·G == pub``) bars the key and burns its locks."""
+        record = msg.get("exposure")
+        pub = verify_exposure(record)
+        if pub is None:
+            return self._error("bad-exposure", "not a valid key-exposure record")
+        if self.bonds is not None:
+            self.bonds.bar(pub)
+        if self.lock_book is not None:
+            self.lock_book.expose(record)
+        try:
+            self.save_state()
+        except (OSError, ValueError) as exc:
+            return self._error("persist-failed", str(exc))
+        return {"kind": "exposure-ack", "key": pub}
+
+    def bond_state(self) -> dict:
+        """The bonds this node knows and its own locks, as a record for ``<wallet>.bonds``."""
+        return {
+            "bonds": self.bonds.to_record() if self.bonds is not None else None,
+            "own": [own.to_record() for _, own in sorted(self.own_locks.items())],
+        }
+
+    def restore_bond_state(self, record) -> None:
+        """Load :meth:`bond_state` output; proofs and witness signatures are checked again."""
+        if not isinstance(record, dict):
+            raise ValueError("not a bond state record")
+        policy = self.account.finality if self.account is not None else None
+        if self.bonds is not None and record.get("bonds") is not None and policy is not None:
+            self.bonds.restore(record["bonds"], policy)
+        for rec in record.get("own") or []:
+            own = _OwnLock.from_record(rec)
+            self.own_locks[own.lock.cid] = own
+
 
     async def pay_attester_fees(self, timestamp: int | None = None) -> int:
         """Send each owed attester fee (``treasury.fees_owed``) as a PLS Knit; return PLS-wei paid.
@@ -1269,9 +1544,15 @@ class AsyncioP2PNode(BaseNode):
         elif self.gadget is None:
             return self._error("unknown-subject", "this node tracks no checkpoints")
         else:
+            if evidence.offence == FALSE_WORK:
+                self._register_attester(evidence.author_pub)
             accepted = self.gadget.add_evidence(evidence)
         if not accepted:
             return self._error("unverified-evidence", "evidence does not prove a slashable vote")
+        try:
+            self.save_state()   # a burned bond stays burned after a restart
+        except (OSError, ValueError) as exc:
+            return self._error("persist-failed", str(exc))
         return {"kind": "slashing-ack", "witness": evidence.author_pub}
 
     # -- transport --------------------------------------------------------
@@ -1312,6 +1593,12 @@ class AsyncioP2PNode(BaseNode):
             return self._handle_issuance_claim(msg)
         elif kind == "debit-request":
             return self._handle_debit_request(msg)
+        elif kind == "lock-request":
+            return self._handle_lock_request(msg)
+        elif kind == "release-request":
+            return self._handle_release_request(msg)
+        elif kind == "key-exposure":
+            return self._handle_key_exposure(msg)
         elif kind == "equivocation-report":
             return self._handle_equivocation_report(msg)
         elif kind == "attestation":
@@ -1330,3 +1617,42 @@ def _claim_order(claim: Attestation) -> tuple:
     settlement = claim.record.get("settlement") or {}
     return (settlement.get("from", ""), settlement.get("from_nonce", -1), claim.cid)
 
+
+@dataclass
+class _OwnLock:
+    """One of this node's own locks, with the witnesses' debits and releases of it (#439)."""
+
+    lock: Lock
+    debits: dict = None
+    releases: dict = None
+    proven: bool = False
+    released: bool = False
+
+    def __post_init__(self) -> None:
+        self.debits = {} if self.debits is None else self.debits
+        self.releases = {} if self.releases is None else self.releases
+
+    def to_record(self) -> dict:
+        return {"lock": self.lock.to_wire(),
+                "debits": [[a.record, a.author_pub, a.sig] for _, a in sorted(self.debits.items())],
+                "releases": [[a.record, a.author_pub, a.sig]
+                             for _, a in sorted(self.releases.items())],
+                "proven": self.proven, "released": self.released}
+
+    @classmethod
+    def from_record(cls, rec: dict) -> "_OwnLock":
+        from ..ledger.finality import DebitAttestation
+
+        lock = Lock.from_wire(rec["lock"])
+        if not lock.verify():
+            raise ValueError("a saved own lock does not verify")
+        atts = {}
+        for field in ("debits", "releases"):
+            atts[field] = {}
+            for record, pub, sig in rec.get(field) or []:
+                att = DebitAttestation(record, pub, sig)
+                if not att.verify():
+                    raise ValueError("a saved witness attestation does not verify")
+                atts[field][pub] = att
+        return cls(lock, atts["debits"], atts["releases"], bool(rec.get("proven")),
+                   bool(rec.get("released")))

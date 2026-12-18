@@ -43,6 +43,7 @@ from ..lens import KnitwebLensAdapter
 from ..fabric.checkpoint import CheckpointWitness, FinalityGadget
 from ..fabric.coop import CoopConfig, CoopVerifier
 from ..ledger.finality import DebitWitness, FinalityPolicy
+from ..ledger.lock import BondView, LockBook
 from ..ledger.node import AccountNode
 from ..p2p.checkpoint_duty import CheckpointDuty, genesis_checkpoint
 from ..p2p.node import AsyncioP2PNode, PeerAddress
@@ -51,6 +52,7 @@ from ..p2p.owner import did_key, profile_record
 from ..p2p.relay import HttpPoster, RelayPool
 from ..p2p.transport import parse_peer_uri
 from ..token.issuance import ClaimCheck
+from ..pouw.job import job_record_contradicts
 from ..token.mint import EmissionPolicy, Treasury
 
 __all__ = [
@@ -299,6 +301,11 @@ def _debit_witness_path(wallet_path: str) -> str:
     return wallet_path + ".witness"
 
 
+def _bonds_path(wallet_path: str) -> str:
+    """Where a daemon keeps the attester bonds it knows and its own locks (#439)."""
+    return wallet_path + ".bonds"
+
+
 def _escrow_state(p2p: "AsyncioP2PNode | None") -> dict | None:
     """The daemon's escrow snapshot body, or ``None`` while its treasury is unused."""
     treasury = getattr(p2p, "treasury", None)
@@ -318,7 +325,9 @@ def _save_state(node: AccountNode, path: str, p2p: "AsyncioP2PNode | None" = Non
         store.save_escrow(p2p.treasury, _escrow_path(path), p2p.owner_records.values())
     witness = getattr(p2p, "debit_witness", None)
     if witness is not None:
-        store.save_debit_witness(witness, _debit_witness_path(path))
+        store.save_debit_witness(witness, _debit_witness_path(path), p2p.lock_book)
+    if getattr(p2p, "bonds", None) is not None or getattr(p2p, "own_locks", None):
+        store.save_bond_state(_bonds_path(path), p2p.bond_state())
 
 
 def _autosave_once(
@@ -361,9 +370,13 @@ async def _autosave_loop(
 
 
 async def _chase_loop(p2p: AsyncioP2PNode, stop: "asyncio.Event", poll_s: float) -> None:
-    """Ask the witness peers for what the daemon waits on, every ``poll_s``, until ``stop``."""
+    """Ask the witness peers for what the daemon waits on, every ``poll_s``, until ``stop``.
+
+    Each round first renews this daemon's attester bond when it runs out (``--lock-bond``).
+    """
     while not stop.is_set():
         try:
+            await p2p.keep_bond()
             await p2p.chase_witnesses()
         except Exception as exc:  # noqa: BLE001 - one bad round must not stop the loop
             print(f"  witness round failed: {exc}")
@@ -431,7 +444,16 @@ class NodeConfig:
       released reward is credited only once a witness quorum has checked its release claim
       (``Treasury(witnessed=True)``, #410), and the daemon asks them to attest the debits of
       the Knits it receives. Without them, a released reward is credited at once, as before,
-      and is spendable here but never final at a remote receiver.
+      and is spendable here but never final at a remote receiver. Witnessed issuance needs
+      ``checkpoints``: only attesters with a live bond count toward k (#439), and a bond is
+      released at a finalised epoch.
+    * ``attester_bond`` (``--attester-bond``, ``PULSE_ATTESTER_BOND``; default 1): the least
+      PLS-wei an attester must hold locked as its bond for its work attestations to count
+      under witnessed issuance. Every daemon of a PLS web uses the same value.
+    * ``lock_bond`` (``--lock-bond``, ``PULSE_LOCK_BOND``; default 0, off) and ``bond_epochs``
+      (``--bond-epochs``, ``PULSE_BOND_EPOCHS``; default 100): this daemon keeps that many
+      PLS-wei locked as its own attester bond, each bond running ``bond_epochs`` checkpoint
+      epochs, and renews it when it runs out. It needs ``witness_peers``.
     * ``attestations_required`` (``--attestations-required``,
       ``PULSE_ATTESTATIONS_REQUIRED``; default 1): independent owners whose work attestations
       release a reward escrowed in this daemon's treasury.
@@ -513,6 +535,9 @@ class NodeConfig:
     coop_replication: int | None = None
     coop_quorum: int | None = None
     coop_spot_bps: int | None = None
+    attester_bond: int = 1
+    lock_bond: int = 0
+    bond_epochs: int = 100
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "witnesses", tuple(self.witnesses))
@@ -560,6 +585,21 @@ class NodeConfig:
             raise ValueError("an anchor needs a delegation")
         self._check_checkpoints()
         self.coop_config()  # checks the cooperative verification settings
+        self._check_bonds()
+
+    def _check_bonds(self) -> None:
+        for name, low in (("attester_bond", 1), ("lock_bond", 0), ("bond_epochs", 1)):
+            v = getattr(self, name)
+            if not isinstance(v, int) or isinstance(v, bool) or v < low:
+                raise ValueError(f"{name} must be an integer >= {low}")
+        if self.witness_peers and not self.checkpoints:
+            raise ValueError("witnessed issuance needs --checkpoints: attester bonds are "
+                             "released at finalised epochs")
+        if self.lock_bond and not self.witness_peers:
+            raise ValueError("a bond (--lock-bond) is locked with the witness peers "
+                             "(--witness-peer)")
+        if 0 < self.lock_bond < self.attester_bond:
+            raise ValueError("--lock-bond is below the web's --attester-bond")
 
     def coop_config(self) -> CoopConfig | None:
         """The cooperative verification settings, or None when ``coop`` is off."""
@@ -639,6 +679,9 @@ class NodeConfig:
             "coop_replication": _env_int(environ, "PULSE_COOP_REPLICATION"),
             "coop_quorum": _env_int(environ, "PULSE_COOP_QUORUM"),
             "coop_spot_bps": _env_int(environ, "PULSE_COOP_SPOT_BPS"),
+            "attester_bond": _env_int(environ, "PULSE_ATTESTER_BOND"),
+            "lock_bond": _env_int(environ, "PULSE_LOCK_BOND"),
+            "bond_epochs": _env_int(environ, "PULSE_BOND_EPOCHS"),
         }
         values.update({k: v for k, v in flags.items() if v is not None})
         return cls(**{k: v for k, v in values.items() if v is not None})
@@ -795,10 +838,17 @@ async def run_node(
     )
     gadget = None
     if config.checkpoints:
+        def slash(evidence):   # every slashable offence burns the offender's locks (#439)
+            p2p.on_slash(evidence)
+            if on_slash is not None:
+                on_slash(evidence)
+
         genesis = genesis_checkpoint(node.network, config.witnesses, config.witness_quorum,
                                      config.checkpoint_genesis_ms, config.epoch_length_ms)
         gadget = FinalityGadget(genesis, config.witnesses, config.witness_quorum,
-                                network=node.network, on_slash=on_slash)
+                                network=node.network, on_slash=slash,
+                                work_check=job_record_contradicts,
+                                min_attester_bond=config.attester_bond)
     p2p = AsyncioP2PNode(account=node, host=listen[0], port=listen[1], treasury=treasury,
                          gadget=gadget)
     p2p.persist = lambda: _save_state(node, path, p2p)  # before every acknowledgement
@@ -810,15 +860,27 @@ async def run_node(
     p2p.personhood_scope = config.personhood_scope
     p2p.personhood_verifiers = frozenset(config.personhood_verifiers)
     p2p.witness_peers = [_checkpoint_peer(peer) for peer in config.witness_peers]
-    if node.pub in config.witnesses:
-        p2p.debit_witness = store.load_debit_witness(_debit_witness_path(path), node.priv) or \
+    is_witness = node.pub in config.witnesses
+    if config.witness_peers or is_witness:   # witnessed issuance counts bonded attesters only
+        p2p.bonds = BondView(node.network, min_bond=config.attester_bond)
+        p2p.bond_amount, p2p.bond_epochs = config.lock_bond, config.bond_epochs
+        p2p.restore_bond_state(store.load_bond_state(_bonds_path(path)) or {})
+        if treasury.witnessed:
+            treasury.bonded = p2p.bonded
+    if is_witness:
+        dpath = _debit_witness_path(path)
+        p2p.debit_witness = store.load_debit_witness(dpath, node.priv) or \
             DebitWitness(node.priv, network=node.network, genesis={
                 pub: {"PLS": amount} for pub, amount in (witness_genesis or {}).items()})
+        if gadget is not None:   # a lock is released at a finalised epoch
+            p2p.lock_book = (store.load_lock_book(dpath, p2p.debit_witness)
+                             or LockBook(p2p.debit_witness))
         p2p.claim_check = ClaimCheck(
             network=node.network, attestations_required=config.attestations_required,
             policy=EmissionPolicy(unit_price=config.mint_unit_price),
             personhood_scope=config.personhood_scope,
             personhood_verifiers=frozenset(config.personhood_verifiers),
+            bonds=p2p.bonds, witnesses=node.finality, epoch=p2p._finalised_epoch,
         )
     duty = None
     if gadget is not None:
@@ -852,7 +914,9 @@ async def run_node(
         print(f"  witnesses: {len(config.witnesses)}, quorum {node.finality.required}{role}, "
               f"set {node.finality.set_id(node.network)}")
     if p2p.witness_peers:
-        print(f"  witnessed issuance: {len(p2p.witness_peers)} witness peer(s)")
+        bond = f", keeps a bond of {config.lock_bond}" if config.lock_bond else ""
+        print(f"  witnessed issuance: {len(p2p.witness_peers)} witness peer(s), attesters "
+              f"need a bond of {config.attester_bond}{bond}")
     if duty is not None:
         role = "witness" if node.pub in config.witnesses else "observer"
         print(f"  checkpoints: epoch {config.epoch_length_ms} ms from "
@@ -1119,6 +1183,14 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="attestations for 'sampled' (default 2; env PULSE_COOP_QUORUM)")
     n.add_argument("--coop-spot-bps", type=int, default=None,
                    help="spot-check rate in basis points (default 500; env PULSE_COOP_SPOT_BPS)")
+    n.add_argument("--attester-bond", type=int, default=None,
+                   help="least PLS-wei an attester holds locked for its work attestations to "
+                        "count under witnessed issuance (default 1; env PULSE_ATTESTER_BOND)")
+    n.add_argument("--lock-bond", type=int, default=None,
+                   help="keep this many PLS-wei locked as this daemon's attester bond "
+                        "(default 0, off; needs --witness-peer; env PULSE_LOCK_BOND)")
+    n.add_argument("--bond-epochs", type=int, default=None,
+                   help="checkpoint epochs one bond runs (default 100; env PULSE_BOND_EPOCHS)")
 
     pay = sub.add_parser("pay", help="send PLS to a running peer")
     pay.add_argument("--wallet", required=True)
@@ -1224,6 +1296,9 @@ def main(argv: list[str] | None = None) -> int:
                 coop_replication=args.coop_replication,
                 coop_quorum=args.coop_quorum,
                 coop_spot_bps=args.coop_spot_bps,
+                attester_bond=args.attester_bond,
+                lock_bond=args.lock_bond,
+                bond_epochs=args.bond_epochs,
             )
             asyncio.run(run_node(args.wallet, _parse_addr(args.listen), config=config))
         except (OSError, ValueError) as exc:
