@@ -46,7 +46,7 @@ from ..p2p.node import AsyncioP2PNode, PeerAddress
 from ..p2p.bootstrap import check_region, order_relays, verify_registry
 from ..p2p.owner import did_key, profile_record
 from ..p2p.relay import HttpPoster, RelayPool
-from ..token.mint import Treasury
+from ..token.mint import EmissionPolicy, Treasury
 
 __all__ = [
     "main", "cmd_wallet_new", "cmd_address", "cmd_balance", "cmd_pay", "run_node", "NodeConfig",
@@ -351,6 +351,13 @@ def _env_int(environ, name: str) -> int | None:
         raise ValueError(f"{name} must be an integer, got {value!r}") from None
 
 
+# PLS-wei of mint base per byte of verified job output in ``pulse node`` (NodeConfig). The
+# smallest non-zero price: the mint of a job is then at most ``rate * output_bytes``. A PLS web
+# that wants a larger work subsidy raises it, keeping ``rate * unit_price * (1 + standing bonus)``
+# below the compute cost of producing one byte (docs/PLS_ECONOMICS.md, R1).
+DEFAULT_MINT_UNIT_PRICE = 1
+
+
 @dataclass(frozen=True)
 class NodeConfig:
     """Settlement settings of the node daemon. Flags override ``PULSE_*`` env vars.
@@ -362,6 +369,11 @@ class NodeConfig:
     * ``attestations_required`` (``--attestations-required``,
       ``PULSE_ATTESTATIONS_REQUIRED``; default 1): independent owners whose work attestations
       release a reward escrowed in this daemon's treasury.
+    * ``mint_unit_price`` (``--mint-unit-price``, ``PULSE_MINT_UNIT_PRICE``; default
+      :data:`DEFAULT_MINT_UNIT_PRICE`): PLS-wei of mint base per byte of verified job output
+      (:attr:`~knitweb.token.mint.EmissionPolicy.unit_price`). The treasury mints
+      ``rate * min(escrow, output_bytes * mint_unit_price)``, so the mint follows the work done,
+      not the escrow. ``0`` mints nothing.
     * ``delegation`` (``--delegation``, ``PULSE_DELEGATION``): path to an owner-signed
       ``node-delegation`` (JSON) for the wallet's key. The daemon then signs its node
       profile, so its work attestations carry its owner.
@@ -384,6 +396,7 @@ class NodeConfig:
     witnesses: tuple[str, ...] = ()
     witness_quorum: int | None = None
     attestations_required: int = 1
+    mint_unit_price: int = DEFAULT_MINT_UNIT_PRICE
     delegation: str | None = None
     relays: tuple[str, ...] = ()
     bootstrap: str | None = None
@@ -410,6 +423,9 @@ class NodeConfig:
         k = self.attestations_required
         if not isinstance(k, int) or isinstance(k, bool) or k < 1:
             raise ValueError("attestations_required must be an integer >= 1")
+        price = self.mint_unit_price
+        if not isinstance(price, int) or isinstance(price, bool) or price < 0:
+            raise ValueError("mint_unit_price must be an integer >= 0")
 
     @classmethod
     def from_env(cls, environ=None, **flags) -> "NodeConfig":
@@ -421,6 +437,7 @@ class NodeConfig:
             ),
             "witness_quorum": _env_int(environ, "PULSE_WITNESS_QUORUM"),
             "attestations_required": _env_int(environ, "PULSE_ATTESTATIONS_REQUIRED"),
+            "mint_unit_price": _env_int(environ, "PULSE_MINT_UNIT_PRICE"),
             "delegation": environ.get("PULSE_DELEGATION") or None,
             "relays": tuple(
                 u.strip() for u in environ.get("PULSE_RELAYS", "").split(",") if u.strip()
@@ -534,7 +551,10 @@ async def run_node(
     relay_urls = config.relay_urls()  # a bad bootstrap registry stops the start here
     node = store.load_node(path)
     node.finality = config.finality()
-    treasury = Treasury(attestations_required=config.attestations_required)
+    treasury = Treasury(
+        EmissionPolicy(unit_price=config.mint_unit_price),
+        attestations_required=config.attestations_required,
+    )
     p2p = AsyncioP2PNode(account=node, host=listen[0], port=listen[1], treasury=treasury)
     for profile, delegation in store.load_escrow(_escrow_path(path), treasury, node):
         p2p.learn_owner(profile, delegation)  # re-verified; expired records drop out
@@ -749,6 +769,9 @@ def _build_parser() -> argparse.ArgumentParser:
     n.add_argument("--attestations-required", type=int, default=None,
                    help="independent owners to release an escrowed reward "
                         "(default 1; env PULSE_ATTESTATIONS_REQUIRED)")
+    n.add_argument("--mint-unit-price", type=int, default=None,
+                   help="PLS-wei of mint base per byte of verified job output "
+                        "(default 1; env PULSE_MINT_UNIT_PRICE)")
     n.add_argument("--delegation", default=None,
                    help="owner-signed node-delegation JSON for this wallet (env PULSE_DELEGATION)")
     n.add_argument("--relay", action="append", default=None,
@@ -847,6 +870,7 @@ def main(argv: list[str] | None = None) -> int:
                 witnesses=tuple(args.witness) if args.witness else None,
                 witness_quorum=args.witness_quorum,
                 attestations_required=args.attestations_required,
+                mint_unit_price=args.mint_unit_price,
                 delegation=args.delegation,
                 relays=tuple(args.relay) if args.relay else None,
                 bootstrap=args.bootstrap,
