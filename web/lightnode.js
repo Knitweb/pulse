@@ -362,6 +362,23 @@ export function canonicalSignature(sigHex) {
 export function isLowS(sigHex) {
   try { return canonicalSignature(sigHex) === sigHex; } catch { return false; }
 }
+/** crypto.is_high_s: a well-formed DER signature in the high-s spelling. Anything else is not high-s. */
+export function isHighS(sigHex) {
+  try { return canonicalSignature(sigHex) !== sigHex; } catch { return false; }
+}
+/** activation.signature_accepted, the ingest rule of protocol v2 (KIP-0002, vectors v4).
+ * A signature is accepted iff it verifies and, for a signature a message introduces
+ * (context 'ingest') at or after the activation epoch, it is low-s. History (context
+ * 'historical') is judged by secp256k1Verify alone, at any epoch. secp256k1Verify itself is
+ * unchanged: the light node's own checks (a feed head, a finality proof) are historical.
+ * activationEpoch null: nothing is refused. */
+export async function signatureAccepted(pubHex, msg, sigHex, { context, finalisedEpoch, activationEpoch }) {
+  if (context !== 'ingest' && context !== 'historical') throw new Error(`unknown context ${context}`);
+  const refuse = context === 'ingest' && activationEpoch !== null && activationEpoch !== undefined
+    && BigInt(finalisedEpoch) >= BigInt(activationEpoch);
+  if (refuse && isHighS(sigHex)) return false;
+  return secp256k1Verify(pubHex, msg, sigHex);
+}
 
 const isRecord = v => v !== null && typeof v === 'object' && !Array.isArray(v) && !(v instanceof Uint8Array) && !(v instanceof Map);
 const isInt = v => typeof v === 'bigint' || Number.isInteger(v);

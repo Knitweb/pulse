@@ -119,6 +119,12 @@ const RUN = {
       same(LN.isLowS(c.sig), false);
     }
   },
+  async ingest_signature(c) {   // protocol v2 (v4, KIP-0002): high-s refused for a new signature from the activation epoch
+    same(await LN.signatureAccepted(c.pub, LN.unhex(c.msg), c.sig, {
+      context: c.context, finalisedEpoch: c.finalised_epoch, activationEpoch: c.activation_epoch,
+    }), accepted(c), 'verdict');
+    if (c.context === 'historical') same(await LN.secp256k1Verify(c.pub, LN.unhex(c.msg), c.sig), accepted(c), 'history never depends on the epochs');
+  },
   async node_record(c) {
     const record = untag(c.record);
     same((await LN.verifyNodeRecord(record)).ok, accepted(c), 'verdict');

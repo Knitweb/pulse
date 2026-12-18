@@ -14,6 +14,7 @@ from dataclasses import dataclass, replace
 from typing import Callable
 
 from ..core import crypto
+from ..core.activation import PROTOCOL_V2, Activation, low_s_required
 from .anti_entropy import SyncRound
 from .base_node import BaseNode
 from ..fabric.checkpoint import (
@@ -236,6 +237,10 @@ class AsyncioP2PNode(BaseNode):
         self.own_locks: dict[str, _OwnLock] = {}
         self.bond_amount = 0
         self.bond_epochs = 100
+        # Protocol v2 (KIP-0002): the activation table of this web. From its epoch on, a new
+        # signature that a message introduces must be low-s (``_high_s_refusal``). None: nothing
+        # is refused, as before.
+        self.activation: Activation | None = None
         # The dynamic bond of KIP-0004 (None: off, the static ``--attester-bond`` rules).
         # ``bond_schedule`` is a ``token.bond_policy.BondSchedule`` folded from ``bond_stats`` as
         # epochs finalise; ``epoch_of_ms(ms)`` maps a time to an epoch (None: no latency samples).
@@ -797,6 +802,9 @@ class AsyncioP2PNode(BaseNode):
             return self._error("no-account", "peer cannot accept knits")
         try:
             knit = knit_from_record(msg.get("knit"))
+            refusal = self._high_s_refusal(knit.from_sig)
+            if refusal is not None:
+                return refusal
             self._validate_incoming_proposal(knit)
             signed = self.account.accept(knit)
             ok, reason = kw.validate_knit(signed, self.account.network)
@@ -813,6 +821,9 @@ class AsyncioP2PNode(BaseNode):
             knit = knit_from_record(msg.get("knit"))
             if knit.to_pub != self.account.pub:
                 return self._error("invalid-knit", "knit is not addressed to this peer")
+            refusal = self._high_s_refusal(knit.to_sig)
+            if refusal is not None:
+                return refusal
             ok, reason = kw.validate_knit(knit, self.account.network)
             if not ok:
                 return self._error("invalid-knit", reason)
@@ -929,6 +940,9 @@ class AsyncioP2PNode(BaseNode):
             att = attestation_from_record(msg.get("attestation"))
         except WireError as exc:
             return self._error("bad-attestation", str(exc))
+        refusal = self._high_s_refusal(att.sig)
+        if refusal is not None:
+            return refusal
         kind = att.record.get("kind")
         if kind == ISSUANCE_CREDIT_KIND:
             return self._keep_issuance_credit(att)
@@ -1144,7 +1158,7 @@ class AsyncioP2PNode(BaseNode):
                 return kept   # unreachable now: try again next round
             if reply.get("kind") != "witness-attestation":
                 if reply.get("code") in ("bad-claim", "bad-knit", "not-a-witness", "bad-lock",
-                                         "lock-burned"):
+                                         "lock-burned", "high-s-signature"):
                     answered.add(key)   # a final answer: do not ask this peer again
                 continue      # refused for now (for example a nonce it has not seen yet)
             answered.add(key)
@@ -1176,6 +1190,12 @@ class AsyncioP2PNode(BaseNode):
             check = replace(check, witnesses=self.account.finality)   # the set in force now
         try:
             claim = attestation_from_record(msg.get("claim"))
+        except WireError as exc:
+            return self._error("bad-claim", str(exc))
+        refusal = self._high_s_refusal(claim.sig)   # the outer signature only; see _high_s_refusal
+        if refusal is not None:
+            return refusal
+        try:
             before = self.debit_witness.minted
             credit = witness_claim(self.debit_witness, claim, check)
             if self.debit_witness.minted > before:   # a new credit, not a resent one
@@ -1319,6 +1339,27 @@ class AsyncioP2PNode(BaseNode):
 
     def _finalised_epoch(self) -> int:
         return self.gadget.last_finalised.epoch if self.gadget is not None else 0
+
+    def protocol_v2_active(self) -> bool:
+        """True iff protocol v2 is active here: the last finalised epoch is at least its epoch."""
+        return self.activation is not None and self.activation.active(
+            PROTOCOL_V2, self._finalised_epoch())
+
+    def _high_s_refusal(self, *sigs) -> "dict | None":
+        """The error to answer with when a new signature is high-s from the activation epoch on.
+
+        Only the outer, fresh signature a message introduces is checked here: an attestation push,
+        a Knit proposal (``from_sig``) or finalisation (``to_sig``), a release claim, a lock.
+        Replay (``checkpoint-chain``), fetched credits, snapshots, evidence, bond proofs and
+        everything embedded in a claim are historical and keep both forms (KIP-0002). A signature
+        that is not well-formed is left to the check that follows.
+        """
+        if self.activation is None or not low_s_required(self.activation, self._finalised_epoch()):
+            return None
+        if any(isinstance(sig, str) and crypto.is_high_s(sig) for sig in sigs):
+            return self._error("high-s-signature",
+                               "from the activation epoch of protocol v2 a new signature must be low-s")
+        return None
 
     def bonded(self, pub: str) -> bool:
         """True iff ``pub`` holds an attester bond, known from a proof, that runs at least
@@ -1563,6 +1604,9 @@ class AsyncioP2PNode(BaseNode):
             lock = Lock.from_wire(msg.get("lock"))
         except (TypeError, ValueError) as exc:
             return self._error("bad-lock", str(exc))
+        refusal = self._high_s_refusal(lock.sig)
+        if refusal is not None:
+            return refusal
         if lock.network != self.lock_book.witness.network or not lock.verify():
             return self._error("bad-lock", "not a valid lock for this web")
         try:

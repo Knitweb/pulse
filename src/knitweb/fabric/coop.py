@@ -519,7 +519,9 @@ class CoopVerifier:
             return "own"
         if att.author_pub not in self.peers:
             raise CoopError("batch is not from a known live node")
-        key = (att.author_pub, att.sig, att.record["witness"], tuple(entries))
+        # ``(r, s)`` and ``(r, n - s)`` are one signature: the twin of a batch is a duplicate.
+        key = (att.author_pub, crypto.signature_identity(att.sig), att.record["witness"],
+               tuple(entries))
         if key in self._seen:
             return "duplicate"
         self._seen.add(key)

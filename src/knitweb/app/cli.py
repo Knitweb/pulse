@@ -36,6 +36,9 @@ from urllib.request import urlopen
 
 from .. import sdk, store
 from ..core import canonical, crypto
+from ..core.activation import (
+    PROTOCOL_V2, Activation, near_warning, release_activation,
+)
 from ..edge.runtime import EdgeBundle
 from ..fabric.web import Web, Edge
 from ..core.pulse import Pulse, Beat
@@ -506,6 +509,63 @@ def _env_int(environ, name: str) -> int | None:
         raise ValueError(f"{name} must be an integer, got {value!r}") from None
 
 
+def _parse_activation(value) -> tuple:
+    """Normalise ``NodeConfig.activation`` to a sorted tuple of ``(feature, epoch or None)``.
+
+    Accepts a mapping, or an iterable of ``"feature=epoch"`` strings (``none`` clears the entry)
+    or ``(feature, epoch)`` pairs. Unknown features and bad epochs raise ``ValueError``.
+    """
+    items = value.items() if isinstance(value, dict) else value
+    table: dict[str, int | None] = {}
+    for item in items or ():
+        if isinstance(item, str):
+            feature, sep, text = item.partition("=")
+            feature, text = feature.strip(), text.strip().lower()
+            if not sep or not feature:
+                raise ValueError(f"activation must be FEATURE=EPOCH, got {item!r}")
+            if text == "none":
+                epoch = None
+            else:
+                try:
+                    epoch = int(text)
+                except ValueError:
+                    raise ValueError(f"activation epoch must be an integer or none, got {item!r}") from None
+        else:
+            feature, epoch = item
+        table[feature] = epoch
+    Activation(table)   # validates the features and the epochs
+    return tuple(sorted(table.items()))
+
+
+def activation_start_lines(
+    activation: Activation, *, checkpoints_genesis_ms: int, epoch_ms: int, witness_role: bool,
+    witness_peers: bool, now_ms: int,
+) -> list[str]:
+    """What a daemon prints at start about protocol v2: the epoch, and every loud warning.
+
+    A node that is neither a witness nor has ``--witness-peer`` would credit nothing from the
+    epoch on (its released rewards wait for witnesses it cannot ask), and a near epoch is
+    announced with ``near_warning``. ``now_ms`` gives the epoch by the wall clock, which is at
+    least the finalised epoch (the node has not caught up yet at start).
+    """
+    epoch = activation.epoch(PROTOCOL_V2)
+    if epoch is None:
+        return []
+    lines = [f"  protocol v2: activates at finalised epoch {epoch} "
+             "(new signatures must be low-s; rewards are credited only through the witnesses)"]
+    if not (witness_role or witness_peers):
+        lines.append(f"  WARNING: this node is neither a witness nor has --witness-peer: from "
+                     f"epoch {epoch} its released rewards are not credited. Add --witness-peer.")
+    clock_epoch = max(0, (now_ms - checkpoints_genesis_ms) // epoch_ms)
+    near = near_warning(PROTOCOL_V2, epoch, clock_epoch, epoch_ms)
+    if near is not None:
+        lines.append(f"  {near}")
+    elif clock_epoch >= epoch:
+        lines.append(f"  WARNING: protocol v2 is active by the wall clock (epoch {clock_epoch} >= "
+                     f"{epoch}); it is in force here as soon as this node has finalised epoch {epoch}")
+    return lines
+
+
 # PLS-wei of mint base per byte of verified job output in ``pulse node`` (NodeConfig). The
 # smallest non-zero price: the mint of a job is then at most ``rate * output_bytes``. A PLS web
 # that wants a larger work subsidy raises it, keeping ``rate * unit_price * (1 + standing bonus)``
@@ -600,6 +660,14 @@ class NodeConfig:
     * ``region`` (``--region``, ``PULSE_REGION``): this node's self-declared coarse
       region, ``EU`` or ``EU-NL``. Registry relays in the same country, then the same
       continent, are tried first. Optional; never looked up from an IP address.
+    * ``activation`` (``--activation FEATURE=EPOCH``, repeatable, ``PULSE_ACTIVATION``
+      comma-separated) and ``released_ms`` (``--released-ms``, ``PULSE_RELEASED_MS``): the
+      finalised checkpoint epoch at which ``protocol_v2`` switches on (KIP-0002), and the time of
+      the release that sets it. It replaces the release's own table, which is empty (inactive)
+      by default; ``FEATURE=none`` clears an entry. At that epoch two rules start together: a new
+      signature that a message introduces must be low-s, and a released reward is credited only
+      through the witnesses. It needs ``checkpoints``, and the epoch must lie at least a week of
+      epochs after ``released_ms`` (``core.activation``). The daemon warns loudly when it is near.
     * ``checkpoints`` (``--checkpoints``, ``PULSE_CHECKPOINTS``; default off): run the
       finality gadget (``docs/FINALITY.md``). Its witness set is ``witnesses`` with
       ``witness_quorum``, and received Knits are then counted against the set of the latest
@@ -654,6 +722,8 @@ class NodeConfig:
     bootstrap: str | None = None
     bootstrap_publisher: str | None = None
     region: str | None = None
+    activation: tuple = ()
+    released_ms: int | None = None
     checkpoints: bool = False
     epoch_ms: int | None = None
     checkpoint_genesis_ms: int | None = None
@@ -682,6 +752,7 @@ class NodeConfig:
                 raise ValueError(f"relay must be an http(s) base URL, got {url!r}")
         if self.region is not None:
             object.__setattr__(self, "region", check_region(self.region))
+        object.__setattr__(self, "activation", _parse_activation(self.activation))
         if self.bootstrap is not None and self.bootstrap_publisher is None:
             raise ValueError("a bootstrap registry needs the publisher key it must be signed by")
         if self.bootstrap_publisher is not None:
@@ -719,9 +790,27 @@ class NodeConfig:
             raise ValueError("an anchor needs a delegation")
         self._check_allowance()
         self._check_checkpoints()
+        self._check_activation()
         self.coop_config()  # checks the cooperative verification settings
         self._check_bonds()
         self._check_snapshots()
+
+    def activation_table(self, network: int) -> Activation:
+        """The activation table in force for ``network``: the release's, then this config's."""
+        return release_activation(network, dict(self.activation), self.released_ms)
+
+    def _check_activation(self) -> None:
+        """Refuse an activation epoch that cannot work: no checkpoints, or too soon (KIP-0002)."""
+        if self.released_ms is not None and (
+                not isinstance(self.released_ms, int) or isinstance(self.released_ms, bool)
+                or self.released_ms < 0):
+            raise ValueError("released_ms must be an integer >= 0")
+        table = Activation(dict(self.activation), self.released_ms)
+        problems = table.problems(checkpoints=self.checkpoints,
+                                  genesis_ms=self.checkpoint_genesis_ms,
+                                  epoch_ms=self.epoch_length_ms)
+        if problems:
+            raise ValueError("; ".join(problems))
 
     def _check_snapshots(self) -> None:
         n = self.snapshot_every
@@ -872,6 +961,10 @@ class NodeConfig:
             "bootstrap": environ.get("PULSE_BOOTSTRAP") or None,
             "bootstrap_publisher": environ.get("PULSE_BOOTSTRAP_PUBLISHER") or None,
             "region": environ.get("PULSE_REGION") or None,
+            "activation": tuple(
+                a.strip() for a in environ.get("PULSE_ACTIVATION", "").split(",") if a.strip()
+            ),
+            "released_ms": _env_int(environ, "PULSE_RELEASED_MS"),
             "checkpoints": _env_bool(environ, "PULSE_CHECKPOINTS"),
             "epoch_ms": _env_int(environ, "PULSE_EPOCH_MS"),
             "checkpoint_genesis_ms": _env_int(environ, "PULSE_CHECKPOINT_GENESIS_MS"),
@@ -1045,6 +1138,12 @@ async def run_node(
     relay_urls = config.relay_urls()  # a bad bootstrap registry stops the start here
     node = store.load_node(path)
     node.finality = config.finality()
+    activation = config.activation_table(node.network)   # the release's table, then the config's
+    problems = activation.problems(checkpoints=config.checkpoints,
+                                   genesis_ms=config.checkpoint_genesis_ms,
+                                   epoch_ms=config.epoch_length_ms)
+    if problems:   # for example an epoch in the release's own table and no --checkpoints
+        raise ValueError("; ".join(problems))
     treasury = Treasury(
         EmissionPolicy(unit_price=config.mint_unit_price),
         attestations_required=config.attestations_required,
@@ -1068,6 +1167,9 @@ async def run_node(
     p2p = AsyncioP2PNode(account=node, host=listen[0], port=listen[1], treasury=treasury,
                          gadget=gadget)
     p2p.persist = lambda: _save_state(node, path, p2p)  # before every acknowledgement
+    if activation.configured:   # protocol v2 (KIP-0002): low-s at ingest, witnessed issuance
+        p2p.activation = activation
+        treasury.witnessed_when = p2p.protocol_v2_active
     p2p.checkpoint_peers = [_checkpoint_peer(peer) for peer in config.checkpoint_peers]
     if config.snapshot_every:
         p2p.snapshots = SnapshotKeeper(_snapshots_path(path), every=config.snapshot_every)
@@ -1081,7 +1183,8 @@ async def run_node(
     p2p.personhood_verifiers = frozenset(config.personhood_verifiers)
     p2p.witness_peers = [_checkpoint_peer(peer) for peer in config.witness_peers]
     is_witness = node.pub in config.witnesses
-    if config.witness_peers or is_witness:   # witnessed issuance counts bonded attesters only
+    if config.witness_peers or is_witness or p2p.activation is not None:
+        # witnessed issuance counts bonded attesters only
         p2p.bonds = BondView(node.network, min_bond=config.attester_bond)
         p2p.bond_amount, p2p.bond_epochs = config.lock_bond, config.bond_epochs
         dynamic = config.bond_policy()
@@ -1090,8 +1193,10 @@ async def run_node(
                 dynamic, epoch_of_ms=lambda ms: (ms - config.checkpoint_genesis_ms)
                 // config.epoch_length_ms)
         p2p.restore_bond_state(store.load_bond_state(_bonds_path(path)) or {})
-        if treasury.witnessed:
+        if config.witness_peers:
             treasury.bonded = p2p.bonded
+        elif p2p.activation is not None:   # only from the activation epoch on
+            treasury.bonded = lambda pub: not treasury.witnessed or p2p.bonded(pub)
     if is_witness:
         dpath = _debit_witness_path(path)
         p2p.debit_witness = store.load_debit_witness(dpath, node.priv) or \
@@ -1178,6 +1283,12 @@ async def run_node(
         print(f"  coop: r={c.replication}, k={c.quorum}, s={c.spot_bps} bps over "
               f"{len(config.witnesses)} witness keys")
     print(f"  owner: {owner or 'unknown (no delegation)'}")
+    if p2p.activation is not None:
+        for line in activation_start_lines(
+                p2p.activation, checkpoints_genesis_ms=config.checkpoint_genesis_ms,
+                epoch_ms=config.epoch_length_ms, witness_role=is_witness,
+                witness_peers=bool(p2p.witness_peers), now_ms=time.time_ns() // 1_000_000):
+            print(line)
     if on_start is not None:
         on_start(p2p)
     if ready is not None:
@@ -1415,6 +1526,13 @@ def _build_parser() -> argparse.ArgumentParser:
     n.add_argument("--region", default=None,
                    help="this node's coarse region, e.g. EU or EU-NL; same-region relays "
                         "first (optional; env PULSE_REGION)")
+    n.add_argument("--activation", action="append", default=None, metavar="FEATURE=EPOCH",
+                   help="finalised checkpoint epoch at which protocol_v2 (low-s signatures and "
+                        "mandatory witnessed issuance) switches on; needs --checkpoints "
+                        "(repeatable; default none = inactive; env PULSE_ACTIVATION)")
+    n.add_argument("--released-ms", type=int, default=None,
+                   help="Unix ms of the release that sets --activation; the epoch must be at least "
+                        "a week of epochs later (env PULSE_RELEASED_MS)")
     n.add_argument("--checkpoints", action="store_true", default=None,
                    help="run the finality gadget over the --witness set "
                         "(default off; env PULSE_CHECKPOINTS)")
@@ -1595,6 +1713,8 @@ def main(argv: list[str] | None = None) -> int:
                 bootstrap=args.bootstrap,
                 bootstrap_publisher=args.bootstrap_publisher,
                 region=args.region,
+                activation=tuple(args.activation) if args.activation else None,
+                released_ms=args.released_ms,
                 checkpoints=args.checkpoints,
                 epoch_ms=args.epoch_ms,
                 checkpoint_genesis_ms=args.checkpoint_genesis_ms,

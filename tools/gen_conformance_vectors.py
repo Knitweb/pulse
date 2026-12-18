@@ -1152,8 +1152,89 @@ def build_v3() -> dict[str, dict]:
     return {"finality_proofs.json": build_finality_proofs().document(3)}
 
 
-BUILDERS = {"v1": build_v1, "v2": build_v2, "v3": build_v3}
-CAPABILITIES_BY_VERSION = {"v1": CAPABILITIES, "v2": {}, "v3": {}}
+def build_ingest_signatures() -> Suite:
+    """The ingest rule of protocol v2 (KIP-0002): high-s is refused for a *new* signature from the
+    activation epoch on, and accepted everywhere else.
+
+    These are new ``ingest_signature`` cases with new ids, not ``verify`` cases with ``expect:
+    reject``: a later version replaces an earlier case with the same id, so a ``reject`` on a
+    ``signatures/verify/high-s-*`` id would turn the historical rule of ``v1`` into a refusal.
+    ``verify`` keeps accepting both spellings for replay, snapshots, finality proofs and stored
+    records. Every case states the finalised epoch of the verifier, the activation epoch (``null``:
+    none) and the context, and the verdict is the same in every client.
+    """
+    s = Suite("ingest", "Protocol v2 ingest rule: high-s is refused for a new signature from the activation epoch "
+                        "(finalised epoch >= activation), accepted before it, and always accepted as history (KIP-0002).")
+    alice, bob = Key("alice"), Key("bob")
+    msg = canonical.encode({"ns": "conformance", "n": 9})
+    low, high = alice.sign(msg), alice.sign_high(msg)
+    assert low != high and check_signature(alice.pub, msg, low) and check_signature(alice.pub, msg, high)
+    big = 2**53 - 1
+
+    def case(name, sig, expect, *, finalised, activation, context, pub=alice.pub, message=msg, why=None):
+        fields = {"pub": pub, "msg": message.hex(), "sig": sig, "finalised_epoch": finalised,
+                  "activation_epoch": activation, "context": context, "expect": expect}
+        if why:
+            fields["why"] = why
+        s.add("ingest_signature", name, **fields)
+
+    # Before the activation epoch both spellings are accepted at ingest.
+    case("low-s-before-activation", low, "accept", finalised=10, activation=100, context="ingest")
+    case("high-s-before-activation", high, "accept", finalised=10, activation=100, context="ingest")
+    case("high-s-one-epoch-before-activation", high, "accept", finalised=99, activation=100, context="ingest")
+    # From the activation epoch (finalised epoch >= activation, so the epoch itself counts) high-s is refused.
+    case("high-s-at-activation", high, "reject", finalised=100, activation=100, context="ingest", why="high-s")
+    case("high-s-after-activation", high, "reject", finalised=101, activation=100, context="ingest", why="high-s")
+    case("high-s-activation-zero", high, "reject", finalised=0, activation=0, context="ingest", why="high-s")
+    case("high-s-activation-max-safe-integer", high, "reject", finalised=big, activation=big, context="ingest", why="high-s")
+    case("high-s-one-before-max-safe-integer", high, "accept", finalised=big - 1, activation=big, context="ingest")
+    case("low-s-at-activation", low, "accept", finalised=100, activation=100, context="ingest")
+    case("low-s-after-activation", low, "accept", finalised=101, activation=100, context="ingest")
+    # No activation epoch: nothing is refused, however late.
+    case("high-s-no-activation", high, "accept", finalised=1_000_000, activation=None, context="ingest")
+    case("low-s-no-activation", low, "accept", finalised=1_000_000, activation=None, context="ingest")
+    # History is judged by verify alone: both spellings, at any epoch.
+    case("high-s-historical-before-activation", high, "accept", finalised=10, activation=100, context="historical")
+    case("high-s-historical-at-activation", high, "accept", finalised=100, activation=100, context="historical")
+    case("high-s-historical-after-activation", high, "accept", finalised=101, activation=100, context="historical")
+    case("low-s-historical-after-activation", low, "accept", finalised=101, activation=100, context="historical")
+    # A signature that does not verify is refused in every context.
+    other = canonical.encode({"ns": "conformance", "n": 10})
+    for context in ("ingest", "historical"):
+        case(f"tampered-message-{context}", low, "reject", finalised=10, activation=100, context=context,
+             message=other, why="message")
+        case(f"wrong-key-{context}", low, "reject", finalised=10, activation=100, context=context,
+             pub=bob.pub, why="key")
+    case("tampered-high-s-after-activation", flip_bit(high), "reject", finalised=101, activation=100,
+         context="ingest", why="signature")
+    case("upper-case-low-s-after-activation", low.upper(), "reject", finalised=101, activation=100,
+         context="ingest", why="noncanonical-notation")
+    case("upper-case-high-s-historical", high.upper(), "reject", finalised=101, activation=100,
+         context="historical", why="noncanonical-notation")
+    # The frozen live FinField ops-feed head is high-s, and stays valid as history after activation.
+    feed = "02d1e7dcd40d6943af235b6726614c3a05620acb9dc472f78629145651305df68b"
+    head = canonical.encode({"ns": "knit-feed:v1", "feed": feed,
+                             "root": "8d05b6904d6354b46ed5c15230df29296dea68c580394ac2b08ab2f1896775d3",
+                             "length": 1731, "fork": 0})
+    head_sig = ("3046022100f58f771ad2598012ed4d81cca3387d31affea4a872b177386c92c9584b7c4f83022100"
+                "d834aed494684be9a030fe1ce835f0a9ec70e36e7c96fdc24dd1d659fb9fbc87")
+    assert check_signature(feed, head, head_sig) and canonical_low(head_sig) != head_sig
+    case("live-feed-head-historical-after-activation", head_sig, "accept", finalised=101, activation=100,
+         context="historical", pub=feed, message=head)
+    case("live-feed-head-ingest-after-activation", head_sig, "reject", finalised=101, activation=100,
+         context="ingest", pub=feed, message=head, why="high-s")
+    case("live-feed-head-low-s-twin-ingest-after-activation", canonical_low(head_sig), "accept", finalised=101,
+         activation=100, context="ingest", pub=feed, message=head)
+    return s
+
+
+def build_v4() -> dict[str, dict]:
+    """New in v4: the ingest rule of protocol v2 (KIP-0002). ``v1`` to ``v3`` are untouched."""
+    return {"ingest.json": build_ingest_signatures().document(4)}
+
+
+BUILDERS = {"v1": build_v1, "v2": build_v2, "v3": build_v3, "v4": build_v4}
+CAPABILITIES_BY_VERSION = {"v1": CAPABILITIES, "v2": {}, "v3": {}, "v4": {}}
 
 
 def render(document: dict) -> bytes:
