@@ -321,7 +321,10 @@ bond is released at a finalised epoch.
     witnesses' debits). The proof rides along with its work attestations (`bonds`).
 - **Bond proofs.** Any daemon keeps the proofs it receives in a `BondView`. It checks them
   against the witness set without a lock book. The worker counts a key as bonded if a proof
-  covers at least `--attester-bond` and runs past the finalised epoch. The release claim
+  covers at least `--attester-bond` and runs at least 2 epochs past its finalised epoch
+  (`BOND_MARGIN`). A witness counts a bond while it runs past its own finalised epoch. The
+  margin keeps a claim valid at witnesses that are one or two epochs further along; a
+  daemon renews its bond an epoch before that margin. The release claim
   carries the proofs of the counted attesters, so a witness that missed the lock can still
   check the claim.
 - **Release.** Once a checkpoint at or after the lock's `until` epoch is finalised, the daemon
@@ -355,7 +358,7 @@ bond is released at a finalised epoch.
 | `--witness-peer ADDR` (repeatable) | `PULSE_WITNESS_PEERS` (comma-separated) | none | `HOST:PORT` or a peer URI of a witness daemon. With it, released rewards wait for the witness quorum, and received Knits are sent to the witnesses for their debit attestations. It needs `--checkpoints`. Without it, a released reward is credited at once, as before #410. It is then spendable locally, but never final at a remote receiver. |
 | `--attester-bond N` | `PULSE_ATTESTER_BOND` | 1 | The least PLS-wei an attester must hold locked for its work attestations to count under witnessed issuance. It is the same for every daemon of the web. |
 | `--lock-bond N` | `PULSE_LOCK_BOND` | 0 (off) | Keep N PLS-wei locked as this daemon's attester bond. Needs `--witness-peer`. |
-| `--bond-epochs E` | `PULSE_BOND_EPOCHS` | 100 | Checkpoint epochs that one bond runs. |
+| `--bond-epochs E` | `PULSE_BOND_EPOCHS` | 100 | Checkpoint epochs that one bond runs, at least 4. |
 
 A daemon whose wallet key is in `--witness` is a witness. `run_node(witness_genesis=...)` seeds
 its view with development balances. Production has no genesis allocation.
@@ -431,6 +434,7 @@ before.
   genesis again, so a bond that has expired counts until the daemon finalises recent epochs
   again, and no lock is released before then. A slashed or exposed key stays barred
   (`<wallet>.bonds`), and a burned lock stays burned (`<wallet>.witness`).
-- A reward that the worker released on a bond the witnesses no longer accept, because they
-  hold evidence the worker has not seen, waits for the witnesses forever. Their answer
-  `bad-claim` is final.
+- A reward that the worker released on a bond the witnesses no longer accept waits for the
+  witnesses forever, because their answer `bad-claim` is final. This happens when they hold
+  evidence that the worker has not seen, or when they have finalised more than `BOND_MARGIN`
+  epochs beyond the worker.

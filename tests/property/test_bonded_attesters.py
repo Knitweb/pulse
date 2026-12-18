@@ -203,6 +203,14 @@ def test_the_daemon_registers_a_bonded_attester_so_false_work_burns_the_bond():
     assert a0.pub in node.gadget.attesters
     node.lock_book = web.books[0]   # a witness daemon also burns in its lock book
 
+    # A bond about to end no longer counts at the worker: a witness one or two epochs further
+    # along would refuse the claim, and its "bad-claim" is final.
+    a1 = web.attesters[1]
+    _, short = web.bond(a1, until=2)
+    node.learn_bonds([short])
+    assert node.bonds.bonded(a1.pub, 0) and node.bonds.bonded(a1.pub, 1)
+    assert not node.bonded(a1.pub)   # finalised epoch 0 + margin 2: until 2 is too close
+
     class Evidence:
         author_pub = a0.pub
 

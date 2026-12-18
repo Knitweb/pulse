@@ -1055,7 +1055,7 @@ class AsyncioP2PNode(BaseNode):
                   if a in self.owner_records]
         bonds = None
         if self.treasury.bonded is not None and self.bonds is not None:
-            epoch = self._finalised_epoch()
+            epoch = self._finalised_epoch() + BOND_MARGIN
             bonds = [p for a in atts for p in self.bonds.proofs_of(a.author_pub, epoch)]
         claim = sign_claim(claim_record(
             issuance, worker_pub=worker.pub, job_cid=job_cid, consumer=consumer, units=units,
@@ -1180,12 +1180,16 @@ class AsyncioP2PNode(BaseNode):
         return self.gadget.last_finalised.epoch if self.gadget is not None else 0
 
     def bonded(self, pub: str) -> bool:
-        """True iff ``pub`` holds a live attester bond that this node has a proof of.
+        """True iff ``pub`` holds an attester bond, known from a proof, that runs at least
+        :data:`BOND_MARGIN` epochs past the last finalised one.
 
         Under witnessed issuance only such attesters count toward k (``Treasury.bonded``): an
-        attester without a bond has nothing to burn when its attestation is false.
+        attester without a bond has nothing to burn when its attestation is false. The margin
+        keeps a claim valid at witnesses that have finalised a few epochs more than this node;
+        they count a bond while it runs past their own finalised epoch.
         """
-        return self.bonds is not None and self.bonds.bonded(pub, self._finalised_epoch())
+        return self.bonds is not None and self.bonds.bonded(
+            pub, self._finalised_epoch() + BOND_MARGIN)
 
     def learn_bonds(self, proofs) -> int:
         """Keep the valid bond proofs among ``proofs``; return how many were new."""
@@ -1222,6 +1226,10 @@ class AsyncioP2PNode(BaseNode):
             self.bonds.bar(evidence.author_pub)
         if self.lock_book is not None:
             self.lock_book.on_slash(evidence)
+        try:
+            self.save_state()   # on every path: a burned bond stays burned after a restart
+        except (OSError, ValueError):
+            pass   # the caller's own save, or the autosave, tries again
 
     async def lock_bond(self, amount: int, until: int, timestamp: int | None = None) -> Lock:
         """Lock ``amount`` of this node's PLS as its attester bond until epoch ``until``.
@@ -1242,7 +1250,10 @@ class AsyncioP2PNode(BaseNode):
         return lock
 
     async def keep_bond(self, timestamp: int | None = None) -> "Lock | None":
-        """Lock a new bond of ``bond_amount`` when no own bond runs past the next epoch.
+        """Lock a new bond of ``bond_amount`` before the own bond stops counting.
+
+        Workers stop counting a bond :data:`BOND_MARGIN` epochs before it ends, so a new bond
+        is locked one epoch earlier than that.
 
         The new bond runs ``bond_epochs`` past the last finalised epoch. Nothing happens
         without ``bond_amount``, without witness peers, or when the balance does not cover it.
@@ -1251,7 +1262,7 @@ class AsyncioP2PNode(BaseNode):
         if not self.bond_amount or account is None or not self.witness_peers:
             return None
         epoch = self._finalised_epoch()
-        if any(o.lock.until > epoch + 1 for o in self.own_locks.values()
+        if any(o.lock.until > epoch + BOND_MARGIN + 1 for o in self.own_locks.values()
                if o.lock.purpose == ATTESTER_BOND and not o.released):
             return None
         if account.balance() < self.bond_amount:
@@ -1610,6 +1621,9 @@ class AsyncioP2PNode(BaseNode):
         elif kind == PEER_EXCHANGE_KIND:
             return self._handle_peer_exchange(msg, source_id)
         return self._error("unknown-kind", str(kind))
+
+
+BOND_MARGIN = 2   # epochs before a bond ends at which workers stop counting it (#439)
 
 
 def _claim_order(claim: Attestation) -> tuple:

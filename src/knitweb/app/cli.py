@@ -46,7 +46,7 @@ from ..ledger.finality import DebitWitness, FinalityPolicy
 from ..ledger.lock import BondView, LockBook
 from ..ledger.node import AccountNode
 from ..p2p.checkpoint_duty import CheckpointDuty, genesis_checkpoint
-from ..p2p.node import AsyncioP2PNode, PeerAddress
+from ..p2p.node import BOND_MARGIN, AsyncioP2PNode, PeerAddress
 from ..p2p.bootstrap import check_region, order_relays, verify_registry
 from ..p2p.owner import did_key, profile_record
 from ..p2p.relay import HttpPoster, RelayPool
@@ -453,7 +453,8 @@ class NodeConfig:
     * ``lock_bond`` (``--lock-bond``, ``PULSE_LOCK_BOND``; default 0, off) and ``bond_epochs``
       (``--bond-epochs``, ``PULSE_BOND_EPOCHS``; default 100): this daemon keeps that many
       PLS-wei locked as its own attester bond, each bond running ``bond_epochs`` checkpoint
-      epochs, and renews it when it runs out. It needs ``witness_peers``.
+      epochs (at least 4), and renews it before workers stop counting it. It needs
+      ``witness_peers``.
     * ``attestations_required`` (``--attestations-required``,
       ``PULSE_ATTESTATIONS_REQUIRED``; default 1): independent owners whose work attestations
       release a reward escrowed in this daemon's treasury.
@@ -588,7 +589,8 @@ class NodeConfig:
         self._check_bonds()
 
     def _check_bonds(self) -> None:
-        for name, low in (("attester_bond", 1), ("lock_bond", 0), ("bond_epochs", 1)):
+        for name, low in (("attester_bond", 1), ("lock_bond", 0),
+                          ("bond_epochs", BOND_MARGIN + 2)):
             v = getattr(self, name)
             if not isinstance(v, int) or isinstance(v, bool) or v < low:
                 raise ValueError(f"{name} must be an integer >= {low}")
@@ -1190,7 +1192,8 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="keep this many PLS-wei locked as this daemon's attester bond "
                         "(default 0, off; needs --witness-peer; env PULSE_LOCK_BOND)")
     n.add_argument("--bond-epochs", type=int, default=None,
-                   help="checkpoint epochs one bond runs (default 100; env PULSE_BOND_EPOCHS)")
+                   help="checkpoint epochs one bond runs, at least 4 (default 100; "
+                        "env PULSE_BOND_EPOCHS)")
 
     pay = sub.add_parser("pay", help="send PLS to a running peer")
     pay.add_argument("--wallet", required=True)

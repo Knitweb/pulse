@@ -206,7 +206,7 @@ def test_an_unbonded_attester_does_not_count_until_it_bonds(tmp_path):
 
 @pytest.mark.interop
 def test_a_bond_comes_back_after_its_epochs_and_is_renewed(tmp_path):
-    web = Web(tmp_path, bond_epochs=3)
+    web = Web(tmp_path, bond_epochs=5)
 
     async def scenario():
         for n in NAMES:
@@ -292,7 +292,7 @@ def test_witness_peers_need_the_witness_keys_and_checkpoints():
         NodeConfig(lock_bond=5, **cp)
     with pytest.raises(ValueError, match="below"):
         NodeConfig(witness_peers=("127.0.0.1:1",), lock_bond=5, attester_bond=6, **cp)
-    for bad in (dict(attester_bond=0), dict(lock_bond=-1), dict(bond_epochs=0)):
+    for bad in (dict(attester_bond=0), dict(lock_bond=-1), dict(bond_epochs=3)):
         with pytest.raises(ValueError):
             NodeConfig(**bad)
     env = {"PULSE_WITNESSES": key, "PULSE_WITNESS_PEERS": "127.0.0.1:1, tcp://127.0.0.1:2",

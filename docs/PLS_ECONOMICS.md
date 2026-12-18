@@ -432,7 +432,7 @@ These are proposed follow-up changes and are not implemented here. Each keeps th
    - Pulse also needs to ship the witness role itself. Today a daemon never acts as a witness (G6).
    - Without R2, released PLS cannot reach finality at all, and a double spend between receivers with disjoint sets needs 0 corrupt witnesses.
    - With one set (n=7, q=5) a double spend needs 3, and credit that does not exist needs 5.
-   - **Done, opt-in (`--witness-peer`), in #410.** It is described under "Witnessed issuance" in `docs/FINALITY.md`.
+   - **Done, opt-in (`--witness-peer`, which needs `--checkpoints` since #439), in #410.** It is described under "Witnessed issuance" in `docs/FINALITY.md`.
      - The witness daemons check a worker-signed release claim. The claim carries the issuance, the settlement Knit, the k attestations with their signed units, and the owner records. The witnesses re-execute nothing.
      - They credit each issuance once, and each job digest once.
      - The reward becomes spendable at a quorum of `issuance-credit` records.
