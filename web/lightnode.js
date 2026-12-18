@@ -183,6 +183,11 @@ export function decode(buf) {
  * written with a fraction/exponent is refused (Python reads it as a float,
  * which canonical.py rejects). Needs the reviver `context` (Chrome 114+,
  * Node 21+); older engines fall back to plain JSON.parse. */
+export const JSON_SOURCE_TEXT = (() => {
+  let ok = false;
+  try { JSON.parse('1', (k, v, c) => { ok = typeof c?.source === 'string'; return v; }); } catch { /* old engine */ }
+  return ok;
+})();
 export function parseJsonExact(text) {
   return JSON.parse(text, function (k, v, ctx) {
     if (typeof v !== 'number' || !ctx || typeof ctx.source !== 'string') return v;
@@ -340,7 +345,12 @@ export async function handleJob(job) {
     for (let i = 0; i < job.lines.length; i++) {
       let d;
       try { d = await sha256(encode(parseJsonExact(job.lines[i]))); }
-      catch (e) { return { digests: out.slice(0, i * 32), bad: i, error: String(e.message || e) }; }
+      catch (e) {
+        const error = String(e.message || e);
+        // Without JSON source-text access this engine cannot read >2^53 integers exactly:
+        // that is a limit of the browser, not a fault in the record.
+        return { digests: out.slice(0, i * 32), bad: i, error, unsupported: !JSON_SOURCE_TEXT && /beyond 2\^53/.test(error) };
+      }
       out.set(d, i * 32);
     }
     return { digests: out, bad: -1 };
@@ -600,7 +610,7 @@ export class FeedVerifier {
   }
   async getJson(path) { const r = await this.f(this.base + path, { cache: 'no-store' }); if (!r.ok) throw new Error(`${path}: HTTP ${r.status}`); return r.json(); }
   /** Next job, {done: result} when a check just finished, or null when there
-   * is nothing to do yet. Network I/O happens here, outside the CPU budget. */
+   * is nothing to do yet. Fetching happens here, outside the CPU budget. */
   async next(batch, now) {
     if (this.phase === 'idle') {
       if (now < this.nextCheck) return null;
@@ -648,6 +658,7 @@ export class FeedVerifier {
       const n = res.digests.length / 32;
       if (this.count + n > this.head.length) return this.finish({ ok: false, reason: 'meer records dan de head noemt' });
       this.leafBuf.set(res.digests, this.count * 32); this.count += n;
+      if (res.bad >= 0 && res.unsupported) return this.finish({ ok: true, scope: 'head', reason: 'deze browser leest grote getallen niet exact; alleen de head-handtekening is gecontroleerd' });
       if (res.bad >= 0) return this.finish({ ok: false, reason: `record ${this.count} niet canoniek: ${res.error}` });
       if (!this.firstCid && n) this.firstCid = cidFromDigest(res.digests.subarray(0, 32));
       return null;
@@ -796,7 +807,7 @@ export class LightNode {
     this.settings = { ...this.settings, ...(this.settingsStore.load() || {}) };
     this.budget.setDuty(this.settings.dutyPct);
     if (this.state !== STATE.OFF) await this._loadIdentity();      // "uit" does nothing, not even keygen
-    if (this.state === STATE.PROFILED) await this._publishProfile('active', { force: true });
+    if (this.state === STATE.PROFILED) await this._publishProfile('active', { resend: true });
     this._emit(true);
     this._schedule(0);
   }
@@ -811,7 +822,10 @@ export class LightNode {
     this.profile = (await this.store.get('profile')) || null;
     const d = await this.store.get('delegation');
     this.delegation = d?.record || null; this.delegationCid = d?.cid || null;
+    this.sent = (await this.store.get('sent')) || {};           // survives reloads and tab hand-overs
+    this.lastHeartbeat = this.sent.heartbeatAt ?? -Infinity;
   }
+  async _markSent(patch) { this.sent = { ...(this.sent || {}), ...patch }; await this.store.set('sent', this.sent); }
 
   /** Link this node to an owner DID with an owner-signed delegation record.
    * Only verifies and references it (by CID) — owner keys never come here. */
@@ -873,23 +887,30 @@ export class LightNode {
     return ok;
   }
   /** Mint a new signed profile version when content or status changes
-   * (prev = CID of the previous version), then publish the current one. */
-  async _publishProfile(status = 'active', { force = false } = {}) {
+   * (prev = CID of the previous version) and publish it at once. With
+   * `resend` (node start), an unchanged version is re-sent only if it was not
+   * sent in the last 5 minutes, so reloads and hand-overs do not flood. */
+  async _publishProfile(status = 'active', { resend = false } = {}) {
     const cur = this.profile?.record || null;
     const body = profileBody({ identity: this.identity, settings: this.settings, platform: this.env.platform?.() || { brand: 'unknown', platform: 'unknown' },
       delegation: this.delegationCid || null, prev: this.profile?.cid || null, status, now: this.now() });
-    if (sameProfile(cur, body) && !force) return false;              // nothing changed: no new version
-    if (!sameProfile(cur, body)) {
+    if (sameProfile(cur, body)) {
+      if (!resend) return false;                                     // nothing changed: no new version
+      if (this.sent?.profileCid === this.profile.cid && this.now() - (this.sent.profileAt ?? -Infinity) < HEARTBEAT_MS) return false;
+    } else {
       const record = await signRecord(this.identity, body);
       this.profile = { record, cid: await cid(record), history: [...(this.profile?.history || []), this.profile?.cid].filter(Boolean).slice(-50) };
       await this.store.set('profile', this.profile);
     }
-    return this._send('profile', MAILBOX, this.profile.record, this.identity.nodeId);
+    const ok = await this._send('profile', MAILBOX, this.profile.record, this.identity.nodeId);
+    if (ok) await this._markSent({ profileCid: this.profile.cid, profileAt: this.now() });
+    return ok;
   }
   _pubkey() { return { alg: this.identity.alg, key: hex(this.identity.pub) }; }
   async _maybeHeartbeat(now) {
     if (this.state !== STATE.PROFILED || now - this.lastHeartbeat < HEARTBEAT_MS) return;
     this.lastHeartbeat = now;
+    await this._markSent({ heartbeatAt: now });
     const rec = await signRecord(this.identity, { type: 'node-heartbeat', ns: NS, node_id: this.identity.nodeId,
       pubkey: this._pubkey(), profile: this.profile?.cid || null, status: this.pause ? 'paused' : 'active', at: Math.floor(now) });
     await this._send('heartbeat', MAILBOX, rec, this.identity.nodeId);

@@ -324,6 +324,33 @@ test('relay that refuses → results stay local, retried later', async () => {
   assert.equal(r.ok, true); assert.equal(r.attested, false);
 });
 
+test('reloads do not flood: profile re-send and heartbeat stay ≤ 1 per 5 min across page loads', async () => {
+  const n = net(), store = LN.memoryStore(), st = storage(), clock = { t: 1_800_000_000_000 };
+  const first = makeNode({ net: n, store, storage: st, clock });
+  await first.node.start(); await first.node.tick(); first.node.stop();
+  assert.equal(ofType(n.sent, 'node-profile').length, 1); assert.equal(ofType(n.sent, 'node-heartbeat').length, 1);
+  clock.t += 60_000;                                          // page reload one minute later
+  const second = makeNode({ net: n, store, storage: st, clock });
+  await second.node.start(); await second.node.tick();
+  assert.equal(second.node.identity.nodeId, first.node.identity.nodeId);
+  assert.equal(ofType(n.sent, 'node-profile').length, 1); assert.equal(ofType(n.sent, 'node-heartbeat').length, 1);
+  clock.t += LN.HEARTBEAT_MS; await second.node.tick();
+  assert.equal(ofType(n.sent, 'node-heartbeat').length, 2);
+  second.node.stop();
+  clock.t += LN.HEARTBEAT_MS;                                 // a later start re-announces the same version once
+  const third = makeNode({ net: n, store, storage: st, clock });
+  await third.node.start();
+  const prof = ofType(n.sent, 'node-profile');
+  assert.equal(prof.length, 2); assert.equal(await LN.cid(prof[1].record), await LN.cid(prof[0].record));
+});
+
+test('a browser that cannot read big integers exactly never attests a false failure', async () => {
+  const job = { op: 'leaves', lines: ['{"n":18446744073709551615}'] };
+  const res = await LN.handleJob(job);
+  assert.equal(res.bad, LN.JSON_SOURCE_TEXT ? -1 : 0);
+  assert.equal(!!res.unsupported, !LN.JSON_SOURCE_TEXT);
+});
+
 /* -------------------------------------------------- leader election */
 
 function fakeLocks() {

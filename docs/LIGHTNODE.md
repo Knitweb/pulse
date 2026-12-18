@@ -30,7 +30,7 @@ no proof-of-work and no speculative compute.
 ## Three states
 
 The badge has two switches: **Meedoen als node** and **Profiel delen met het
-web**. Both are on by default.
+netwerk** (the owner's label). Both are on by default.
 
 | State | Badge | Work | Publishes |
 |---|---|---|---|
@@ -118,7 +118,10 @@ with `canonical.cid`.
 A new version is signed only when the content or status changes. Moving the
 budget slider counts on `change`, not on every `input`. Toggling "alleen bij
 laden" or attaching a delegation also creates a new version. Each version
-names the previous one in `prev`, so the whole history can be audited. The
+names the previous one in `prev`, so the whole history can be audited. At
+node start, an unchanged version is re-announced only if it was not sent in
+the last 5 minutes. The send times live in IndexedDB, so reloads and tab
+hand-overs do not flood the relay; the same holds for heartbeats. The
 status panel shows the current version in Dutch, for example "Deze node:
 browser op macOS · alleen controleren · max 5 % CPU · alleen bij laden".
 
@@ -182,7 +185,10 @@ Per round:
 2. For every record, compute SHA-256 of its canonical bytes. That digest is
    both the record's CIDv1 multihash and its Merkle leaf, so a single hash
    does both checks. Large integers are kept exact; a fractional number fails
-   the record, as it would in `canonical.py`.
+   the record, as it would in `canonical.py`. Older engines without JSON
+   source-text access cannot read integers above 2^53 exactly. There the node
+   stops after the head signature (`scope: "head"`) instead of reporting a
+   false failure.
 3. Fold the Merkle root (`crypto.merkle_root`) chunk by chunk and compare root
    and length with the head.
 4. In state A, publish a signed attestation. In A or B, forward the verified
