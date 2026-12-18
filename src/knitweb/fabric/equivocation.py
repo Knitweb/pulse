@@ -29,6 +29,10 @@ signs two ``checkpoint-vote`` records breaking one of the two FFG rules is objec
 
 A :class:`VoteSlashing` record embeds both signed votes and is verified from its own bytes, like
 an :class:`EquivocationReport`. The conditions are Ethereum's ``is_slashable_attestation_data``.
+
+The same record carries a third offence, **double debit**: two ``knit-debit`` attestations
+(:mod:`knitweb.ledger.finality`) by one witness for the same ``(from, network, from_nonce)`` that
+name different Knits. An honest ``DebitWitness`` attests at most one Knit per sender nonce.
 """
 
 from __future__ import annotations
@@ -47,6 +51,8 @@ __all__ = [
     "VOTE_KIND",
     "DOUBLE_VOTE",
     "SURROUND_VOTE",
+    "DOUBLE_DEBIT",
+    "debit_slot",
     "VoteSlashing",
     "vote_epochs",
     "slashable_offence",
@@ -129,9 +135,12 @@ def verify_equivocation_report(report: EquivocationReport) -> bool:
 # -- checkpoint votes ---------------------------------------------------------------------------
 
 VOTE_KIND = "checkpoint-vote"
+DEBIT_KIND = "knit-debit"   # as knitweb.ledger.finality.DEBIT_KIND
 DOUBLE_VOTE = "double-vote"
 SURROUND_VOTE = "surround-vote"
-_OFFENCES = (DOUBLE_VOTE, SURROUND_VOTE)
+DOUBLE_DEBIT = "double-debit"
+_OFFENCES = (DOUBLE_VOTE, SURROUND_VOTE, DOUBLE_DEBIT)
+_DEBIT_FIELDS = {"kind", "knit", "from", "network", "from_nonce", "witness"}
 
 
 def _is_int(value) -> bool:
@@ -166,14 +175,34 @@ def vote_epochs(record) -> Optional[tuple[int, int]]:
     return source[0], target[0]
 
 
-def slashable_offence(a: dict, b: dict) -> Optional[str]:
-    """The offence two vote records by one witness prove, or None.
+def debit_slot(record) -> Optional[tuple[str, int, int]]:
+    """``(from, network, from_nonce)`` of a well-formed ``knit-debit`` record, else None."""
+    if not isinstance(record, dict) or record.get("kind") != DEBIT_KIND:
+        return None
+    if set(record) != _DEBIT_FIELDS:
+        return None
+    sender, network, nonce = record["from"], record["network"], record["from_nonce"]
+    if not isinstance(sender, str) or not _is_int(network) or not _is_int(nonce) or nonce < 0:
+        return None
+    if not isinstance(record["knit"], str) or not isinstance(record["witness"], str):
+        return None
+    return sender, network, nonce
 
-    Both records must be well-formed votes by the same ``witness`` on the same ``network`` and
-    differ in content. Then a shared target epoch is a :data:`DOUBLE_VOTE`, and a span that
-    strictly contains the other is a :data:`SURROUND_VOTE`. Content is compared through the
-    canonical bytes, never through signatures (a re-signed identical vote is not an offence).
+
+def slashable_offence(a: dict, b: dict) -> Optional[str]:
+    """The offence two signed witness records prove, or None.
+
+    For two well-formed votes by the same ``witness`` on the same ``network`` that differ in
+    content, a shared target epoch is a :data:`DOUBLE_VOTE`, and a span that strictly contains
+    the other is a :data:`SURROUND_VOTE`. Two ``knit-debit`` records by the same ``witness`` for
+    the same ``(from, network, from_nonce)`` naming different Knits are a :data:`DOUBLE_DEBIT`.
+    A vote paired with a debit is never an offence. Content is compared through the canonical
+    bytes, never through signatures (a re-signed identical record is not an offence).
     """
+    sa, sb = debit_slot(a), debit_slot(b)
+    if sa is not None and sb is not None:
+        same_slot = sa == sb and a["witness"] == b["witness"]
+        return DOUBLE_DEBIT if same_slot and a["knit"] != b["knit"] else None
     ea, eb = vote_epochs(a), vote_epochs(b)
     if ea is None or eb is None:
         return None
@@ -191,10 +220,14 @@ def slashable_offence(a: dict, b: dict) -> Optional[str]:
 
 @dataclass(frozen=True)
 class VoteSlashing:
-    """Portable evidence that the witness ``author_pub`` signed two slashable checkpoint votes."""
+    """Portable evidence that the witness ``author_pub`` signed two slashable records.
+
+    The records are two checkpoint votes, or two ``knit-debit`` attestations; ``offence`` says
+    which rule they break.
+    """
 
     author_pub: str    # the offending witness key (compressed secp256k1 pubkey hex)
-    offence: str       # DOUBLE_VOTE or SURROUND_VOTE
+    offence: str       # DOUBLE_VOTE, SURROUND_VOTE or DOUBLE_DEBIT
     vote_a: dict       # {"record", "sig"}; vote_a/vote_b are sorted by record CID (canonical)
     vote_b: dict
     reporter: str      # who submitted the evidence
@@ -228,14 +261,18 @@ class VoteSlashing:
 def prove_vote_slashing(
     vote_a: Attestation, vote_b: Attestation, reporter: str
 ) -> Optional[VoteSlashing]:
-    """Build evidence iff the two signed votes prove a double or surround vote by one key.
+    """Build evidence iff the two signed records prove a double/surround vote or a double debit.
 
-    Returns ``None`` for votes by different keys, an unsigned or forged vote, identical content,
-    or a pair that breaks neither rule, so a witness that follows the voting rules can never be
+    Returns ``None`` for records by different keys, an unsigned or forged record, identical
+    content, or a pair that breaks no rule, so a witness that follows the rules can never be
     reported. The votes are stored sorted by record CID, so one pair yields one record.
     """
     if vote_a.author_pub != vote_b.author_pub:
         return None
+    # Any envelope with record/author_pub/sig (a ledger DebitAttestation too) is checked the
+    # same way, with author field ``witness``.
+    vote_a = Attestation(vote_a.record, vote_a.author_pub, vote_a.sig)
+    vote_b = Attestation(vote_b.record, vote_b.author_pub, vote_b.sig)
     offence = slashable_offence(vote_a.record, vote_b.record)   # cheap check first
     if offence is None:
         return None
