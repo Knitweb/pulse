@@ -430,6 +430,39 @@ This table is exact. The bond burns at the first proof, so an attester whose fal
 
 The honest economy runs as in the first row of the scenarios. One more person only buys final answers from itself: its two wallets are client and server, and its sybils are the attesters. Each run is compared with the same run without queries. The last row models the rule that §11 forbids, as #406 found for escrow-based mint: then self-generated query volume mints half its fees.
 
+#### Dynamic attester bond (KIP-0004): following a demand shock
+
+The honest economy settles 20 jobs of 10 units per epoch (reward at risk 5000, required bond about 110072) for 80 epochs. Then the jobs get 10x bigger (up), or 10x smaller (down). *Follow* is the number of epochs from the shock until the requirement is within 10% of its new level. *Deterrence* is bond / (reward at risk / p_detect): 1 and above means lying on every attestation loses in expectation. *Epochs below 1* counts the epochs after the shock in which a bond made under the then current terms did not deter.
+
+| scenario | max step per epoch | follow (epochs) | deterrence before | lowest deterrence after | epochs below 1 | deterrence at the end | static bond of 1 at the end |
+|---|---|---|---|---|---|---|---|
+| demand shock up, 10x | 10% | 24 | 2.00 | 0.22 | 16 | 2.00 | 1.8e-06 |
+| demand shock up, 10x | 25% | 10 | 2.00 | 0.25 | 7 | 2.00 | 1.8e-06 |
+| demand collapse, 10x down | 10% | 21 | 2.00 | 2.00 | 0 | 2.00 | 1.8e-04 |
+| demand collapse, 10x down | 25% | 18 | 2.00 | 2.00 | 0 | 2.00 | 1.8e-04 |
+
+#### Dynamic attester bond (KIP-0004): volume inflated by self-dealing
+
+One owner tries to raise the requirement (to price honest attesters out, or to profit from a high bond). Baseline requirement 110072. Per epoch it can push at most 400 units of its own work through (a per-epoch input cap: the daemon's rate limit). Compute costs 800 PLS-wei a unit, the metered mint pays 500 and an attester fee of 10% of the mint goes to others, so each unit costs the attacker 350. Escrow of a self-dealt job returns to its owner and costs nothing, so *demand* can be inflated for free, but the requirement follows the metered reward, not the escrow.
+
+| attack | epochs sustained | peak requirement vs baseline | epochs from the start to the peak | bound `(1 + x)^t` at the peak | attacker's net cost (PLS-wei) | epochs from the peak to fall back within 10% |
+|---|---|---|---|---|---|---|
+| plain transfers between its wallets | 20 | 1.00x | - | - | 0 | - |
+| self-dealt jobs, escrow 1,000,000x the work | 20 | 1.00x | - | - | 7000 | - |
+| self-dealt jobs, 400 metered units an epoch | 5 | 3.80x | 14 | 3.80x | 700000 | 14 |
+| self-dealt jobs, 400 metered units an epoch | 10 | 5.56x | 18 | 5.56x | 1400000 | 16 |
+| self-dealt jobs, 400 metered units an epoch | 20 | 10.83x | 25 | 10.83x | 2800000 | 22 |
+| self-dealt jobs, 400 metered units an epoch | 40 | 40.00x | 40 | 45.26x | 5600000 | 35 |
+
+#### Dynamic attester bond (KIP-0004): a cheating attester
+
+An attester signs a false `useful` attestation on every job it is asked about and keeps the reward share it gains (the whole reward at risk, to an accomplice). Sampled re-execution (n = 64 units, s = 2, k = 3, one false unit) proves it with probability 9.09% per attestation, so it expects 11.0 lies before the first proof, and its bond burns at that proof.
+
+| bond | bond (PLS-wei) | expected gain G/p | bond / expected gain | expected net |
+|---|---|---|---|---|
+| static default `--attester-bond 1` | 1 | 55036 | 1.82e-05 | +55035 |
+| dynamic, c = 2, at the baseline | 110072 | 55036 | 2.00e+00 | -55036 |
+
 ## 9. Gaps
 
 Ordered by impact on a large PLS web.
@@ -521,7 +554,7 @@ These are proposed follow-up changes and are not implemented here. Each keeps th
        - Any slashable offence burns the offender's locks, not only `false-work`. That is the coordinator's decision within the owner's approval of R4.
        - Witnessed issuance needs `--checkpoints`.
      - Still open:
-       - the bond size (default `--attester-bond 1`) and duration (`--bond-epochs 100`), which are owner decisions;
+       - the bond size and duration. The owner delegated them (2026-12-18): they follow demand and use, as in §10.1 (KIP-0004). The static defaults (`--attester-bond 1`, `--bond-epochs 100`) stay until a web sets `--dynamic-bond-epoch`. What stays open there: the placeholder constants, the activation epoch of a real web, and the commitment of the statistics in a checkpoint;
        - the attester's units claim, which is slashable since #448 only for sampled attestations (they sign a units root); `attest_useful_work` signs no root;
        - attester bootstrap: an attester needs PLS before it can bond, and a bond before it earns fees.
    - **Sampled re-execution (#448) is in the library, opt-in.**
@@ -546,6 +579,38 @@ These are proposed follow-up changes and are not implemented here. Each keeps th
 - transfer and attestation fees, and spam pricing (G8);
 - the numbers of the bootstrap allowance (G9): its cap, its sunset epoch and its first records. The rule is in the code (§3.2); the values are owner decisions, and no run of the model here sizes them;
 - the design of burn on exposure (§6). In the simulation, exposing each key with probability 0.5% per epoch burns 5,269,476 PLS-wei, which brings supply growth from 1.32x down to 1.06x.
+
+### 10.1 Dynamic attester bond and lock duration (KIP-0004)
+
+The owner delegated the activation point, the size and the duration of the attester bond
+(2026-12-18, quoted in `docs/kip/KIP-0004-dynamic-attester-bond.md`): they follow demand and use.
+Specification: KIP-0004. Code: `src/knitweb/token/bond_policy.py`, with the check in
+`src/knitweb/ledger/lock.py` and the daemon in `src/knitweb/p2p/node.py`. Opt-in: nothing changes
+without `--dynamic-bond-epoch` (`docs/FINALITY.md`).
+
+- **Rule.** Each finalised epoch a node folds the PLS settled (job escrow, and query-fee transfers
+  when the daemon serves them), the largest single reward released on one attestation (*reward at
+  risk*) and the p95 latency from issuance to witnessed credit into two numbers: the required bond
+  `clamp(floor, cap, c * EMA(reward at risk) / p_detect)` and the lock epochs
+  `clamp(lock_min, lock_max, 2 * EMA(latency))`. Integers only. The rate limit (10% per epoch, at
+  least one unit) is applied first, then the floor and the cap.
+- **Why that size.** §8.2 shows that a bond must exceed `gain / p`. With `p_detect(n=64, bad=1, s=2,
+  k=3) = 9.085%` (#452) and `c = 2`, the bond is twice the expected gain of lying on every
+  attestation. A bond of 1 is worth `1.8e-5` of it.
+- **Demand is settled PLS.** A plain Knit and a request are not demand, so volume that is only
+  moved between wallets does not move the terms. Self-dealt jobs with real metered work do, at most
+  10% per epoch and at the cost of the work (the table "volume inflated by self-dealing" above).
+- **Grandfathering.** A bond keeps the terms it was made under (`Lock.terms_epoch`, signed, absent
+  when none, so no existing CID changes). Bonds made without terms before the activation count by
+  the static rule for `lock_max` epochs after it.
+- **Lag.** A ten-fold rise of the reward at risk needs 24 epochs at 10% per epoch (10 at 25%) to be
+  followed. In that window the deterrence is below 1 (lowest 0.22 at 10%). A collapse never leaves
+  a bond too small. The numbers are the first table of §8.2 "Dynamic attester bond".
+- **Open.** The statistics are not committed in a finalised checkpoint (the epoch `state` is a
+  payload-free marker), so nodes agree on the terms only because they fold the same witnessed
+  settlements, and a claim on an epoch boundary can be folded one epoch apart at two witnesses. `node-status` returns `terms_cid` so that operators can compare. Credits fetched by
+  catch-up are not counted. The constants are placeholders chosen so that the simulation is stable.
+  The latency is a proxy, covered by the factor 2 and `lock_min`.
 
 ## 11. Query fees (#453)
 

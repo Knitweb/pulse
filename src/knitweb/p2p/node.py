@@ -241,6 +241,12 @@ class AsyncioP2PNode(BaseNode):
         # signature that a message introduces must be low-s (``_high_s_refusal``). None: nothing
         # is refused, as before.
         self.activation: Activation | None = None
+        # The dynamic bond of KIP-0004 (None: off, the static ``--attester-bond`` rules).
+        # ``bond_schedule`` is a ``token.bond_policy.BondSchedule`` folded from ``bond_stats`` as
+        # epochs finalise; ``epoch_of_ms(ms)`` maps a time to an epoch (None: no latency samples).
+        self.bond_schedule = None
+        self.bond_stats = None
+        self.epoch_of_ms: Callable[[int], int] | None = None
         # Valid attestations per pending subject (Knit id or issuance CID), one per attester key.
         self.attestations: dict[str, dict[str, Attestation]] = {}
         self.feeds: dict[str, Feed] = {}
@@ -1190,7 +1196,11 @@ class AsyncioP2PNode(BaseNode):
         if refusal is not None:
             return refusal
         try:
+            before = self.debit_witness.minted
             credit = witness_claim(self.debit_witness, claim, check)
+            if self.debit_witness.minted > before:   # a new credit, not a resent one
+                self._note_job(credit.record["issuance"], claim.record["issuance"],
+                               credit.record["amount"])
         except WireError as exc:
             return self._error("bad-claim", str(exc))
         except ClaimError as exc:   # the web may have credited it while this view could not
@@ -1268,6 +1278,65 @@ class AsyncioP2PNode(BaseNode):
 
     # -- locks and attester bonds (#439) -------------------------------------
 
+    # -- the dynamic bond terms and the node status (KIP-0004) ----------------------------
+
+    def _note_job(self, issuance_cid: str, issuance: dict, reward: int) -> None:
+        """Count one witnessed issuance in the bond statistics, in the epoch it is seen in.
+
+        The bucket is this node's last finalised epoch (never one that was folded already). Its
+        latency sample is the epochs from the issuance's own timestamp to now, when the clock is
+        known. Nothing happens with the dynamic bond off.
+        """
+        if self.bond_stats is None or self.bond_schedule is None:
+            return
+        epoch = max(1, self._finalised_epoch(), self.bond_schedule.as_of + 1)
+        latency = None
+        if self.epoch_of_ms is not None and isinstance(issuance.get("timestamp"), int):
+            latency = self.epoch_of_ms(time.time_ns() // 1_000_000) \
+                - self.epoch_of_ms(issuance["timestamp"])
+        self.bond_stats.add_job(epoch, issuance_cid, issuance["escrow"], reward, latency)
+
+    def advance_bond_terms(self) -> None:
+        """Fold the epochs that closed (every epoch below the last finalised one) into the terms.
+
+        The epoch loop calls it once per tick. The schedule is saved with the other bond state.
+        """
+        schedule = self.bond_schedule
+        if schedule is None or self.bond_stats is None:
+            return
+        through = self._finalised_epoch() - 1
+        if through > schedule.as_of:
+            schedule.advance_to(through, self.bond_stats)
+            try:
+                self.save_state()
+            except (OSError, ValueError):
+                pass   # the autosave tries again
+
+    def status_record(self) -> dict:
+        """What ``node-status`` answers: the finalised epoch and the bond rules in force."""
+        from ..core import canonical
+
+        finalised = self._finalised_epoch()
+        static = {"required_bond": self.bonds.min_bond if self.bonds is not None else 1,
+                  "lock_epochs": self.bond_epochs}
+        bond = {"mode": "static", "active": False, **static, "static": static}
+        schedule = self.bond_schedule
+        if schedule is not None:
+            terms, active = schedule.current, schedule.active(finalised)
+            bond.update(mode="dynamic", active=active, as_of_epoch=terms.as_of_epoch,
+                        demand=str(terms.demand), reward_at_risk=terms.reward_at_risk,
+                        p_detect_ppm=terms.p_detect_ppm,
+                        terms_cid=canonical.cid(terms.to_record()),
+                        activation_epoch=schedule.params.activation_epoch)
+            if active:
+                bond.update(required_bond=terms.required_bond, lock_epochs=terms.lock_epochs,
+                            effective_lock_epochs=terms.effective_lock_epochs(BOND_MARGIN))
+        return {"kind": "node-status-reply", "network": self.account.network
+                if self.account is not None else 0, "finalised_epoch": finalised, "bond": bond}
+
+    def _handle_node_status(self, msg: dict) -> dict:
+        return self.status_record()
+
     def _finalised_epoch(self) -> int:
         return self.gadget.last_finalised.epoch if self.gadget is not None else 0
 
@@ -1322,7 +1391,8 @@ class AsyncioP2PNode(BaseNode):
             return
         epoch = self._finalised_epoch()
         bond = max(self.bonds.bond(pub, epoch) if self.bonds is not None else 0,
-                   self.lock_book.bond(pub, epoch=epoch) if self.lock_book is not None else 0)
+                   self.lock_book.counted_bond(pub, epoch=epoch)
+                   if self.lock_book is not None else 0)
         try:
             gadget.register_attester(pub, bond=bond)
         except CheckpointError:
@@ -1344,8 +1414,11 @@ class AsyncioP2PNode(BaseNode):
         except (OSError, ValueError):
             pass   # the caller's own save, or the autosave, tries again
 
-    async def lock_bond(self, amount: int, until: int, timestamp: int | None = None) -> Lock:
+    async def lock_bond(self, amount: int, until: int, timestamp: int | None = None,
+                        terms_epoch: int | None = None) -> Lock:
         """Lock ``amount`` of this node's PLS as its attester bond until epoch ``until``.
+
+        With ``terms_epoch`` the lock is made under the dynamic bond terms of that epoch (KIP-0004).
 
         The lock takes the next sender nonce, so it waits for any Knit being sent. It is on disk
         before any witness sees it; the witness peers are then asked to debit it. Once a quorum
@@ -1356,11 +1429,53 @@ class AsyncioP2PNode(BaseNode):
             raise P2PError("node has no account")
         ts = time.time_ns() // 1_000_000 if timestamp is None else timestamp
         async with self._send_lock:
-            lock = lock_funds(account, amount, purpose=ATTESTER_BOND, until=until, timestamp=ts)
+            lock = lock_funds(account, amount, purpose=ATTESTER_BOND, until=until, timestamp=ts,
+                              terms_epoch=terms_epoch)
             self.own_locks[lock.cid] = _OwnLock(lock)
             self.save_state()
         self._kick_witnesses()
         return lock
+
+    def _is_witness(self) -> bool:
+        policy = self.account.finality if self.account is not None else None
+        return policy is not None and self.account.pub in policy.witnesses
+
+    async def _quorum_terms(self):
+        """The newest bond terms that a witness quorum reports as active, or ``None``.
+
+        A daemon that is not a witness folds no statistics, so it reads ``node-status`` of the
+        witness peers. Replies are grouped by ``terms_cid``: the terms count only if a quorum
+        of the web's witnesses (their addresses are the witness keys) returns the same record.
+        """
+        from ..token.bond_policy import BondTerms  # deferred: token imports p2p
+
+        policy = self.account.finality if self.account is not None else None
+        if policy is None:
+            return None
+        replies = await asyncio.gather(
+            *(self._roundtrip(peer, {"kind": "node-status"}) for peer in self.witness_peers),
+            return_exceptions=True)
+        groups: dict[str, list[dict]] = {}
+        for reply in replies:
+            bond = reply.get("bond") if isinstance(reply, dict) else None
+            if (isinstance(bond, dict) and reply.get("kind") == "node-status-reply"
+                    and bond.get("mode") == "dynamic" and bond.get("active") is True
+                    and isinstance(bond.get("terms_cid"), str)):
+                groups.setdefault(bond["terms_cid"], []).append(bond)
+        best = None
+        for group in groups.values():
+            if len(group) >= policy.required and (
+                    best is None or group[0]["as_of_epoch"] > best[0]["as_of_epoch"]):
+                best = group
+        if best is None:
+            return None
+        b = best[0]
+        try:
+            return BondTerms(as_of_epoch=b["as_of_epoch"], required_bond=b["required_bond"],
+                             lock_epochs=b["lock_epochs"], demand=int(b["demand"]),
+                             reward_at_risk=b["reward_at_risk"], p_detect_ppm=b["p_detect_ppm"])
+        except (KeyError, TypeError, ValueError):
+            return None
 
     async def keep_bond(self, timestamp: int | None = None) -> "Lock | None":
         """Lock a new bond of ``bond_amount`` before the own bond stops counting.
@@ -1375,12 +1490,43 @@ class AsyncioP2PNode(BaseNode):
         if not self.bond_amount or account is None or not self.witness_peers:
             return None
         epoch = self._finalised_epoch()
-        if any(o.lock.until > epoch + BOND_MARGIN + 1 for o in self.own_locks.values()
-               if o.lock.purpose == ATTESTER_BOND and not o.released):
+        schedule = self.bond_schedule
+        dynamic = schedule is not None and schedule.active(epoch)
+        horizon = epoch + BOND_MARGIN + 1
+        if any(o.lock.until > horizon for o in self.own_locks.values()
+               if o.lock.purpose == ATTESTER_BOND and not o.released
+               # a static bond that has stopped counting under the dynamic terms is no bond
+               and not (dynamic and o.lock.terms_epoch is None
+                        and not schedule.legacy_counts(horizon))):
             return None
+        if dynamic:
+            # Dynamic terms (KIP-0004): lock what the latest folded epoch requires, with some
+            # headroom, if the operator's ceiling (``bond_amount``) and the balance allow it.
+            # A witness reads its own terms. Any other daemon folds nothing (it witnesses no
+            # settlement), so it asks the witnesses and acts only on terms that a quorum shares.
+            terms = schedule.current if self._is_witness() else await self._quorum_terms()
+            if terms is None or terms.as_of_epoch < 1:   # epoch 0 is genesis: no terms are kept
+                return None
+            amount = terms.required_bond + terms.required_bond * BOND_HEADROOM_BPS // 10_000
+            amount = min(amount, self.bond_amount)
+            if amount < terms.required_bond or account.balance() < amount:
+                return None
+            until = terms.as_of_epoch + terms.effective_lock_epochs(BOND_MARGIN)
+            # A witness that is one epoch ahead must still accept these terms: a lock that the
+            # witnesses refuse has taken its nonce and cannot be taken back.
+            if schedule.check_lock(amount=amount, until=until, terms_epoch=terms.as_of_epoch,
+                                   finalised_epoch=epoch + 1, folded=terms) is not None:
+                return None
+            return await self.lock_bond(amount, until, timestamp, terms_epoch=terms.as_of_epoch)
         if account.balance() < self.bond_amount:
             return None
-        return await self.lock_bond(self.bond_amount, epoch + self.bond_epochs, timestamp)
+        until = epoch + self.bond_epochs
+        if schedule is not None and schedule.params.activation_epoch is not None:
+            # Before the activation: a static bond ends when the grandfathering does, so that the
+            # operator's PLS is not locked for ``bond_epochs`` after the terms changed.
+            until = min(until, max(epoch + BOND_MARGIN + 2,
+                                   schedule.params.activation_epoch + schedule.params.lock_max))
+        return await self.lock_bond(self.bond_amount, until, timestamp)
 
     async def report_exposure(self, record: dict) -> int:
         """Send a key-exposure record to the witness and checkpoint peers; return the acks."""
@@ -1508,10 +1654,14 @@ class AsyncioP2PNode(BaseNode):
 
     def bond_state(self) -> dict:
         """The bonds this node knows and its own locks, as a record for ``<wallet>.bonds``."""
-        return {
+        record = {
             "bonds": self.bonds.to_record() if self.bonds is not None else None,
             "own": [own.to_record() for _, own in sorted(self.own_locks.items())],
         }
+        if self.bond_schedule is not None and self.bond_stats is not None:
+            record["terms"] = {"schedule": self.bond_schedule.to_record(),
+                               "stats": self.bond_stats.to_record()}
+        return record
 
     def restore_bond_state(self, record) -> None:
         """Load :meth:`bond_state` output; proofs and witness signatures are checked again."""
@@ -1523,7 +1673,38 @@ class AsyncioP2PNode(BaseNode):
         for rec in record.get("own") or []:
             own = _OwnLock.from_record(rec)
             self.own_locks[own.lock.cid] = own
+        terms = record.get("terms")
+        if terms is not None and self.bond_schedule is not None:
+            try:   # a record folded under other constants is not used: the fold restarts
+                self.bond_schedule = type(self.bond_schedule).from_record(
+                    terms["schedule"], self.bond_schedule.params)
+                self.bond_stats = type(self.bond_stats).from_record(terms["stats"])
+            except (KeyError, TypeError, ValueError):
+                pass
+            self._link_bond_schedule()
 
+    def enable_dynamic_bond(self, params, epoch_of_ms: "Callable[[int], int] | None" = None) -> None:
+        """Turn the dynamic bond of KIP-0004 on: a schedule folded from what this node witnesses.
+
+        Call it before :meth:`restore_bond_state`, which restores the schedule when it was folded
+        under the same ``params``. ``epoch_of_ms`` maps a time in ms to an epoch (the checkpoint
+        clock), for the latency samples.
+        """
+        from ..token.bond_policy import BondSchedule, StatsLedger  # deferred: token imports p2p
+
+        self.bond_schedule, self.bond_stats = BondSchedule(params), StatsLedger()
+        self.epoch_of_ms = epoch_of_ms
+        self._link_bond_schedule()
+
+    def _link_bond_schedule(self) -> None:
+        """Point the bond view, the lock book and the checks at the current schedule."""
+        if self.bonds is not None:
+            self.bonds.schedule = self.bond_schedule
+        if self.lock_book is not None:
+            self.lock_book.schedule = self.bond_schedule
+            self.lock_book.epoch = self._finalised_epoch
+            if self.bonds is not None:
+                self.lock_book.min_bond = self.bonds.min_bond
 
     async def pay_attester_fees(self, timestamp: int | None = None) -> int:
         """Send each owed attester fee (``treasury.fees_owed``) as a PLS Knit; return PLS-wei paid.
@@ -1834,12 +2015,18 @@ class AsyncioP2PNode(BaseNode):
             return self._handle_claim_request(msg)
         elif kind == "snapshot-request":
             return self._handle_snapshot_request(msg)
+        elif kind == "node-status":
+            return self._handle_node_status(msg)
         elif kind == PEER_EXCHANGE_KIND:
             return self._handle_peer_exchange(msg, source_id)
         return self._error("unknown-kind", str(kind))
 
 
 BOND_MARGIN = 2   # epochs before a bond ends at which workers stop counting it (#439)
+# A daemon under the dynamic bond (KIP-0004) locks the requirement plus this share, in basis
+# points, so that a witness whose folded statistics differ a little still accepts the bond. It is
+# operator behaviour, not a protocol rule: the witnesses enforce only the requirement itself.
+BOND_HEADROOM_BPS = 2_000
 CREDIT_FETCH_INTERVAL_S = 2.0   # at most one credit fetch per key in this time (#447)
 
 

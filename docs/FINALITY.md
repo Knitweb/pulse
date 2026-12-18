@@ -405,6 +405,8 @@ bond is released at a finalised epoch.
 | `--attester-bond N` | `PULSE_ATTESTER_BOND` | 1 | The least PLS-wei an attester must hold locked for its work attestations to count under witnessed issuance. It is the same for every daemon of the web. |
 | `--lock-bond N` | `PULSE_LOCK_BOND` | 0 (off) | Keep N PLS-wei locked as this daemon's attester bond. Needs `--witness-peer`. |
 | `--bond-epochs E` | `PULSE_BOND_EPOCHS` | 100 | Checkpoint epochs that one bond runs, at least 4. |
+| `--dynamic-bond-epoch N` | `PULSE_DYNAMIC_BOND_EPOCH` | off | From finalised epoch N an attester bond follows demand and use (`docs/kip/KIP-0004-dynamic-attester-bond.md`): it must carry `terms_epoch` and meet the requirement folded for that epoch, for the duration folded for it. A daemon with `--lock-bond` locks the requirement plus 20% (`--lock-bond` is its ceiling) and `--bond-epochs` is not used. Bonds made without terms before N keep the static rule for `lock_max` epochs. Needs `--checkpoints`; every daemon of the web must set the same N and constants. `--attester-bond` must not exceed the floor. |
+| `--bond-param NAME=VALUE` (repeatable) | `PULSE_BOND_PARAMS` (comma-separated) | see KIP-0004 | A constant of the dynamic bond: `c_num`, `c_den`, `demand_window`, `risk_window`, `latency_window`, `floor`, `cap`, `max_step_bps`, `lock_min`, `lock_max`, `sample_size`, `attesters`, `ref_units`, `ref_bad`, `terms_tolerance`. Needs `--dynamic-bond-epoch`. |
 
 A daemon whose wallet key is in `--witness` is a witness. `run_node(witness_genesis=...)` seeds
 its view with development balances. Production has no genesis allocation.
