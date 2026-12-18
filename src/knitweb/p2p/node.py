@@ -51,7 +51,7 @@ from .discovery import (
     learn_peers,
     peers_from_records,
 )
-from .owner import resolve_owner
+from .owner import resolve_owner, resolve_person
 from .policing import police_equivocation_report
 from .reputation import Offense
 from .transport import PeerAddress, Transport
@@ -163,10 +163,16 @@ class AsyncioP2PNode(BaseNode):
         # (:mod:`knitweb.p2p.owner`), sent along with the attestations it pushes.
         self.profile: dict | None = None
         self.delegation: dict | None = None
-        # Attester PLS address -> owner DID, from verified profiles and delegations.
+        # Owner = person (#411): with a scope, owners resolve only through a personhood anchor
+        # signed by one of ``personhood_verifiers`` (``owner.resolve_person``). ``anchor`` is
+        # this node's own anchor (wire map), sent along like the profile and delegation.
+        self.personhood_scope: str | None = None
+        self.personhood_verifiers: frozenset[str] = frozenset()
+        self.anchor: dict | None = None
+        # Attester PLS address -> owner id (owner DID, or ``person:<nullifier>``).
         self.owner_of: dict[str, str] = {}
-        # PLS address -> the (profile, delegation) it was resolved from (for persistence).
-        self.owner_records: dict[str, tuple[dict, dict]] = {}
+        # PLS address -> the (profile, delegation[, anchor]) it was resolved from (persistence).
+        self.owner_records: dict[str, tuple] = {}
         # Valid attestations per pending subject (Knit id or issuance CID), one per attester key.
         self.attestations: dict[str, dict[str, Attestation]] = {}
         self.feeds: dict[str, Feed] = {}
@@ -752,21 +758,35 @@ class AsyncioP2PNode(BaseNode):
     # -- attestations -----------------------------------------------------
 
     def learn_owner(
-        self, profile: dict, delegation: dict, *, now_ms: int | None = None
+        self,
+        profile: dict,
+        delegation: dict,
+        *,
+        anchor: dict | None = None,
+        now_ms: int | None = None,
     ) -> str | None:
-        """Record the owner DID of the node behind ``profile`` if both records verify.
+        """Record the owner of the node behind ``profile`` if its records verify.
 
-        Returns the owner DID, or ``None`` when the records do not verify (the owner stays
-        unknown). ``now_ms`` defaults to the current time in milliseconds.
+        Returns the owner id, or ``None`` when the records do not verify (the owner stays
+        unknown). With a ``personhood_scope`` the owner is ``person:<nullifier>`` and needs a
+        valid ``anchor``; without one it is the delegation's owner DID. ``now_ms`` defaults
+        to the current time in milliseconds.
         """
         if now_ms is None:
             now_ms = time.time_ns() // 1_000_000
-        resolved = resolve_owner(profile, delegation, now_ms)
+        if self.personhood_scope is None:
+            resolved = resolve_owner(profile, delegation, now_ms)
+            records: tuple = (profile, delegation)
+        else:
+            resolved = resolve_person(profile, delegation, anchor, now_ms,
+                                      scope=self.personhood_scope,
+                                      verifiers=self.personhood_verifiers)
+            records = (profile, delegation, anchor)
         if resolved is None:
             return None
         address, owner = resolved
         self.owner_of[address] = owner
-        self.owner_records[address] = (profile, delegation)
+        self.owner_records[address] = records
         return owner
 
     async def send_attestation(
@@ -779,7 +799,7 @@ class AsyncioP2PNode(BaseNode):
         spendable) or ``"released"`` (an escrowed reward was paid out). A ``checkpoint-vote``
         returns ``"kept"``, ``"duplicate"`` or ``"slashable"``; ``checkpoints`` carries the
         checkpoint records it needs, oldest first. When this node has a ``profile`` and
-        ``delegation``, they ride along so the receiver can resolve its owner.
+        ``delegation`` (and an ``anchor``), they ride along so the receiver can resolve its owner.
         """
         msg = {"kind": "attestation", "attestation": attestation_to_record(att)}
         if checkpoints:
@@ -787,6 +807,8 @@ class AsyncioP2PNode(BaseNode):
         if self.profile is not None and self.delegation is not None:
             msg["profile"] = self.profile
             msg["delegation"] = self.delegation
+            if self.anchor is not None:
+                msg["anchor"] = self.anchor
         reply = await self._roundtrip(peer, msg)
         if reply.get("kind") == "error":
             raise P2PError(f"{reply.get('code')}: {reply.get('message')}")
@@ -850,7 +872,9 @@ class AsyncioP2PNode(BaseNode):
             return self._error("unknown-subject", "no escrowed reward for this issuance")
         profile, delegation = msg.get("profile"), msg.get("delegation")
         if isinstance(profile, dict) and isinstance(delegation, dict):
-            self.learn_owner(profile, delegation)
+            anchor = msg.get("anchor")
+            self.learn_owner(profile, delegation,
+                             anchor=anchor if isinstance(anchor, dict) else None)
         attester = att.record.get("attester")
         if not isinstance(attester, str) or attester not in self.owner_of:
             return self._error("unknown-owner", "the attester's owner is not known")

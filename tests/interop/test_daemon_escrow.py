@@ -206,3 +206,63 @@ def test_tampered_or_foreign_escrow_is_refused(tmp_path, change):
         store._write_atomic(path, {"kind": "escrow-snapshot", "v": 1, **record, "owners": []})
     with pytest.raises(store.StoreError):
         store.load_escrow(path, target, owner)
+
+
+@pytest.mark.interop
+def test_personhood_committee_survives_a_restart_and_a_member_releases(tmp_path):
+    """``pulse node --personhood-scope ... --attester-committee 1`` (#411)."""
+    import importlib.util
+    import pathlib
+
+    spec = importlib.util.spec_from_file_location(
+        "attester_committee_helpers",
+        pathlib.Path(__file__).parents[1] / "property" / "test_attester_committee.py")
+    h = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(h)
+
+    hub_path, att_path = str(tmp_path / "hub.cbor"), str(tmp_path / "attester.cbor")
+    consumer_path = str(tmp_path / "consumer.cbor")
+    cli.cmd_wallet_new(hub_path)
+    cli.cmd_wallet_new(att_path)
+    cli.cmd_wallet_new(consumer_path, genesis=100)
+    hub_p, att_p, cons_p = h.Person(), h.Person(), h.Person()
+
+    def config(name, person, wallet_path):
+        anchor = tmp_path / f"{name}.anchor.json"
+        anchor.write_text(json.dumps(person.anchor))
+        return NodeConfig(delegation=_delegation_file(tmp_path, name, person.priv, wallet_path),
+                          anchor=str(anchor), personhood_scope=h.SCOPE,
+                          personhood_verifiers=(h.VERIFIER,), attester_committee=1)
+
+    hub_config, att_config = config("hub", hub_p, hub_path), config("att", att_p, att_path)
+    job, proof = _job()
+
+    async def scenario():
+        hub, stop, task = await _start(hub_path, hub_config)
+        try:
+            assert hub.owner_of[hub.account.address] == hub_p.owner
+            # The hub met the attester's person before (its records arrived with an earlier
+            # attestation), so that person is in the pool when the job completes.
+            att_node = store.load_node(att_path)
+            assert hub.learn_owner(*att_p.node(att_node), anchor=att_p.anchor) == att_p.owner
+            consumer = store.load_node(consumer_path)
+            iss = cli.complete_job(hub, consumer, job, proof, escrow=10, timestamp=1,
+                                   consumer_owner=(*cons_p.node(consumer), cons_p.anchor))
+            store.save_node(consumer, consumer_path)
+            assert hub.treasury.committee(iss.cid) == (att_p.owner,)
+            await asyncio.sleep(0.05)
+        finally:
+            await _stop(stop, task)
+
+        hub, hub_stop, hub_task = await _start(hub_path, hub_config)
+        attester, att_stop, att_task = await _start(att_path, att_config)
+        try:
+            assert hub.treasury.committee(iss.cid) == (att_p.owner,)
+            assert hub.owner_of[consumer.address] == cons_p.owner  # anchor persisted
+            att = attest_useful_work(job, proof, iss, attester.account.priv)
+            assert await attester.send_attestation(hub.address, att) == "released"
+        finally:
+            await _stop(att_stop, att_task)
+            await _stop(hub_stop, hub_task)
+
+    asyncio.run(scenario())
