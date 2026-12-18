@@ -8,6 +8,9 @@ after the genuine one is cached, a failure is never stored, and the cache stays 
 
 from __future__ import annotations
 
+import gc
+import weakref
+
 import pytest
 
 from knitweb.core import canonical, crypto
@@ -116,19 +119,61 @@ def test_clear_caches_forgets_everything():
 
 
 @pytest.mark.property
-def test_parsed_key_caches_are_bounded_and_do_not_store_failures():
+def test_parsed_public_key_cache_is_bounded_and_does_not_store_failures():
     assert crypto._load_public.cache_info().maxsize is not None
-    assert crypto._load_private.cache_info().maxsize is not None
     bad_point = "02" + "00" * 32  # x = 0 is not on secp256k1
     for _ in range(2):
         with pytest.raises(ValueError):
             crypto._load_public(bad_point)
     assert crypto._load_public.cache_info().currsize == 0
     priv, pub = crypto.generate_keypair()
-    assert crypto.public_from_private(priv) == pub == crypto.public_from_private(priv)
     msg = b"payload"
     assert crypto.verify(pub, msg, crypto.sign(priv, msg))
     assert not crypto.verify(bad_point, msg, crypto.sign(priv, msg))
+
+
+@pytest.mark.property
+def test_no_module_level_cache_holds_private_key_material():
+    # The parsed private key lives on the object that owns it (see ``Signer``), never in a
+    # process-wide cache that would outlive that object.
+    assert not hasattr(crypto._load_private, "cache_info")
+    priv, _ = crypto.generate_keypair()
+    signer = crypto.Signer(priv)
+    ref = weakref.ref(signer)
+    del signer
+    gc.collect()
+    assert ref() is None  # nothing else kept the Signer, and so its key, alive
+
+
+@pytest.mark.property
+def test_signer_signs_and_derives_like_the_module_functions(monkeypatch):
+    priv, pub = crypto.generate_keypair()
+    derives = []
+    real = crypto.ec.derive_private_key
+    monkeypatch.setattr(crypto.ec, "derive_private_key", lambda *a: derives.append(1) or real(*a))
+    signer = crypto.Signer(priv)
+    assert signer.public_hex == pub == crypto.public_from_private(priv)
+    msgs = [canonical.encode({"n": i}) for i in range(5)]
+    sigs = [signer.sign(m) for m in msgs]
+    assert all(crypto.verify(pub, m, s) for m, s in zip(msgs, sigs))
+    assert crypto.verify(pub, msgs[0], crypto.sign(signer, msgs[0]))  # sign() accepts a Signer too
+    assert len(derives) == 2  # one for the Signer (five signatures), one for public_from_private
+    assert priv not in repr(signer)
+
+
+@pytest.mark.property
+def test_a_feed_derives_its_key_once_for_all_its_heads(monkeypatch):
+    from knitweb.fabric.feed import Feed, verify_entries
+
+    priv, _ = crypto.generate_keypair()
+    derives = []
+    real = crypto.ec.derive_private_key
+    monkeypatch.setattr(crypto.ec, "derive_private_key", lambda *a: derives.append(1) or real(*a))
+    feed = Feed(priv)
+    heads = [feed.append({"i": i}) for i in range(6)]
+    assert len(derives) == 1
+    assert all(h.verify() for h in heads) and verify_entries(heads[-1], feed.entries)
+    assert feed.feed == crypto.public_from_private(priv)
 
 
 # -- the same guarantees through the attestation helpers, which share a CID across signatures --

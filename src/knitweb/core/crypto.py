@@ -40,6 +40,7 @@ __all__ = [
     "address_scheme",
     "is_valid_address",
     "is_valid_hex",
+    "Signer",
     "verify_cache_info",
     "clear_caches",
     "SCHEME_SECP256K1_ECDSA",
@@ -115,14 +116,15 @@ def merkle_root(leaves: list[bytes]) -> bytes:
 # Keys
 # ---------------------------------------------------------------------------
 
-# Parsed keys are cached because both parses are scalar-multiplication or square-root work
-# that the same few keys repeat: a node signs with one key, and every attestation, record and
-# feed head of a peer is verified against that peer's key. A key object is immutable and
-# thread-safe, and ``lru_cache`` never stores a failed (raising) parse. The private cache is
-# small on purpose: it keeps only the keys this process itself signs with, which it already
-# holds as hex strings.
+# Parsed *public* keys are cached: every attestation, record and feed head of a peer is
+# verified against that peer's key, and parsing is square-root work. A public key object is
+# immutable and thread-safe, and ``lru_cache`` never stores a failed (raising) parse.
+#
+# Private keys are deliberately NOT cached globally. Deriving the key object is a secp256k1
+# scalar multiplication, more than half the cost of a signature, so an owner that signs
+# repeatedly holds a :class:`Signer`: the parsed key then lives exactly as long as the object
+# that already holds the key material, and nothing in this module retains a private key.
 
-@functools.lru_cache(maxsize=32)
 def _load_private(priv_hex: str) -> ec.EllipticCurvePrivateKey:
     secret = int(priv_hex, 16)
     return ec.derive_private_key(secret, _CURVE)
@@ -165,12 +167,41 @@ def public_from_private(priv_hex: str) -> str:
 # Signing / verification (sign over the SHA-256 of the message)
 # ---------------------------------------------------------------------------
 
-def sign(priv_hex: str, message: bytes) -> str:
-    """Sign ``message`` with ECDSA(secp256k1, SHA-256). Returns DER signature hex."""
+def sign(priv_hex: "str | Signer", message: bytes) -> str:
+    """Sign ``message`` with ECDSA(secp256k1, SHA-256). Returns DER signature hex.
+
+    ``priv_hex`` is the private-key hex, or a :class:`Signer` that already holds the parsed key.
+    """
+    if isinstance(priv_hex, Signer):
+        return priv_hex.sign(message)
     priv = _load_private(priv_hex)
     digest = sha256(message)
     signature = priv.sign(digest, ec.ECDSA(Prehashed(hashes.SHA256())))
     return signature.hex()
+
+
+class Signer:
+    """A private key parsed once, for an owner that signs many messages.
+
+    ``sign(priv_hex, m)`` derives the key object on every call. An object that holds the key
+    (a feed, a wallet, a witness) creates one ``Signer`` and keeps it as an attribute: the
+    parsed key then lives and dies with its owner, and no module-level cache holds key
+    material. ``Signer(priv).sign(m)`` returns exactly what ``sign(priv, m)`` returns (ECDSA
+    signatures are randomised, so two calls differ, but each verifies); ``public_hex`` is
+    ``public_from_private(priv)``.
+    """
+
+    def __init__(self, priv_hex: str) -> None:
+        self._key = _load_private(priv_hex)
+        self.public_hex = _compressed_public_hex(self._key.public_key())
+
+    def sign(self, message: bytes) -> str:
+        """Sign ``message`` with ECDSA(secp256k1, SHA-256). Returns DER signature hex."""
+        digest = sha256(message)
+        return self._key.sign(digest, ec.ECDSA(Prehashed(hashes.SHA256()))).hex()
+
+    def __repr__(self) -> str:
+        return f"Signer(public_hex={self.public_hex!r})"
 
 
 # Verified-signature cache. The same record, attestation or feed head reaches a node several
@@ -216,12 +247,11 @@ def verify_cache_info() -> dict[str, int]:
 
 
 def clear_caches() -> None:
-    """Empty the verified-signature and parsed-key caches and reset the counters."""
+    """Empty the verified-signature and parsed-public-key caches and reset the counters."""
     with _verified_lock:
         _verified.clear()
         _verify_stats.update(hits=0, misses=0)
     _load_public.cache_clear()
-    _load_private.cache_clear()
 
 
 def verify(pub_hex: str, message: bytes, signature_hex: str) -> bool:
