@@ -18,15 +18,13 @@ const released = readFileSync(new URL('RELEASED', DIR), 'utf8').split('\n').map(
 // The capabilities this client has (spec/vectors/README.md). JS objects only have text keys.
 const SUPPORTED = new Set([]);
 
-// Cases skipped on their accept path because of a missing capability, per version. Exact.
-const EXPECTED_SKIPS = {
-  v1: [
-    'canonical/encode/map-bytes-keys',
-    'canonical/encode/map-int-keys-order',
-    'canonical/encode/map-mixed-key-types',
-    'canonical/encode/rfc-map-int-keys',
-  ],
-};
+// Cases skipped on their accept path because of a missing capability. Exact.
+const EXPECTED_SKIPS = [
+  'canonical/encode/map-bytes-keys',
+  'canonical/encode/map-int-keys-order',
+  'canonical/encode/map-mixed-key-types',
+  'canonical/encode/rfc-map-int-keys',
+];
 
 /* ------------------------------------------------------------ tagged values */
 
@@ -133,9 +131,12 @@ const RUN = {
 
 /* ------------------------------------------------------------ the sets */
 
+// Every released version, in RELEASED order; a case with the same id in a later version replaces the earlier one.
+const effective = new Map();
+const manifests = {};
 for (const version of released) {
   const dir = new URL(`${version}/`, DIR);
-  const manifest = JSON.parse(readFileSync(new URL('manifest.json', dir), 'utf8'));
+  const manifest = manifests[version] = JSON.parse(readFileSync(new URL('manifest.json', dir), 'utf8'));
   const files = readdirSync(dir).filter(f => f.endsWith('.json') && f !== 'manifest.json').sort();
 
   test(`${version}: manifest lists exactly the files, with their hashes and counts`, () => {
@@ -146,27 +147,31 @@ for (const version of released) {
       same(JSON.parse(text).cases.length, manifest.files[f].cases, f);
     }
   });
-
-  const skipped = [];
-  let visited = 0;
   for (const f of files) {
-    const doc = JSON.parse(readFileSync(new URL(f, dir), 'utf8'));
-    test(`${version}: ${doc.suite} (${doc.cases.length} cases) agrees with the Python vectors`, async () => {
-      const failures = [];
-      for (const c of doc.cases) {
-        visited++;
-        assert.ok(RUN[c.op], `no runner for op ${c.op}`);
-        const missing = (c.requires || []).filter(r => !SUPPORTED.has(r));
-        for (const r of c.requires || []) assert.ok(r in manifest.capabilities, `unknown capability ${r}`);
-        if (missing.length) skipped.push(c.id);
-        try { await RUN[c.op](c, missing.length > 0); } catch (e) { failures.push(`${c.id}: ${e.message.split('\n')[0]}`); }
-      }
-      assert.deepEqual(failures, []);
-    });
+    for (const c of JSON.parse(readFileSync(new URL(f, dir), 'utf8')).cases) effective.set(c.id, { version, suite: c.id.split('/')[0], c });
   }
+}
 
-  test(`${version}: every case was visited and the skipped cases are exactly the committed list`, () => {
-    same(visited, manifest.total, 'cases visited');
-    assert.deepEqual(skipped.sort(), EXPECTED_SKIPS[version] ?? []);
+const suites = [...new Set([...effective.values()].map(e => e.suite))].sort();
+const skipped = [];
+let visited = 0;
+for (const suite of suites) {
+  const entries = [...effective.values()].filter(e => e.suite === suite);
+  test(`${suite} (${entries.length} cases) agrees with the Python vectors`, async () => {
+    const failures = [];
+    for (const { version, c } of entries) {
+      visited++;
+      assert.ok(RUN[c.op], `no runner for op ${c.op}`);
+      for (const r of c.requires || []) assert.ok(r in manifests[version].capabilities, `unknown capability ${r}`);
+      const missing = (c.requires || []).filter(r => !SUPPORTED.has(r));
+      if (missing.length) skipped.push(c.id);
+      try { await RUN[c.op](c, missing.length > 0); } catch (e) { failures.push(`${c.id}: ${e.message.split('\n')[0]}`); }
+    }
+    assert.deepEqual(failures, []);
   });
 }
+
+test('every case was visited and the skipped cases are exactly the committed list', () => {
+  same(visited, effective.size, 'cases visited');
+  assert.deepEqual(skipped.sort(), EXPECTED_SKIPS);
+});

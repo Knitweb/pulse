@@ -44,7 +44,9 @@ def _load(version: str) -> dict[str, dict]:
 
 SETS = {v: _load(v) for v in _released()}
 MANIFESTS = {v: docs.pop("manifest.json") for v, docs in SETS.items()}
-CASES = [(v, case) for v, docs in SETS.items() for doc in docs.values() for case in doc["cases"]]
+# Every released version, in RELEASED order; a case with the same id in a later version replaces the earlier one.
+_EFFECTIVE = {case["id"]: (v, case) for v, docs in SETS.items() for doc in docs.values() for case in doc["cases"]}
+CASES = list(_EFFECTIVE.values())
 OPS = {
     "encode", "encode_reject", "decode_reject", "cid_of_bytes", "address", "verify", "canonical_signature",
     "node_record", "check_record", "attestation", "cid_of_record", "vote_epochs", "slashable_offence",
@@ -219,14 +221,15 @@ def test_case(version, case):
 # ---------------------------------------------------------------------------
 
 def test_a_released_version_exists_and_every_op_has_a_runner():
-    assert _released() == ["v1"]
+    assert _released()[0] == "v1"
     assert set(RUNNERS) == OPS
     assert {case["op"] for _, case in CASES} == OPS
 
 
 def test_case_ids_are_unique_and_well_formed():
-    ids = [case["id"] for _, case in CASES]
-    assert len(ids) == len(set(ids))
+    for version, docs in SETS.items():   # unique inside a version; across versions a later id replaces an earlier one
+        ids = [case["id"] for doc in docs.values() for case in doc["cases"]]
+        assert len(ids) == len(set(ids)), version
     for _, case in CASES:
         assert case["expect"] in ("accept", "reject", "accept-for-now"), case["id"]
         assert case["id"].split("/")[1] == case["op"], case["id"]

@@ -30,8 +30,9 @@ signatures, so regenerating gives the same bytes.
   edited, renamed, extended or deleted: not to fix a typo, not to add a case, not to change a
   verdict. A client that ran `v1` yesterday must run the same `v1` today.
 * A new case, a corrected case, or a changed verdict is a new version (`v2/`). `v2` holds the
-  cases that are new or different; a client runs the versions it supports, in order, and a later
-  version overrides an earlier case with the same `id`.
+  cases that are new or different. A client runs every released version in `RELEASED` order, and a
+  case with the same `id` in a later version replaces the earlier one (both runners in this
+  repository do exactly that), so `v1` stays as it was and the new verdict wins.
 * A verdict that the protocol has not decided yet is `accept-for-now`. The high-s form of an ECDSA
   signature is the one such case in `v1` (#434): `verify` accepts it today, refusing it is a protocol
   decision. If that decision is taken, `v2` carries the same cases with `expect: "reject"`, and `v1`
@@ -132,7 +133,7 @@ curl -sSfL "https://raw.githubusercontent.com/Knitweb/pulse/$PULSE_COMMIT/spec/v
 BT signs and identifies records with canonical JSON, not canonical CBOR: sorted keys, `ensure_ascii`,
 bytes as base64, decimals as strings, IDs of the form `prefix_<sha256 hex, 32 characters>`, and an
 Ed25519 signature over those JSON bytes (`src/bt/canonical.py`). `docs/ARCHITECTURE.md` in bt says
-each network signs its own encoding. No byte-for-byte vector can be shared between the two
+each side signs its own encoding. No byte-for-byte vector can be shared between the two
 encodings, so bt does not run these vectors and forcing it would only produce a second, different
 set. What the two have in common is the `did:key` of an Ed25519 key (bt `descriptor.did_key`,
 ledgerfield `records.did_key`, `nodeIdFor` in `web/lightnode.js`); a later version may pin it.
