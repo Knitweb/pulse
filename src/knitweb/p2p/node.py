@@ -215,6 +215,9 @@ class AsyncioP2PNode(BaseNode):
         self.witness_peers: list[PeerAddress] = []
         self.debit_witness = None
         self.claim_check = None
+        # The bootstrap allowance of a witness (a ``token.bootstrap.AllowanceCheck``): None, or
+        # closed, and no allowance is credited here (G9).
+        self.allowance_check = None
         self._claims: dict[str, Attestation] = {}        # issuance CID -> signed release claim
         self._answered: dict[str, set[str]] = {}         # subject -> witness peers that answered
         self._chase_task: "asyncio.Task | None" = None
@@ -1149,7 +1152,15 @@ class AsyncioP2PNode(BaseNode):
         return kept
 
     def _handle_issuance_claim(self, msg: dict) -> dict:
-        """As a witness: check a release claim, credit it in the view, persist, attest."""
+        """As a witness: check a release claim, credit it in the view, persist, attest.
+
+        The claim may also be an authority-signed ``bootstrap-issuance`` record
+        (:mod:`knitweb.token.bootstrap`), answered the same way.
+        """
+        raw = msg.get("claim")
+        if isinstance(raw, dict) and isinstance(raw.get("record"), dict) \
+                and raw["record"].get("kind") == "bootstrap-issuance":
+            return self._handle_allowance_claim(raw)
         if self.debit_witness is None or self.claim_check is None:
             return self._error("not-a-witness", "this node is not a witness of the web")
         from ..token.issuance import ClaimError, witness_claim  # deferred: token imports p2p
@@ -1169,6 +1180,50 @@ class AsyncioP2PNode(BaseNode):
             self._want_credits(_claim_parties(msg.get("claim")))
             return self._error("refused", str(exc))
         return self._witness_reply(credit)
+
+    def _handle_allowance_claim(self, raw: dict) -> dict:
+        """As a witness: check a bootstrap allowance, credit it in the view, persist, attest."""
+        if self.debit_witness is None:
+            return self._error("not-a-witness", "this node is not a witness of the web")
+        check = self.allowance_check
+        if check is None or check.closed_reason is not None:
+            return self._error("bad-claim", "the bootstrap allowance is closed on this node")
+        from ..token.bootstrap import AllowanceError, witness_allowance  # deferred: token imports p2p
+
+        try:
+            credit = witness_allowance(self.debit_witness, attestation_from_record(raw), check)
+        except (WireError, AllowanceError) as exc:
+            return self._error("bad-claim", str(exc))
+        except FinalityError as exc:   # an earlier record is missing, or the cap: not credited
+            return self._error("refused", str(exc))
+        return self._witness_reply(credit)
+
+    async def redeem_allowance(self, att: Attestation, check) -> bool:
+        """Credit a bootstrap allowance to this node's wallet; ``False`` if it was credited before.
+
+        Sends the authority-signed record (``issuance-claim``) to every witness peer, keeps the
+        ``issuance-credit`` each one returns, and credits the wallet once a quorum of the
+        witnesses did (:func:`knitweb.token.bootstrap.confirm_allowance`). ``check`` holds the
+        web's allowance rules. Raises :class:`~knitweb.ledger.finality.FinalityError` when no
+        quorum credited it (yet), and ``AllowanceError`` for a record that does not verify.
+        """
+        from ..token.bootstrap import confirm_allowance  # deferred: token imports p2p
+
+        if self.account is None:
+            raise P2PError("this node has no wallet to credit")
+        msg = {"kind": "issuance-claim", "claim": attestation_to_record(att)}
+        credits = []
+        for peer in self.witness_peers:
+            try:
+                reply = await self._roundtrip(peer, msg)
+                if reply.get("kind") == "witness-attestation":
+                    credits.append(attestation_from_record(reply.get("attestation")))
+            except (P2PError, WireError, OSError, asyncio.TimeoutError):
+                continue   # an unreachable or refusing witness: the quorum decides
+        credited = confirm_allowance(self.account, att, credits, check)
+        if credited:
+            self.save_state()
+        return credited
 
     def _handle_debit_request(self, msg: dict) -> dict:
         """As a witness: attest a received Knit's debit against the view, persist, attest."""

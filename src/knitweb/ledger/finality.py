@@ -22,6 +22,11 @@ attestations** of the sender's debit.
   quorum of those (:func:`count_issuance_confirmations`). The checks that come before the credit
   (the attestations, the owners, the mint rule) live above the ledger
   (:mod:`knitweb.token.issuance`).
+* **Bootstrap allowance.** A web with zero supply cannot mint from escrow. A witness also credits a
+  capped, authority-signed allowance (:meth:`DebitWitness.credit_bootstrap`), once per
+  ``(authority, nonce)`` and never beyond the cap, on its own supply line
+  (:attr:`DebitWitness.bootstrap_minted`). The checks that come before the credit (the authority,
+  its signature, the sunset epoch) live above the ledger (:mod:`knitweb.token.bootstrap`).
 
 The attestation is a signed ``knit-debit`` record in the same envelope shape as
 :class:`knitweb.fabric.attest.Attestation` (``record``, ``author_pub``, ``sig``; author field
@@ -230,6 +235,11 @@ class DebitWitness:
         # issuance record and the settlement Knit, as the caller passed them.
         self._sources: dict[str, dict] = {}
         self.minted = 0                                  # PLS-wei credited by issuance
+        # Bootstrap allowance (token.bootstrap): the credit signed for each record CID, the next
+        # nonce accepted per authority, and the PLS-wei credited so far (its own supply line).
+        self._bootstrapped: dict[str, DebitAttestation] = {}
+        self._bootstrap_next: dict[str, int] = {}
+        self.bootstrap_minted = 0
 
     def fund(self, pub: str, symbol: str, amount: int) -> None:
         """Credit ``pub`` in this witness's view (an allocation it accepts from elsewhere)."""
@@ -285,6 +295,57 @@ class DebitWitness:
             self._sources[issuance] = source
         return att
 
+    def credit_bootstrap(
+        self,
+        record_cid: str,
+        authority: str,
+        nonce: int,
+        to_pub: str,
+        amount: int,
+        cap: int,
+        symbol: str = "PLS",
+    ) -> DebitAttestation:
+        """Credit a bootstrap allowance to ``to_pub`` and sign the ``issuance-credit``.
+
+        Call it only for a record whose authority and signature were checked
+        (``token.bootstrap.verify_allowance``). The view takes each authority's records in order:
+        ``nonce`` must be the authority's next one, so every witness that saw the same records
+        holds the same prefix and applies the cap to the same running total. The credit is
+        refused when ``bootstrap_minted + amount`` would pass ``cap``, and when ``to_pub`` is a
+        frozen key. Crediting the same record again returns the same attestation. The credit is
+        new supply, counted in :attr:`bootstrap_minted` and not in :attr:`minted`.
+        """
+        previous = self._bootstrapped.get(record_cid)
+        if previous is not None:
+            if previous.record["to"] != to_pub or previous.record["amount"] != amount:
+                raise FinalityError("this allowance was credited with other terms")
+            return previous
+        if not _is_int(amount) or amount <= 0 or not _is_int(cap) or cap <= 0:
+            raise FinalityError("an allowance and its cap must be positive ints")
+        if not _is_int(nonce) or nonce < 0:
+            raise FinalityError("an allowance nonce is a non-negative int")
+        if to_pub in self.frozen:
+            raise FinalityError("the recipient's key is exposed: its PLS is burned")
+        expected = self._bootstrap_next.get(authority, 0)
+        if nonce < expected:
+            raise FinalityError("this authority nonce was already used")
+        if nonce > expected:
+            raise FinalityError(f"an earlier allowance of this authority is missing: "
+                                f"next nonce is {expected}")
+        if self.bootstrap_minted + amount > cap:
+            raise FinalityError("the allowance would pass the cap")
+        self.fund(to_pub, symbol, amount)
+        self.bootstrap_minted += amount
+        self._bootstrap_next[authority] = expected + 1
+        record = issuance_credit_record(record_cid, to_pub, amount, self.network, self.address)
+        att = DebitAttestation(record, self.pub, crypto.sign(self._signer, canonical.encode(record)))
+        self._bootstrapped[record_cid] = att
+        return att
+
+    def bootstrap_next(self, authority: str) -> int:
+        """The nonce this view takes next from ``authority``."""
+        return self._bootstrap_next.get(authority, 0)
+
     def issued(self, issuance: str) -> "tuple[DebitAttestation, dict | None] | None":
         """This witness's credit for ``issuance`` and the source kept with it, or ``None``."""
         att = self._issued.get(issuance)
@@ -324,7 +385,19 @@ class DebitWitness:
             "funded": self.funded,
             "frozen": sorted(self.frozen),
             **self._adopted_work(),
+            **self._bootstrap_record(),
         }
+
+    def _bootstrap_record(self) -> dict:
+        """The bootstrap allowance state, or nothing: the key is absent until a first allowance,
+        so a view of a web without one keeps its record bytes."""
+        if not self.bootstrap_minted and not self._bootstrap_next:
+            return {}
+        return {"bootstrap": {
+            "minted": self.bootstrap_minted,
+            "next": [[a, n] for a, n in sorted(self._bootstrap_next.items())],
+            "credits": [[cid, att.record, att.sig] for cid, att in self._bootstrapped.items()],
+        }}
 
     def _adopted_work(self) -> dict:
         """Issued work digests this view holds without a credit of its own (fast sync, #460).
@@ -373,9 +446,27 @@ class DebitWitness:
         if not isinstance(minted, int) or isinstance(minted, bool) or minted < 0:
             raise ValueError("minted must be a non-negative int")
         witness.minted = minted
+        boot = record.get("bootstrap") or {}
+        if not isinstance(boot, dict):
+            raise ValueError("bootstrap must be a map")
+        bootstrap_minted = boot.get("minted", 0)
+        if not _is_int(bootstrap_minted) or bootstrap_minted < 0:
+            raise ValueError("bootstrap minted must be a non-negative int")
+        witness.bootstrap_minted = bootstrap_minted
+        for authority, nonce in boot.get("next") or []:
+            if not isinstance(authority, str) or not _is_int(nonce) or nonce < 0:
+                raise ValueError("a bootstrap nonce is a non-negative int per authority")
+            witness._bootstrap_next[authority] = nonce
+        for cid, rec, sig in boot.get("credits") or []:
+            att = DebitAttestation(rec, witness.pub, sig)
+            if rec.get("kind") != ISSUANCE_CREDIT_KIND or rec.get("issuance") != cid \
+                    or not att.verify():
+                raise ValueError("a saved bootstrap credit does not verify")
+            witness._bootstrapped[cid] = att
         funded = record.get("funded", minted)   # before #439 only issuance was funded
-        if not isinstance(funded, int) or isinstance(funded, bool) or funded < minted:
-            raise ValueError("funded must be an int of at least minted")
+        if not isinstance(funded, int) or isinstance(funded, bool) \
+                or funded < minted + bootstrap_minted:
+            raise ValueError("funded must be an int of at least minted and bootstrap minted")
         witness.funded = funded
         frozen = record.get("frozen") or []
         if not all(isinstance(pub, str) for pub in frozen):
@@ -403,7 +494,12 @@ class DebitWitness:
             if balances or nonce:
                 items.append({"kind": "snap-account", "pub": pub, "balances": balances,
                               "nonce": nonce})
-        items.append({"kind": "snap-supply", "minted": self.minted, "funded": self.funded})
+        supply = {"kind": "snap-supply", "minted": self.minted, "funded": self.funded}
+        if self.bootstrap_minted:   # absent when zero: the item of a web without one is unchanged
+            supply["bootstrap_minted"] = self.bootstrap_minted
+        items.append(supply)
+        items += [{"kind": "snap-bootstrap", "authority": a, "next": n}
+                  for a, n in sorted(self._bootstrap_next.items())]
         items += [{"kind": "snap-frozen", "pub": pub} for pub in sorted(self.frozen)]
         items += [{"kind": "snap-issued", "digest": digest, "issuance": cid}
                   for digest, cid in sorted(self._issued_work.items())]
@@ -424,6 +520,7 @@ class DebitWitness:
         frozen: set[str] = set()
         work: dict[str, str] = {}
         supply = None
+        bootstrap_minted, bootstrap_next = 0, {}
         for item in items:
             kind = item.get("kind") if isinstance(item, dict) else None
             if kind == "snap-account":
@@ -436,6 +533,13 @@ class DebitWitness:
                     nonces[pub] = nonce
             elif kind == "snap-supply":
                 supply = (item.get("minted"), item.get("funded"))
+                bootstrap_minted = item.get("bootstrap_minted", 0)
+            elif kind == "snap-bootstrap":
+                authority, nxt = item.get("authority"), item.get("next")
+                if not isinstance(authority, str) or authority in bootstrap_next \
+                        or not _is_int(nxt) or nxt < 1:
+                    raise ValueError("malformed snapshot bootstrap nonce")
+                bootstrap_next[authority] = nxt
             elif kind == "snap-frozen" and isinstance(item.get("pub"), str):
                 frozen.add(item["pub"])
             elif kind == "snap-issued":
@@ -445,18 +549,21 @@ class DebitWitness:
                     raise ValueError("malformed snapshot issued work")
                 work[digest] = cid
         if supply is None or not all(_is_int(v) and v >= 0 for v in supply) \
-                or supply[1] < supply[0]:
+                or not _is_int(bootstrap_minted) or bootstrap_minted < 0 \
+                or supply[1] < supply[0] + bootstrap_minted:
             raise ValueError("malformed snapshot supply")
         ahead = any(nonces.get(from_pub, 0) <= nonce
                     for (from_pub, _network, nonce) in self._attested) \
             or any(work.get(digest) != cid for digest, cid in self._issued_work.items()) \
-            or any(pub not in frozen for pub in self.frozen)
+            or any(pub not in frozen for pub in self.frozen) \
+            or any(bootstrap_next.get(a, 0) < n for a, n in self._bootstrap_next.items())
         if ahead:
             return False
         if check_only:
             return True
         self._balances, self._nonces = balances, nonces
         self.frozen, self.minted, self.funded = frozen, supply[0], supply[1]
+        self.bootstrap_minted, self._bootstrap_next = bootstrap_minted, bootstrap_next
         self._issued_work = work
         return True
 
