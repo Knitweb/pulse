@@ -1,0 +1,58 @@
+# systemd unit TEMPLATE for one `pulse node` witness daemon on a public testnet (#400).
+#
+# Not installed by anything in this repository and not referenced by any CI job. Copy to
+# /etc/systemd/system/pulse-node.service, fill in the placeholders, and
+# `systemctl daemon-reload && systemctl enable --now pulse-node` only after the owner decisions
+# in testnet/LAUNCH_CHECKLIST.md are made. Every path, host and key below is a placeholder.
+#
+# This repository holds no real wallet or witness key. `/opt/pulse/wallets/node1.cbor` below is
+# a path the operator creates off-repo with `pulse wallet new`, never a file shipped here.
+#
+# Resource footprint: not measured in this repository (see testnet/deploy/docker-compose.example.yml
+# for the same note) — size MemoryMax/CPUQuota from a real devnet or testnet run, not from this
+# placeholder. pulse is CPU-only: no GPU code path exists in this engine, so CUDA_VISIBLE_DEVICES
+# is set empty to make that explicit rather than because one was considered. This project has no
+# documented nice/numactl convention; Nice=5 below is this template's own conservative default
+# (a background network daemon should not starve interactive work), not a project standard.
+# Drop IOSchedulingClass/Nice/numactl, or tune them, per the operator's own host policy.
+
+[Unit]
+Description=Knitweb pulse testnet node (TEMPLATE — placeholder host/keys, see testnet/LAUNCH_CHECKLIST.md)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pulse-testnet                       # placeholder: a dedicated, unprivileged service account
+WorkingDirectory=/opt/pulse              # placeholder: this repo's checkout
+Environment=PULSE_HOME=/opt/pulse/wallets/node1
+Environment=PULSE_WITNESSES=03a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1,03b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2,03c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3
+Environment=PULSE_WITNESS_QUORUM=3
+Environment=PULSE_CHECKPOINTS=on
+Environment=PULSE_CHECKPOINT_GENESIS_MS=0     # OWNER DECISION: the real shared genesis time
+Environment=PULSE_EPOCH_MS=60000
+Environment=PULSE_ATTESTER_BOND=1
+Environment=PULSE_BOND_EPOCHS=100
+Environment=PULSE_ALLOWANCE_CAP=0             # closed; OWNER DECISION before opening (#472)
+Environment=PULSE_WITNESS_PEERS=testnet-bootstrap-2.example:9100,testnet-bootstrap-3.example:9100
+Environment=PULSE_CHECKPOINT_PEERS=testnet-bootstrap-2.example:9100,testnet-bootstrap-3.example:9100
+Environment=CUDA_VISIBLE_DEVICES=
+ExecStart=/opt/pulse/.venv/bin/pulse node --wallet /opt/pulse/wallets/node1.cbor --listen 0.0.0.0:9100
+
+# Conservative, non-project-standard defaults — see the footprint note above.
+Nice=5
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
+# numactl is not used: nothing here calls for pinning to one NUMA node, and this project has no
+# existing numactl convention to reuse. A multi-socket host that wants pinning can wrap
+# ExecStart with `numactl --cpunodebind=0 --membind=0 ...` itself.
+
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/pulse/wallets
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

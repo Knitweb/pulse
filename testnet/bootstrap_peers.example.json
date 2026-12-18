@@ -1,0 +1,24 @@
+{
+  "_comment": "Placeholder bootstrap-peers file for a public testnet (part of #400). Every peer_id below is a well-formed but unowned public key, and every address is an RFC 2606 reserved hostname (*.example) — nobody can dial these, and this file alone cannot be used to join anything real. Validate with: python tools/check_bootstrap_peers.py --strict-placeholder testnet/bootstrap_peers.example.json. See testnet/README.md for how a client turns this into --witness / --witness-peer / --checkpoint-peer, and testnet/LAUNCH_CHECKLIST.md for the owner decision this file still needs before it can point at real nodes.",
+  "version": 1,
+  "network": 7,
+  "peers": [
+    {
+      "peer_id": "03a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "address": "testnet-bootstrap-1.example:9100",
+      "roles": ["witness", "checkpoint"],
+      "region": "EU"
+    },
+    {
+      "peer_id": "03b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+      "address": "testnet-bootstrap-2.example:9100",
+      "roles": ["witness", "checkpoint"],
+      "region": "NA"
+    },
+    {
+      "peer_id": "03c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+      "address": "tcp://testnet-bootstrap-3.example:9100",
+      "roles": ["witness", "checkpoint", "relay"]
+    }
+  ]
+}

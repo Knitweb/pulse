@@ -1,0 +1,68 @@
+# Docker Compose TEMPLATE for one `pulse node` witness daemon on a public testnet (#400).
+#
+# This file does not start anything by itself and is not referenced by any CI job or deploy
+# script in this repository. It is a starting point an operator copies, fills in, and runs by
+# hand once the owner decisions in testnet/LAUNCH_CHECKLIST.md are made. Every host, port and
+# key below is a placeholder (see testnet/bootstrap_peers.example.json, testnet/genesis.example.toml).
+#
+# This repository holds no real wallet, no real witness key and bakes none into any image.
+# `pulse wallet new --out /wallet/node1.cbor` (and the witness/allowance key handling of
+# docs/PLS_ECONOMICS.md §12) are the operator's own, off-repo, OUTSIDE this compose file.
+#
+# Resource footprint: not measured in this repository. `pulse node` is a single asyncio Python
+# process; nothing in this codebase or in tools/devnet/ (the local chaos harness) records RSS or
+# CPU numbers to reuse here. Size a real deployment from a local devnet run
+# (`python -m tools.devnet`, docs/DEVNET.md) or a short testnet soak before committing real
+# hardware, and update this file's `mem_limit`/`cpus` once a real number exists — the placeholders
+# below are intentionally conservative, not a performance claim.
+#
+# pulse is CPU-only: there is no GPU code path anywhere in this engine, so `CUDA_VISIBLE_DEVICES`
+# is set empty below to make that explicit, not because a GPU was ever considered.  This project
+# has no established `nice`/`numactl` convention yet (grepped: none exists); the `nice` wrapper
+# below is this template's own conservative choice (a long-running network daemon should not
+# starve interactive work on a shared box), not a documented project standard. Drop it, or set it
+# per operator policy.
+
+services:
+  pulse-node-1:
+    image: python:3.12-slim          # placeholder; build a real image from this repo's pyproject
+    container_name: testnet-node-1   # placeholder name
+    command:
+      - sh
+      - -c
+      - |
+        pip install --no-cache-dir -e /opt/pulse >/dev/null
+        exec nice -n 5 pulse node \
+          --wallet /wallet/node1.cbor \
+          --listen 0.0.0.0:9100
+          # every other setting below arrives as PULSE_* environment, not CLI flags, so one
+          # command line serves any node — only the wallet path and bind address differ per node
+    volumes:
+      - ../../:/opt/pulse:ro          # this repo checkout, read-only
+      - ./wallets/node1:/wallet       # OPERATOR-SUPPLIED: real wallet file, never in this repo
+    ports:
+      - "9100:9100"                  # placeholder host port; see LAUNCH_CHECKLIST.md for the real one
+    environment:
+      PULSE_HOME: /wallet
+      # --- shared by every node of this testnet (testnet/genesis.example.toml [node]) ---
+      PULSE_WITNESSES: "03a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1,03b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2,03c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
+      PULSE_WITNESS_QUORUM: "3"
+      PULSE_CHECKPOINTS: "on"
+      PULSE_CHECKPOINT_GENESIS_MS: "0"       # OWNER DECISION: the real shared genesis time
+      PULSE_EPOCH_MS: "60000"
+      PULSE_ATTESTER_BOND: "1"
+      PULSE_BOND_EPOCHS: "100"
+      PULSE_ALLOWANCE_CAP: "0"               # closed; OWNER DECISION before opening (#472)
+      # --- peers this node reaches out to (testnet/bootstrap_peers.example.json) ---
+      PULSE_WITNESS_PEERS: "testnet-bootstrap-2.example:9100,testnet-bootstrap-3.example:9100"
+      PULSE_CHECKPOINT_PEERS: "testnet-bootstrap-2.example:9100,testnet-bootstrap-3.example:9100"
+      # --- explicit no-GPU marker; pulse has no GPU code path ---
+      CUDA_VISIBLE_DEVICES: ""
+    restart: unless-stopped
+    mem_limit: 512m    # PLACEHOLDER — not a measured figure, see the footprint note above
+    cpus: 1.0           # PLACEHOLDER — one core; `pulse node` is single-process asyncio
+
+# A real testnet runs this service, under a different wallet/listen/PULSE_WITNESS_PEERS, once per
+# witness (see testnet/LAUNCH_CHECKLIST.md for the real witness count and hosts). This file
+# defines only one to keep the template short; duplicate the service block per node, as
+# `tools/devnet/` does programmatically for local development (docs/DEVNET.md).

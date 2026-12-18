@@ -1,0 +1,129 @@
+# Public testnet genesis template (part of #400: "Public testnet with an explorer").
+#
+# This file is NOT a genesis the daemon reads. `pulse node` has no genesis-file format: its
+# config is `pulse node` CLI flags / PULSE_* environment variables (see `src/knitweb/app/cli.py`,
+# `NodeConfig`). This TOML exists so an operator can see, review and diff every field a testnet
+# genesis needs in one place, before turning it into the real per-node invocations
+# (testnet/README.md shows how). `tests/test_testnet_genesis_template.py` feeds the `[node]`
+# table below into the real `NodeConfig` the daemon builds, so this file cannot silently drift
+# from the daemon's actual schema.
+#
+# EVERY VALUE BELOW IS A PLACEHOLDER. No key here is a real witness, no peer is live, and the
+# bootstrap allowance is closed (cap = 0). Nothing in this file causes a deployment. See
+# testnet/LAUNCH_CHECKLIST.md for the owner decisions a real genesis needs before launch.
+
+[wallet]
+# `pulse wallet new --network N` / `pulse identity create --network N`. Every node, wallet and
+# witness of one testnet must use the same network id — it is part of what makes a transfer or
+# an attestation valid "for this web" (docs/FINALITY.md: "network is the web id of Knit").
+# OWNER DECISION: pick a real id, distinct from any other Knitweb web this owner runs.
+network = 7
+
+[node]
+# Every key below is a `pulse node` flag, spelled as its CLI name (see `--help` and
+# docs/FINALITY.md's flag tables). The join docs (testnet/README.md) show the matching
+# `--flag value` / `PULSE_*` form for each line.
+
+# `--listen HOST:PORT`. The bind address of this node's own daemon; every node in the testnet
+# picks its own. 0.0.0.0 here is a placeholder, not a recommendation — see
+# testnet/LAUNCH_CHECKLIST.md for the real host/port per node.
+listen = "0.0.0.0:9100"
+
+# `--witness KEY` (repeatable), `PULSE_WITNESSES`. The trusted witness set: compressed
+# secp256k1 public keys (lowercase hex, 33 bytes). These three are placeholders — correctly
+# shaped hex so this file parses, but not points anyone holds a private key for. A copy of this
+# file that is never edited can mint or finalise nothing, because nobody can sign for these keys.
+# OWNER DECISION: the real initial validator (witness) set, see testnet/LAUNCH_CHECKLIST.md.
+witness = [
+  "03a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", # placeholder witness 1 ("n1")
+  "03b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2", # placeholder witness 2 ("n2")
+  "03c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3", # placeholder witness 3 ("n3")
+]
+
+# `--witness-quorum N`, `PULSE_WITNESS_QUORUM`. Confirmations a received credit needs. Default is
+# floor(2n/3)+1 of the witness set above; spelled out here (n=3 -> 3) so operators see the number,
+# not just the formula. n=3 tolerates zero byzantine witnesses — a real testnet wants a larger
+# witness set before it tolerates any (docs/FINALITY.md "Safety": `2q - n > n/3` witnesses must be
+# corrupt before two finalised checkpoints can conflict).
+witness_quorum = 3
+
+# `--checkpoints`, `PULSE_CHECKPOINTS`. Runs the finality gadget over the witness set above. A
+# testnet needs this ON from the first epoch: witnessed issuance (#410, docs/FINALITY.md
+# "Witnessed issuance and one witness set per PLS web") and attester bonds (#439, lock/burn
+# #436/#442) both need checkpoints to exist at all — without them a bond is never released and
+# an issuance claim never reaches a witness quorum. This is not optional for a testnet.
+checkpoints = true
+
+# `--checkpoint-genesis-ms MS`, `PULSE_CHECKPOINT_GENESIS_MS`. Genesis time in ms, shared by every
+# daemon of this web (the epoch of any time is `(now_ms - genesis_ms) // epoch_ms`, computed the
+# same way everywhere, docs/FINALITY.md "Shared genesis and epochs"). 0 here is a placeholder: it
+# is NOT "now" and NOT a real genesis moment.
+# OWNER DECISION: the real shared genesis timestamp, fixed once and hard-coded identically into
+# every node's config before the first node starts (testnet/LAUNCH_CHECKLIST.md).
+checkpoint_genesis_ms = 0
+
+# `--epoch-ms MS`, `PULSE_EPOCH_MS`. Checkpoint epoch length. 60000 (one minute) matches the
+# daemon's own documented default. The local devnet harness (tools/devnet/devnet.toml) uses 1000
+# for fast local iteration; a public testnet should use something close to the daemon default,
+# not the devnet value.
+epoch_ms = 60000
+
+# --- Witnessed issuance / attester bonds (#410, #439; lock & burn #436/#442) ---------------
+
+# `--attester-bond N`, `PULSE_ATTESTER_BOND`. Least PLS-wei an attester must hold locked for its
+# work attestations to count under witnessed issuance. 1 is the daemon's own default (a minimal,
+# non-zero floor), kept here rather than invented.
+attester_bond = 1
+
+# `--bond-epochs E`, `PULSE_BOND_EPOCHS`. Checkpoint epochs one bond runs (minimum enforced by the
+# daemon is BOND_MARGIN + 2). 100 is the daemon's own default.
+bond_epochs = 100
+
+# `--dynamic-bond-epoch N` / `--bond-param NAME=VALUE` (KIP-0004, docs/kip/KIP-0004-dynamic-attester-bond.md,
+# the R4 bond) let the required bond and lock duration follow demand and use instead of the two
+# static constants above. Left OFF (commented out) here: turning it on, and choosing its
+# constants (c_num, c_den, floor, cap, lock_min, lock_max, ...), is an owner decision for this
+# testnet, not a default this template should set. See testnet/LAUNCH_CHECKLIST.md.
+# dynamic_bond_epoch = 0
+# bond_param = ["floor=1", "cap=1000000"]
+
+# --- Bootstrap allowance (G9, #410/#472, docs/PLS_ECONOMICS.md §12) -----------------------------
+# A PLS web that starts at zero supply can never mint on its own (every reward is a fraction of an
+# escrow, and escrow needs PLS to begin with). The bootstrap allowance is the one way to seed a
+# web without a dev-only genesis balance: a configured trusted authority signs capped, sunsetting
+# issuance records OFF-REPO, with the owner's root key. This repository holds no key, no amount
+# and no recipient, and this template keeps the allowance CLOSED (cap = 0): the three commented
+# lines below are documentation of the shape, not something to uncomment without reading
+# docs/PLS_ECONOMICS.md §12 and testnet/LAUNCH_CHECKLIST.md first.
+
+# `--allowance-cap N`, `PULSE_ALLOWANCE_CAP`. 0 = closed (this template's default). Every witness
+# of the web must set the SAME cap, or a witness with a different cap refuses records the others
+# credit (docs/PLS_ECONOMICS.md §12).
+allowance_cap = 0
+
+# `--allowance-sunset-epoch E`, `PULSE_ALLOWANCE_SUNSET_EPOCH`. Required once allowance_cap > 0;
+# must be UNSET while allowance_cap = 0 (the daemon's own NodeConfig rejects a sunset epoch or an
+# authority list without a cap). OWNER DECISION, from demand and use, not a calendar date.
+# allowance_sunset_epoch = 500000
+
+# `--allowance-authority DID` (repeatable), `PULSE_ALLOWANCE_AUTHORITIES` (else
+# `VANK_TRUSTED_AUTHORITIES`). The owner's root DID, and no other unless the owner adds one. The
+# placeholder below is deliberately NOT valid base58 (it fails `parse_authority`) so a copy of
+# this file that is used as-is fails closed instead of silently trusting a fake key.
+# allowance_authority = ["did:key:z6Mk_REPLACE_WITH_OWNER_ROOT_DID"]
+
+# --- Activation-epoch policy (KIP-0002, docs/kip/KIP-0002-low-s-signature-activation.md, #473) --
+# `--activation FEATURE=EPOCH` (repeatable), `PULSE_ACTIVATION`, and `--released-ms`,
+# `PULSE_RELEASED_MS`, landed in #473 (merged). At its epoch `protocol_v2` turns on two rules
+# together: low-s required at ingest, and mandatory witnessed issuance. It needs `checkpoints`
+# (on, above) and `released_ms` set, with the epoch at least one week of epochs after
+# `released_ms` (`core.activation.MIN_MARGIN_MS`; `Activation.problems` refuses anything closer).
+# Left UNSET here on purpose: *when* to flip `protocol_v2` on for this testnet, and the matching
+# `released_ms`, are owner decisions (testnet/LAUNCH_CHECKLIST.md), not something a template
+# should default to "on". Example shape, not a recommendation:
+# activation = ["protocol_v2=10080"]   # epoch E; with epoch_ms=60000 above, 10080 epochs = 1 week (the minimum margin)
+# released_ms = 0                      # OWNER DECISION: the release time this activation table is measured against
+
+# --- Not in this template -----------------------------------------------------------------------
+# - A bind address, a region, a relay list and witness peers per node: those differ per node and
+#   belong in each node's own invocation (testnet/README.md), not in one shared genesis template.
