@@ -1,0 +1,955 @@
+openapi: 3.1.0
+info:
+  title: Pulse node interfaces
+  version: 1.0.0
+  summary: The relay, the app gateway and the daemon wire protocol, as they exist in the code today.
+  description: |
+    Version 1 of the node interfaces. **v1 changes only additively** (see `docs/API.md`): a new
+    endpoint, a new optional request field, a new response field or a new wire `kind` is a minor
+    version (`1.1.0`); removing, renaming, retyping or newly requiring anything is a `v2` document.
+
+    Three interfaces are described, and each one is derived from the code, not designed:
+
+    * **Relay** (`/api/relay/...`): a store-and-forward mailbox over HTTP/JSON. The reference
+      implementation is `deploy/5mart/api/relay/` (PHP); the normative client is
+      `src/knitweb/p2p/relay.py` and `holepunch.py`. Two other servers exist and are listed per
+      operation under `x-implementations`.
+    * **App gateway** (`/`, `/balance`, ...): the HTTP/JSON handlers of `knitweb.gateway.serve`.
+      `pulse node` does not start it.
+    * **Daemon wire protocol**: `pulse node` is not an HTTP server. It speaks length-prefixed
+      canonical CBOR over TCP, or the same frames through the relay, and routes on the `kind`
+      field of a request map. OpenAPI has no native form for that, so the wire kinds are schemas
+      (`WireRequest`, `WireResponse`) with a `kind` discriminator, and the root extension
+      `x-pulse-wire` lists them with their framing. They are not HTTP paths.
+
+    Not in v1, because there is no served endpoint for it yet: a `finality-proof` request
+    (`docs/LIGHT_CLIENT.md`, #455) and query receipts (`docs/PLS_ECONOMICS.md` section 11, #457).
+    Both are library-only today. Checkpoint traffic is covered: `checkpoint-sync`, `claim-request`,
+    `slashing-evidence`, and checkpoint votes, which travel inside an `attestation` request.
+
+    CORS: the PHP relay answers `OPTIONS` with `204` and sends
+    `Access-Control-Allow-Origin: *`; preflight is not listed per path.
+  license:
+    name: See LICENSE in the repository
+    url: https://github.com/Knitweb/pulse/blob/main/LICENSE
+servers:
+  - url: https://5mart.ml
+    description: The public relay host. Relay paths only.
+  - url: http://127.0.0.1:8080
+    description: The app gateway, when a host process starts `knitweb.gateway.serve`. Gateway paths only.
+tags:
+  - name: relay
+    description: Mailbox relay and hole-punch rendezvous.
+  - name: status
+    description: Relay liveness and status snapshot.
+  - name: gateway
+    description: App gateway over HTTP/JSON.
+
+paths:
+  /api/relay/send:
+    post:
+      tags: [relay]
+      operationId: relaySend
+      summary: Deposit one opaque frame into a named mailbox
+      description: |
+        The frame is `write_frame_bytes(map)` (see `x-pulse-wire`), base64-wrapped. The relay never
+        decodes it. Sends are rate-limited per source IP (default 120 per minute) and each mailbox
+        and the relay as a whole have byte budgets; a refusal is an explicit `429`.
+      servers: [{url: "https://5mart.ml"}]
+      x-implementations:
+        - {file: deploy/5mart/api/relay/send.php, role: reference}
+        - {file: tools/devnet/relay.py, role: devnet}
+        - {file: scripts/relay_server.py, role: self-hosted, conforms: false,
+           deviation: "ignores rid and from; the reply carries queued; a full mailbox is 503, not 429"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/RelaySendRequest"}
+      responses:
+        "200": {description: "Queued", content: {application/json: {schema: {$ref: "#/components/schemas/RelayOk"}}}}
+        "400": {description: "Bad mailbox name or a frame that is not valid base64 or is too large", content: {application/json: {schema: {$ref: "#/components/schemas/RelayError"}}}}
+        "413": {description: "Request body too large", content: {application/json: {schema: {$ref: "#/components/schemas/RelayError"}}}}
+        "429": {description: "Rate limited, or the mailbox or the relay is full", content: {application/json: {schema: {$ref: "#/components/schemas/RelayError"}}}}
+        "500": {description: "Store error", content: {application/json: {schema: {$ref: "#/components/schemas/RelayError"}}}}
+  /api/relay/fetch:
+    post:
+      tags: [relay]
+      operationId: relayFetch
+      summary: Drain the queued frames of a mailbox (bounded long-poll)
+      description: |
+        Returns at once when frames are queued. Otherwise it waits up to `wait` seconds, capped by
+        the server (8 s on the PHP relay), and returns an empty list. Draining removes the frames.
+        The client (`RelayTransport`) reads `messages`; a server that answers with another shape is
+        not a conforming relay (see the deviation below).
+      servers: [{url: "https://5mart.ml"}]
+      x-implementations:
+        - {file: deploy/5mart/api/relay/fetch.php, role: reference}
+        - {file: tools/devnet/relay.py, role: devnet}
+        - {file: scripts/relay_server.py, role: self-hosted, conforms: false,
+           deviation: "replies {ok, frames: [base64]} instead of {messages: [{rid, frame}]}, and ignores wait (fixed 20 s)"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/RelayFetchRequest"}
+      responses:
+        "200": {description: "The drained frames, possibly none", content: {application/json: {schema: {$ref: "#/components/schemas/RelayFetchReply"}}}}
+        "400": {description: "Bad mailbox name", content: {application/json: {schema: {$ref: "#/components/schemas/RelayFetchReply"}}}}
+  /api/relay/punch:
+    post:
+      tags: [relay]
+      operationId: relayPunch
+      summary: Hole-punch rendezvous (whoami, register, resolve, unregister)
+      description: |
+        One endpoint, the action in the body. The host is always the address the server observed;
+        the port is what the listener declares. An entry can only be replaced or removed from the
+        address that registered it, and expires after 300 s.
+      servers: [{url: "https://5mart.ml"}]
+      x-implementations:
+        - {file: deploy/5mart/api/relay/punch.php, role: reference}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/PunchRequest"}
+      responses:
+        "200": {description: "Done", content: {application/json: {schema: {$ref: "#/components/schemas/PunchReply"}}}}
+        "400": {description: "Unknown action, bad punch_id or bad port", content: {application/json: {schema: {$ref: "#/components/schemas/RelayError"}}}}
+        "409": {description: "The punch_id is registered from another address", content: {application/json: {schema: {$ref: "#/components/schemas/RelayError"}}}}
+        "429": {description: "The rendezvous is full", content: {application/json: {schema: {$ref: "#/components/schemas/RelayError"}}}}
+        "500": {description: "Store error", content: {application/json: {schema: {$ref: "#/components/schemas/RelayError"}}}}
+  /api/relay/health:
+    get:
+      tags: [status]
+      operationId: relayHealth
+      summary: Liveness beat of the relay host
+      description: |
+        On the PHP relay this is `heartbeat.php`: it rolls the host head and warms the peer-status
+        cache, so an operator calls it from a cron job. The self-hosted server answers with
+        another shape (`{status, metrics}`).
+      servers: [{url: "https://5mart.ml"}]
+      x-implementations:
+        - {file: deploy/5mart/api/relay/heartbeat.php, role: reference}
+        - {file: scripts/relay_server.py, role: self-hosted, conforms: false,
+           deviation: "replies {status: ok, metrics: {...}} instead of {ok, host, head}"}
+      responses:
+        "200": {description: "The host is alive", content: {application/json: {schema: {$ref: "#/components/schemas/RelayHealth"}}}}
+  /api/relay/status.php:
+    get:
+      tags: [status]
+      operationId: relayStatus
+      summary: Status snapshot of the relay host and of its federated peer
+      description: |
+        Read by `api/relay/monitor.html` and by the peer host. There is no extensionless rewrite for
+        this one, so the path keeps its `.php` suffix.
+      servers: [{url: "https://5mart.ml"}]
+      x-implementations:
+        - {file: deploy/5mart/api/relay/status.php, role: reference}
+      responses:
+        "200": {description: "The snapshot", content: {application/json: {schema: {$ref: "#/components/schemas/RelayStatus"}}}}
+
+  /:
+    get:
+      tags: [gateway, status]
+      operationId: gatewayHealth
+      summary: Gateway health (always open, even with a token set)
+      servers: [{url: "http://127.0.0.1:8080"}]
+      x-implementations:
+        - {file: src/knitweb/gateway.py, role: reference}
+      responses:
+        "200": {description: "Alive", content: {application/json: {schema: {$ref: "#/components/schemas/GatewayHealth"}}}}
+  /balance:
+    get:
+      tags: [gateway]
+      operationId: gatewayBalance
+      summary: An actor's address and PLS balance
+      servers: [{url: "http://127.0.0.1:8080"}]
+      security: [{bearer: []}, {authToken: []}, {}]
+      x-implementations:
+        - {file: src/knitweb/gateway.py, role: reference}
+      parameters:
+        - {name: id, in: query, required: false, schema: {type: string}, description: "The external actor id. The server answers for the empty id when it is missing."}
+      responses:
+        "200": {description: "The actor", content: {application/json: {schema: {$ref: "#/components/schemas/GatewayActor"}}}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+  /web:
+    get:
+      tags: [gateway]
+      operationId: gatewayWeb
+      summary: State of the web held by the gateway (newest 50 records)
+      servers: [{url: "http://127.0.0.1:8080"}]
+      security: [{bearer: []}, {authToken: []}, {}]
+      x-implementations:
+        - {file: src/knitweb/gateway.py, role: reference}
+      responses:
+        "200": {description: "The state", content: {application/json: {schema: {$ref: "#/components/schemas/GatewayWebState"}}}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+  /provenance:
+    get:
+      tags: [gateway]
+      operationId: gatewayProvenance
+      summary: Anchor the current web and return the anchor reference
+      servers: [{url: "http://127.0.0.1:8080"}]
+      security: [{bearer: []}, {authToken: []}, {}]
+      x-implementations:
+        - {file: src/knitweb/gateway.py, role: reference}
+      responses:
+        "200": {description: "The anchor", content: {application/json: {schema: {$ref: "#/components/schemas/GatewayAnchor"}}}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+  /actor:
+    post:
+      tags: [gateway]
+      operationId: gatewayActor
+      summary: Create or fetch an actor
+      servers: [{url: "http://127.0.0.1:8080"}]
+      security: [{bearer: []}, {authToken: []}, {}]
+      x-implementations:
+        - {file: src/knitweb/gateway.py, role: reference}
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [id], properties: {id: {type: string}}}}}}
+      responses:
+        "200": {description: "The actor", content: {application/json: {schema: {$ref: "#/components/schemas/GatewayActor"}}}}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+  /transfer:
+    post:
+      tags: [gateway]
+      operationId: gatewayTransfer
+      summary: Move PLS between two actors as one Knit
+      servers: [{url: "http://127.0.0.1:8080"}]
+      security: [{bearer: []}, {authToken: []}, {}]
+      x-implementations:
+        - {file: src/knitweb/gateway.py, role: reference}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [from, to, amount]
+              properties:
+                from: {type: string}
+                to: {type: string}
+                amount: {type: integer, description: "PLS-wei"}
+      responses:
+        "200": {description: "The Knit and the new balances", content: {application/json: {schema: {$ref: "#/components/schemas/GatewayTransfer"}}}}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+  /attest:
+    post:
+      tags: [gateway]
+      operationId: gatewayAttest
+      summary: Weave an application record into the web
+      servers: [{url: "http://127.0.0.1:8080"}]
+      security: [{bearer: []}, {authToken: []}, {}]
+      x-implementations:
+        - {file: src/knitweb/gateway.py, role: reference}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [by, record]
+              properties:
+                by: {type: string, description: The author actor id}
+                record: {type: object, additionalProperties: true}
+      responses:
+        "200": {description: "The CID of the record and the new size", content: {application/json: {schema: {$ref: "#/components/schemas/GatewayWeaveResult"}}}}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+  /link:
+    post:
+      tags: [gateway]
+      operationId: gatewayLink
+      summary: Add a typed, weighted edge between two terms
+      servers: [{url: "http://127.0.0.1:8080"}]
+      security: [{bearer: []}, {authToken: []}, {}]
+      x-implementations:
+        - {file: src/knitweb/gateway.py, role: reference}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [subject, object]
+              properties:
+                subject: {type: string}
+                object: {type: string}
+                relation: {type: string, default: links}
+                weight: {type: integer, default: 1}
+      responses:
+        "200": {description: "The edge CID and the new size", content: {application/json: {schema: {$ref: "#/components/schemas/GatewayLinkResult"}}}}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+  /validate:
+    post:
+      tags: [gateway]
+      operationId: gatewayValidate
+      summary: Settle peer verdicts with the k-of-n quorum
+      servers: [{url: "http://127.0.0.1:8080"}]
+      security: [{bearer: []}, {authToken: []}, {}]
+      x-implementations:
+        - {file: src/knitweb/gateway.py, role: reference}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [verdicts]
+              properties:
+                verdicts: {type: array, items: {type: string}}
+      responses:
+        "200": {description: "The quorum outcome", content: {application/json: {schema: {$ref: "#/components/schemas/GatewayQuorum"}}}}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+  /interpret:
+    post:
+      tags: [gateway]
+      operationId: gatewayInterpret
+      summary: Read-only delegation to an external Lens (docs/LENS_INTERPRET_ENDPOINT.md)
+      servers: [{url: "http://127.0.0.1:8080"}]
+      security: [{bearer: []}, {authToken: []}, {}]
+      x-implementations:
+        - {file: src/knitweb/gateway.py, role: reference}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [query]
+              properties:
+                query: {type: string}
+                params: {type: object, additionalProperties: true}
+      responses:
+        "200": {description: "The Lens answered", content: {application/json: {schema: {$ref: "#/components/schemas/GatewayInterpret"}}}}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "501": {description: "No Lens is installed", content: {application/json: {schema: {$ref: "#/components/schemas/GatewayInterpret"}}}}
+        "502": {description: "The Lens raised an error", content: {application/json: {schema: {$ref: "#/components/schemas/GatewayInterpret"}}}}
+
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: Gateway token, when one is set. `X-Auth-Token` carries the same value.
+    authToken:
+      type: apiKey
+      in: header
+      name: X-Auth-Token
+  responses:
+    Unauthorized:
+      description: A token is set and the request does not carry it
+      content: {application/json: {schema: {$ref: "#/components/schemas/GatewayError"}}}
+    BadRequest:
+      description: A missing field, or a value of the wrong type
+      content: {application/json: {schema: {$ref: "#/components/schemas/GatewayError"}}}
+  schemas:
+    # ---- relay -----------------------------------------------------------
+    MailboxName:
+      type: string
+      pattern: '^[A-Za-z0-9._:\-]{1,128}$'
+    RelaySendRequest:
+      type: object
+      required: [mailbox, frame]
+      properties:
+        mailbox: {$ref: "#/components/schemas/MailboxName"}
+        rid: {type: integer, default: 0, description: "Request id the reply echoes. The wire layer, not the relay, uses it."}
+        frame: {type: string, contentEncoding: base64, description: "write_frame_bytes(map), at most 8 MiB before base64."}
+        from: {$ref: "#/components/schemas/MailboxName", description: "Optional sender mailbox, used for the relay node counters."}
+    RelayFetchRequest:
+      type: object
+      required: [mailbox]
+      properties:
+        mailbox: {$ref: "#/components/schemas/MailboxName"}
+        wait: {type: integer, minimum: 0, description: Seconds to wait when the mailbox is empty. The client sends 20; the PHP relay caps it at 8.}
+    RelayFetchReply:
+      type: object
+      required: [messages]
+      properties:
+        messages:
+          type: array
+          items:
+            type: object
+            required: [rid, frame]
+            properties:
+              rid: {type: integer}
+              frame: {type: string, contentEncoding: base64}
+        error: {type: string}
+    RelayOk:
+      type: object
+      required: [ok]
+      properties:
+        ok: {const: true}
+    RelayError:
+      type: object
+      required: [ok, error]
+      properties:
+        ok: {const: false}
+        error: {type: string}
+    PunchRequest:
+      type: object
+      required: [action]
+      properties:
+        action: {enum: [whoami, register, resolve, unregister]}
+        punch_id: {$ref: "#/components/schemas/MailboxName"}
+        port: {type: integer, minimum: 1, maximum: 65535, description: Only for register.}
+    PunchReply:
+      type: object
+      required: [ok]
+      properties:
+        ok: {const: true}
+        host: {type: string, description: whoami. The address the server observed.}
+        port: {type: integer, description: whoami. The source port the server observed.}
+        endpoint:
+          description: resolve. The registered endpoint, or null.
+          oneOf:
+            - type: "null"
+            - type: object
+              required: [host, port]
+              properties:
+                host: {type: string}
+                port: {type: integer}
+    RelayHealth:
+      type: object
+      properties:
+        ok: {type: boolean}
+        host: {type: string}
+        head: {type: string, description: "Rolling head of the host node, 16 hex characters."}
+    RelayStatus:
+      type: object
+      required: [host, now, ok, nodes, node_count, mailboxes, frames_total, queue_bytes, limits, peer]
+      properties:
+        host: {type: string}
+        now: {type: integer, description: Unix time in seconds.}
+        ok: {type: boolean}
+        nodes: {type: array, items: {$ref: "#/components/schemas/RelayNode"}}
+        node_count: {type: integer}
+        mailboxes: {type: integer}
+        frames_total: {type: integer}
+        queue_bytes: {type: integer}
+        limits:
+          type: object
+          properties:
+            max_frame_bytes: {type: integer}
+            max_queue: {type: integer}
+            frame_ttl_s: {type: integer}
+            mb_max_bytes: {type: integer}
+            total_max_bytes: {type: integer}
+            max_wait_s: {type: integer}
+            send_per_min: {type: integer}
+        peer_url: {type: [string, "null"]}
+        peer:
+          type: object
+          required: [reachable]
+          properties:
+            reachable: {type: boolean}
+            stale: {type: boolean}
+            host: {type: string}
+            node_count: {type: integer}
+            frames_total: {type: integer}
+            nodes: {type: array, items: {$ref: "#/components/schemas/RelayNode"}}
+    RelayNode:
+      type: object
+      properties:
+        id: {type: string}
+        host: {type: string}
+        kind: {type: string}
+        first_seen: {type: integer}
+        last_seen: {type: integer}
+        age: {type: [integer, "null"]}
+        frames_in: {type: integer}
+        frames_out: {type: integer}
+        polls: {type: integer}
+        head: {type: [string, "null"]}
+    # ---- gateway ---------------------------------------------------------
+    GatewayError:
+      type: object
+      required: [error]
+      properties:
+        error: {type: string}
+    GatewayHealth:
+      type: object
+      required: [ok, app]
+      properties:
+        ok: {const: true}
+        app: {type: string}
+    GatewayActor:
+      type: object
+      required: [id, address, pulses]
+      properties:
+        id: {type: string}
+        address: {type: string}
+        pulses: {type: integer}
+    GatewayTransfer:
+      type: object
+      required: [knit, from, to]
+      properties:
+        knit: {type: string, description: Knit id.}
+        from: {type: integer, description: The sender balance after the Knit.}
+        to: {type: integer, description: The receiver balance after the Knit.}
+    GatewayWeaveResult:
+      type: object
+      required: [cid, nodes, edges]
+      properties:
+        cid: {type: string}
+        nodes: {type: integer}
+        edges: {type: integer}
+    GatewayLinkResult:
+      type: object
+      required: [edge, nodes, edges]
+      properties:
+        edge: {type: string}
+        nodes: {type: integer}
+        edges: {type: integer}
+    GatewayQuorum:
+      type: object
+      required: [outcome, confirms, mismatches, released, threshold]
+      properties:
+        outcome: {type: string}
+        confirms: {type: integer}
+        mismatches: {type: integer}
+        released: {type: integer}
+        threshold: {type: integer}
+    GatewayWebState:
+      type: object
+      required: [nodes, edges, state_root, records]
+      properties:
+        nodes: {type: integer}
+        edges: {type: integer}
+        state_root: {type: string}
+        records: {type: array, items: {type: object, additionalProperties: true}}
+    GatewayAnchor:
+      type: object
+      required: [ual, verified, nodes, edges]
+      properties:
+        ual: {type: [string, "null"]}
+        state_root: {type: string}
+        verified: {type: boolean}
+        nodes: {type: integer}
+        edges: {type: integer}
+    GatewayInterpret:
+      type: object
+      required: [ok, lens, query]
+      properties:
+        ok: {type: boolean}
+        lens: {type: boolean}
+        query: {type: string}
+        reason: {enum: [no-interpreter-installed, interpreter-error]}
+        result: {description: "Whatever the Lens returned, verbatim."}
+        nodes: {type: integer}
+        edges: {type: integer}
+
+    # ---- daemon wire protocol (not HTTP) -----------------------------------
+    WireEnvelope:
+      description: |
+        Transport keys that may ride on a request or reply and are stripped before any signed or
+        business logic: `_relay_rid`, `_relay_reply_to`, `_relay_peer`, `_relay_id_proof`,
+        `_relay_id_session`. The whole `_relay_` prefix is reserved.
+      type: object
+      properties:
+        _relay_rid: {type: integer}
+        _relay_reply_to: {type: string}
+        _relay_peer: {type: string}
+        _relay_id_proof: {type: object, additionalProperties: true}
+        _relay_id_session: {type: string}
+    WireRequest:
+      description: A request map. The `kind` field selects the handler of `AsyncioP2PNode._route`.
+      oneOf:
+        - {$ref: "#/components/schemas/FeedRequest"}
+        - {$ref: "#/components/schemas/KnitProposal"}
+        - {$ref: "#/components/schemas/KnitFinalize"}
+        - {$ref: "#/components/schemas/IssuanceClaim"}
+        - {$ref: "#/components/schemas/DebitRequest"}
+        - {$ref: "#/components/schemas/LockRequest"}
+        - {$ref: "#/components/schemas/ReleaseRequest"}
+        - {$ref: "#/components/schemas/KeyExposure"}
+        - {$ref: "#/components/schemas/EquivocationReportRequest"}
+        - {$ref: "#/components/schemas/AttestationRequest"}
+        - {$ref: "#/components/schemas/SlashingEvidenceRequest"}
+        - {$ref: "#/components/schemas/RecordStateRequest"}
+        - {$ref: "#/components/schemas/CheckpointSync"}
+        - {$ref: "#/components/schemas/ClaimRequest"}
+        - {$ref: "#/components/schemas/PeerExchange"}
+      discriminator:
+        propertyName: kind
+        mapping:
+          feed-request: "#/components/schemas/FeedRequest"
+          knit-proposal: "#/components/schemas/KnitProposal"
+          knit-finalize: "#/components/schemas/KnitFinalize"
+          issuance-claim: "#/components/schemas/IssuanceClaim"
+          debit-request: "#/components/schemas/DebitRequest"
+          lock-request: "#/components/schemas/LockRequest"
+          release-request: "#/components/schemas/ReleaseRequest"
+          key-exposure: "#/components/schemas/KeyExposure"
+          equivocation-report: "#/components/schemas/EquivocationReportRequest"
+          attestation: "#/components/schemas/AttestationRequest"
+          slashing-evidence: "#/components/schemas/SlashingEvidenceRequest"
+          record-state: "#/components/schemas/RecordStateRequest"
+          checkpoint-sync: "#/components/schemas/CheckpointSync"
+          claim-request: "#/components/schemas/ClaimRequest"
+          peer-exchange: "#/components/schemas/PeerExchange"
+    WireResponse:
+      description: A reply map. An unknown or refused request gets `error`.
+      oneOf:
+        - {$ref: "#/components/schemas/FeedData"}
+        - {$ref: "#/components/schemas/KnitAccepted"}
+        - {$ref: "#/components/schemas/KnitFinalized"}
+        - {$ref: "#/components/schemas/WitnessAttestation"}
+        - {$ref: "#/components/schemas/ExposureAck"}
+        - {$ref: "#/components/schemas/EquivocationAck"}
+        - {$ref: "#/components/schemas/AttestationAck"}
+        - {$ref: "#/components/schemas/SlashingAck"}
+        - {$ref: "#/components/schemas/RecordStateReply"}
+        - {$ref: "#/components/schemas/CheckpointChain"}
+        - {$ref: "#/components/schemas/ClaimList"}
+        - {$ref: "#/components/schemas/ClaimCredit"}
+        - {$ref: "#/components/schemas/PeerExchange"}
+        - {$ref: "#/components/schemas/WireError"}
+      discriminator:
+        propertyName: kind
+        mapping:
+          feed-data: "#/components/schemas/FeedData"
+          knit-accepted: "#/components/schemas/KnitAccepted"
+          knit-finalized: "#/components/schemas/KnitFinalized"
+          witness-attestation: "#/components/schemas/WitnessAttestation"
+          exposure-ack: "#/components/schemas/ExposureAck"
+          equivocation-ack: "#/components/schemas/EquivocationAck"
+          attestation-ack: "#/components/schemas/AttestationAck"
+          slashing-ack: "#/components/schemas/SlashingAck"
+          record-state: "#/components/schemas/RecordStateReply"
+          checkpoint-chain: "#/components/schemas/CheckpointChain"
+          claim-list: "#/components/schemas/ClaimList"
+          claim-credit: "#/components/schemas/ClaimCredit"
+          peer-exchange: "#/components/schemas/PeerExchange"
+          error: "#/components/schemas/WireError"
+    WireError:
+      type: object
+      required: [kind, code, message]
+      properties:
+        kind: {const: error}
+        code:
+          type: string
+          description: |
+            A short machine code such as `bad-request`, `unknown-kind`, `unknown-subject`,
+            `not-a-witness`, `refused`, `banned` or `persist-failed`. New codes may appear in v1.
+        message: {type: string}
+    FeedHeadRecord:
+      type: object
+      required: [feed, root, length, fork, sig]
+      properties:
+        feed: {type: string}
+        root: {type: string}
+        length: {type: integer}
+        fork: {type: integer}
+        sig: {type: string}
+    RangeMultiProofRecord:
+      type: object
+      required: [start, count, length, siblings]
+      properties:
+        start: {type: integer}
+        count: {type: integer}
+        length: {type: integer}
+        siblings: {type: array, items: {type: string}}
+    KnitRecord:
+      description: A Knit as `knit_to_record` writes it. `network` is the hash-critical web id field.
+      type: object
+      required: [from, to, symbol, amount, from_nonce, timestamp, network]
+      properties:
+        kind: {const: knit}
+        from: {type: string}
+        to: {type: string}
+        symbol: {type: string}
+        amount: {type: integer}
+        from_nonce: {type: integer}
+        timestamp: {type: integer}
+        network: {type: integer}
+        from_sig: {type: [string, "null"]}
+        to_sig: {type: [string, "null"]}
+    AttestationRecord:
+      description: A signed envelope over a record (`attestation_to_record`).
+      type: object
+      required: [record, author_pub, sig]
+      properties:
+        record: {type: object, additionalProperties: true}
+        author_pub: {type: string}
+        sig: {type: string}
+    PeerRecord:
+      type: object
+      required: [host, port]
+      properties:
+        host: {type: string}
+        port: {type: integer}
+        transport: {type: string, description: Omitted for tcp.}
+        params: {type: object, additionalProperties: true}
+    FeedRequest:
+      type: object
+      required: [kind, feed, start]
+      properties:
+        kind: {const: feed-request}
+        feed: {type: string}
+        start: {type: integer}
+        count: {type: [integer, "null"], description: "null asks for the whole feed, and then start must be 0."}
+    FeedData:
+      type: object
+      required: [kind, head, entries, merkle_nodes]
+      properties:
+        kind: {const: feed-data}
+        head: {$ref: "#/components/schemas/FeedHeadRecord"}
+        entries: {type: array, items: {type: object, additionalProperties: true}}
+        merkle_nodes:
+          description: Empty for a whole-feed reply; a range multiproof for a slice.
+          oneOf:
+            - {type: array, maxItems: 0}
+            - {$ref: "#/components/schemas/RangeMultiProofRecord"}
+    KnitProposal:
+      type: object
+      required: [kind, knit]
+      properties:
+        kind: {const: knit-proposal}
+        knit: {$ref: "#/components/schemas/KnitRecord"}
+    KnitAccepted:
+      type: object
+      required: [kind, knit]
+      properties:
+        kind: {const: knit-accepted}
+        knit: {$ref: "#/components/schemas/KnitRecord"}
+    KnitFinalize:
+      type: object
+      required: [kind, knit]
+      properties:
+        kind: {const: knit-finalize}
+        knit: {$ref: "#/components/schemas/KnitRecord"}
+    KnitFinalized:
+      type: object
+      required: [kind, knit]
+      properties:
+        kind: {const: knit-finalized}
+        knit: {$ref: "#/components/schemas/KnitRecord"}
+    IssuanceClaim:
+      description: A witness is asked to check a release claim and credit it. Answered with `witness-attestation`.
+      type: object
+      required: [kind, claim]
+      properties:
+        kind: {const: issuance-claim}
+        claim: {$ref: "#/components/schemas/AttestationRecord"}
+    DebitRequest:
+      description: A witness is asked to attest the debit of a received Knit. Answered with `witness-attestation`.
+      type: object
+      required: [kind, knit]
+      properties:
+        kind: {const: debit-request}
+        knit: {$ref: "#/components/schemas/KnitRecord"}
+    LockRequest:
+      description: A witness is asked to debit a signed lock. Answered with `witness-attestation`.
+      type: object
+      required: [kind, lock]
+      properties:
+        kind: {const: lock-request}
+        lock:
+          type: object
+          required: [kind, owner, amount, purpose, until, from_nonce, network, timestamp, sig]
+          properties:
+            kind: {const: pls-lock}
+            owner: {type: string}
+            amount: {type: integer}
+            purpose: {type: string}
+            until: {type: integer}
+            from_nonce: {type: integer}
+            network: {type: integer}
+            timestamp: {type: integer}
+            sig: {type: string}
+    ReleaseRequest:
+      description: A witness is asked to release a lock by rule, or to burn it. Answered with `witness-attestation`.
+      type: object
+      required: [kind, lock]
+      properties:
+        kind: {const: release-request}
+        lock: {type: string, description: The CID of the lock.}
+    WitnessAttestation:
+      type: object
+      required: [kind, attestation]
+      properties:
+        kind: {const: witness-attestation}
+        attestation: {$ref: "#/components/schemas/AttestationRecord"}
+    KeyExposure:
+      type: object
+      required: [kind, exposure]
+      properties:
+        kind: {const: key-exposure}
+        exposure:
+          type: object
+          required: [kind, pub, priv]
+          properties:
+            kind: {const: key-exposure}
+            pub: {type: string}
+            priv: {type: string}
+            reporter: {type: string}
+    ExposureAck:
+      type: object
+      required: [kind, key]
+      properties:
+        kind: {const: exposure-ack}
+        key: {type: string}
+    EquivocationReportRequest:
+      type: object
+      required: [kind, report]
+      properties:
+        kind: {const: equivocation-report}
+        report:
+          type: object
+          required: [kind, feed, head_a, head_b, reporter]
+          properties:
+            kind: {const: equivocation-report}
+            feed: {type: string}
+            head_a: {type: object, required: [root, length, fork, sig], additionalProperties: false, properties: {root: {type: string}, length: {type: integer}, fork: {type: integer}, sig: {type: string}}}
+            head_b: {type: object, required: [root, length, fork, sig], additionalProperties: false, properties: {root: {type: string}, length: {type: integer}, fork: {type: integer}, sig: {type: string}}}
+            reporter: {type: string}
+    EquivocationAck:
+      type: object
+      required: [kind, feed]
+      properties:
+        kind: {const: equivocation-ack}
+        feed: {type: string}
+    AttestationRequest:
+      description: |
+        Any signed attestation. The handler routes on `attestation.record.kind`: a witness debit,
+        an issuance credit, a lock release, a checkpoint vote (`checkpoint-vote`), a cooperative
+        verification record, a beacon, or a PLS work attestation. A work attestation may carry
+        `profile`, `delegation`, `anchor`, `bonds` and `pay_to`.
+      type: object
+      required: [kind, attestation]
+      properties:
+        kind: {const: attestation}
+        attestation: {$ref: "#/components/schemas/AttestationRecord"}
+        profile: {type: object, additionalProperties: true}
+        delegation: {type: object, additionalProperties: true}
+        anchor: {type: object, additionalProperties: true}
+        bonds: {type: array, items: {type: object, additionalProperties: true}}
+        pay_to: {type: string}
+    AttestationAck:
+      type: object
+      required: [kind, subject, status]
+      properties:
+        kind: {const: attestation-ack}
+        subject: {type: string}
+        status: {type: string, description: "For example `pending`, `confirmed`, `duplicate`, `slashable`, `released` or `issued`."}
+    SlashingEvidenceRequest:
+      type: object
+      required: [kind, evidence]
+      properties:
+        kind: {const: slashing-evidence}
+        evidence:
+          type: object
+          required: [kind, author_pub, offence, vote_a, vote_b, reporter]
+          properties:
+            kind: {const: vote-slashing}
+            author_pub: {type: string}
+            offence: {type: string}
+            vote_a: {type: object, required: [record, sig], properties: {record: {type: object, additionalProperties: true}, sig: {type: string}}}
+            vote_b: {type: object, required: [record, sig], properties: {record: {type: object, additionalProperties: true}, sig: {type: string}}}
+            reporter: {type: string}
+    SlashingAck:
+      type: object
+      required: [kind, witness]
+      properties:
+        kind: {const: slashing-ack}
+        witness: {type: string}
+    RecordStateRequest:
+      type: object
+      required: [kind, cid]
+      properties:
+        kind: {const: record-state}
+        cid: {type: string}
+    RecordStateReply:
+      type: object
+      required: [kind, cid, state, risk_ppm, attesters, checked]
+      properties:
+        kind: {const: record-state}
+        cid: {type: string}
+        state: {type: string}
+        risk_ppm: {type: integer}
+        attesters: {type: integer}
+        checked: {type: boolean, description: True when this node ran the full check itself.}
+    CheckpointSync:
+      description: Catch-up. The peer answers with the finalised chain above `cid` (`checkpoint-chain`).
+      type: object
+      required: [kind, network, after, cid]
+      properties:
+        kind: {const: checkpoint-sync}
+        network: {type: integer, description: The web id of the gadget. Hash-critical field name.}
+        after: {type: integer, description: The epoch of the requester's last finalised checkpoint.}
+        cid: {type: string, description: That checkpoint.}
+    CheckpointChain:
+      type: object
+      required: [kind, checkpoints, votes, evidence, more]
+      properties:
+        kind: {const: checkpoint-chain}
+        checkpoints: {type: array, items: {type: object, additionalProperties: true}}
+        votes: {type: array, items: {$ref: "#/components/schemas/AttestationRecord"}}
+        evidence: {type: array, items: {type: object, additionalProperties: true}}
+        more: {type: boolean, description: True when the reply stopped at a size cap; ask again.}
+    ClaimRequest:
+      description: |
+        A witness asks a peer for issuance credits. With `pub` the answer is a `claim-list`; with
+        `issuance` it is a `claim-credit`.
+      type: object
+      required: [kind]
+      properties:
+        kind: {const: claim-request}
+        pub: {type: string}
+        issuance: {type: string}
+        source: {type: boolean, default: true}
+    ClaimList:
+      type: object
+      required: [kind, issuances]
+      properties:
+        kind: {const: claim-list}
+        issuances: {type: array, items: {type: string}}
+    ClaimCredit:
+      type: object
+      required: [kind, issuance, credit]
+      properties:
+        kind: {const: claim-credit}
+        issuance: {type: string}
+        credit: {$ref: "#/components/schemas/AttestationRecord"}
+        debit: {$ref: "#/components/schemas/AttestationRecord"}
+        source: {type: object, additionalProperties: true}
+    PeerExchange:
+      description: Both the request and the reply of peer exchange.
+      type: object
+      required: [kind, peers]
+      properties:
+        kind: {const: peer-exchange}
+        peers: {type: array, items: {$ref: "#/components/schemas/PeerRecord"}}
+
+x-pulse-wire:
+  description: |
+    The daemon (`pulse node`, `AsyncioP2PNode`) is a canonical-CBOR request and reply protocol. A
+    frame is a 4-byte big-endian length, then optionally one version byte (1 to 127), then the
+    canonical CBOR of a map. Version 0 sends no version byte. The same frame bytes travel over TCP
+    and, base64-wrapped, over `/api/relay/send` and `/api/relay/fetch`.
+  wire_version: 1
+  max_frame_bytes: 8388608
+  request_schema: WireRequest
+  response_schema: WireResponse
+  kinds:
+    feed-request: {request: FeedRequest, replies: [feed-data]}
+    knit-proposal: {request: KnitProposal, replies: [knit-accepted]}
+    knit-finalize: {request: KnitFinalize, replies: [knit-finalized]}
+    issuance-claim: {request: IssuanceClaim, replies: [witness-attestation]}
+    debit-request: {request: DebitRequest, replies: [witness-attestation]}
+    lock-request: {request: LockRequest, replies: [witness-attestation]}
+    release-request: {request: ReleaseRequest, replies: [witness-attestation]}
+    key-exposure: {request: KeyExposure, replies: [exposure-ack]}
+    equivocation-report: {request: EquivocationReportRequest, replies: [equivocation-ack]}
+    attestation: {request: AttestationRequest, replies: [attestation-ack]}
+    slashing-evidence: {request: SlashingEvidenceRequest, replies: [slashing-ack]}
+    record-state: {request: RecordStateRequest, replies: [record-state]}
+    checkpoint-sync: {request: CheckpointSync, replies: [checkpoint-chain]}
+    claim-request: {request: ClaimRequest, replies: [claim-list, claim-credit]}
+    peer-exchange: {request: PeerExchange, replies: [peer-exchange]}
