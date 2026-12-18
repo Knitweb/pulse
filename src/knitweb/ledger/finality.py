@@ -258,7 +258,7 @@ class DebitWitness:
             if settlement.to_pub != to_pub:
                 raise FinalityError("the settlement does not pay the issuance's worker")
             self.attest_debit(settlement)   # raises: then nothing is credited
-        self._balances[to_pub] = blob.credit(self._balances.get(to_pub, {}), symbol, amount)
+        self.fund(to_pub, symbol, amount)
         self.minted += amount
         record = issuance_credit_record(issuance, to_pub, amount, self.network, self.address)
         att = DebitAttestation(record, self.pub, crypto.sign(self.priv, canonical.encode(record)))
