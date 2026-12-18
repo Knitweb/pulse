@@ -33,11 +33,12 @@ def _setup(rate_num=1, rate_den=2):
     return mkt, ad, client, spider
 
 
-def _release(mkt, r):
+def _release(mkt, r, client):
     """An independent node re-executes the job and attests it; the reward is paid out."""
     attester_priv, attester_pub = crypto.generate_keypair()
     att = attest_useful_work(*r.work, r.issuance, attester_priv)
-    owners = {crypto.address(attester_pub): "independent-owner"}
+    owners = {crypto.address(attester_pub): "independent-owner",
+              client.address: "client-owner", r.issuance.worker: "spider-owner"}
     assert mkt.treasury.release(r.issuance.cid, [att], owners) is r.issuance
 
 
@@ -65,7 +66,7 @@ def test_correct_result_pays_the_bounded_integer_reward():
     # spider gains the settled escrow; the minted reward is escrowed until attested.
     assert spider.balance(NATIVE) == before_spider + escrow
     assert mkt.treasury.total_minted == mkt.treasury.total_pending == expected_reward
-    _release(mkt, r)
+    _release(mkt, r, client)
     assert spider.balance(NATIVE) == before_spider + escrow + expected_reward
     assert spider.braid.validate()           # coinbase keeps the braid valid
 
@@ -105,7 +106,7 @@ def test_pls_conserved_and_demand_gated_no_premine():
     # Supply grows by EXACTLY the bounded reward once released — escrow merely moved
     # client→spider, and the reward waits in treasury escrow until attested.
     assert total_after == total_before
-    _release(mkt, r)
+    _release(mkt, r, client)
     assert mkt.total_supply(client, spider) == total_before + r.reward
     assert r.reward == mkt.treasury.total_minted
     # Demand bound: the mint never exceeds the escrow the client actually spent.

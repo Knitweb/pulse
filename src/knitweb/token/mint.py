@@ -341,30 +341,36 @@ class Treasury:
         digest, as in ``pouw.committee.select_committee(subject_of=...)``). An attestation
         counts when it is validly signed by its ``attester``, names this issuance and its job
         digest, and the attester has a known owner that differs from the consumer's and the
-        worker's owner. Attestations are counted per distinct owner. Returns the issuance when
-        paid out, else ``None`` (it stays escrowed).
+        worker's owner. Attestations are counted per distinct owner; malformed ones are skipped.
+        Nothing is paid out while the consumer's or the worker's owner is unknown. Returns the
+        issuance when paid out, else ``None`` (it stays escrowed).
         """
         entry = self._escrowed.get(issuance_cid)
         if entry is None:
             return None
         issuance = entry.issuance
         excluded = {owner_of.get(entry.consumer_address), owner_of.get(issuance.worker)}
+        if not all(excluded):
+            return None  # independence cannot be judged without both parties' owners
         owners: set[str] = set()
         for att in attestations:
             if not isinstance(att, Attestation) or not isinstance(att.record, dict):
                 continue
             record = att.record
-            if (
-                record.get("kind") != WORK_ATTESTATION_KIND
-                or record.get("issuance") != issuance_cid
-                or record.get("job_digest") != issuance.job_digest
-            ):
+            try:
+                if (
+                    record.get("kind") != WORK_ATTESTATION_KIND
+                    or record.get("issuance") != issuance_cid
+                    or record.get("job_digest") != issuance.job_digest
+                ):
+                    continue
+                owner = owner_of.get(record.get("attester"))
+                if not owner or owner in excluded:
+                    continue
+                if att.verify(author_field="attester"):
+                    owners.add(owner)
+            except (TypeError, ValueError):
                 continue
-            owner = owner_of.get(record.get("attester"))
-            if not owner or owner in excluded:
-                continue
-            if att.verify(author_field="attester"):
-                owners.add(owner)
         if len(owners) < self.attestations_required:
             return None
         self._coinbase(entry.worker, issuance.amount, issuance)

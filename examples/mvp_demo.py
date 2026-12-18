@@ -70,7 +70,8 @@ async def main() -> None:
     #    the job and attests it produced useful data.
     verifier_priv, verifier_pub = crypto.generate_keypair()
     attestation = attest_useful_work(job, proof, issuance, verifier_priv)
-    owners = {crypto.address(verifier_pub): "verifier-owner"}
+    owners = {crypto.address(verifier_pub): "verifier-owner",
+              alice.address: "alice-owner", bob.address: "bob-owner"}
     assert treasury.release(issuance.cid, [attestation], owners) is issuance
     print(f"3. PoUW     Bob compiled a verified asset: escrow 10 settled + "
           f"{issuance.amount} PLS minted, released after an independent attestation  "

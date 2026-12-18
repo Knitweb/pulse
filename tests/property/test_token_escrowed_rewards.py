@@ -11,6 +11,7 @@ import random
 import pytest
 
 from knitweb.core import crypto
+from knitweb.fabric.attest import Attestation
 from knitweb.ledger.node import AccountNode
 from knitweb.pouw.job import SynapticCompileJob, WorkProof, execute
 from knitweb.token.mint import NATIVE, EmissionPolicy, Treasury, attest_useful_work
@@ -27,6 +28,10 @@ def _job(i: int):
 def _node():
     priv, pub = crypto.generate_keypair()
     return priv, crypto.address(pub)
+
+
+def _parties(consumer, worker):
+    return {consumer.address: "consumer-owner", worker.address: "worker-owner"}
 
 
 def _one_job(t, consumer=None, worker=None, escrow=10, i=1):
@@ -84,10 +89,48 @@ def test_attester_sharing_an_owner_with_a_party_does_not_count(party):
 @pytest.mark.property
 def test_attester_without_known_owner_does_not_count():
     t = Treasury()
-    _c, worker, job, proof, iss = _one_job(t)
+    consumer, worker, job, proof, iss = _one_job(t)
     priv, _addr = _node()
-    assert t.release(iss.cid, [attest_useful_work(job, proof, iss, priv)], {}) is None
+    att = attest_useful_work(job, proof, iss, priv)
+    assert t.release(iss.cid, [att], _parties(consumer, worker)) is None
     assert worker.balance(NATIVE) == 10
+
+
+@pytest.mark.property
+@pytest.mark.parametrize("missing", ["consumer", "worker"])
+def test_no_payout_while_a_party_owner_is_unknown(missing):
+    t = Treasury()
+    consumer, worker, job, proof, iss = _one_job(t)
+    priv, addr = _node()
+    owners = {**_parties(consumer, worker), addr: "independent"}
+    del owners[consumer.address if missing == "consumer" else worker.address]
+    assert t.release(iss.cid, [attest_useful_work(job, proof, iss, priv)], owners) is None
+    assert worker.balance(NATIVE) == 10 and t.total_pending == iss.amount
+
+
+@pytest.mark.property
+def test_attestation_signed_by_another_key_does_not_count():
+    t = Treasury()
+    consumer, worker, job, proof, iss = _one_job(t)
+    _priv, addr = _node()
+    own = attest_useful_work(job, proof, iss, worker.priv)
+    relabelled = Attestation(record={**own.record, "attester": addr},
+                             author_pub=own.author_pub, sig=own.sig)
+    owners = {**_parties(consumer, worker), addr: "independent"}
+    assert t.release(iss.cid, [relabelled], owners) is None
+
+
+@pytest.mark.property
+def test_malformed_attestation_is_skipped():
+    t = Treasury()
+    consumer, worker, job, proof, iss = _one_job(t)
+    priv, addr = _node()
+    good = attest_useful_work(job, proof, iss, priv)
+    bad_key = Attestation(record=good.record, author_pub=good.author_pub.upper(), sig=good.sig)
+    bad_field = Attestation(record={**good.record, "attester": ["x"]},
+                            author_pub=good.author_pub, sig=good.sig)
+    owners = {**_parties(consumer, worker), addr: "independent"}
+    assert t.release(iss.cid, [bad_key, bad_field, good], owners) is iss
 
 
 @pytest.mark.property
@@ -103,9 +146,9 @@ def test_parties_cannot_attest_their_own_job():
 @pytest.mark.property
 def test_required_attestations_count_distinct_owners():
     t = Treasury(attestations_required=2)
-    _c, worker, job, proof, iss = _one_job(t)
+    consumer, worker, job, proof, iss = _one_job(t)
     (p1, a1), (p2, a2), (p3, a3) = _node(), _node(), _node()
-    owners = {a1: "x", a2: "x", a3: "y"}
+    owners = {**_parties(consumer, worker), a1: "x", a2: "x", a3: "y"}
     same_owner = [attest_useful_work(job, proof, iss, p) for p in (p1, p2)]
     assert t.release(iss.cid, same_owner, owners) is None
     assert t.release(iss.cid, same_owner + [attest_useful_work(job, proof, iss, p3)], owners) is iss
@@ -126,12 +169,14 @@ def test_work_that_does_not_verify_cannot_be_attested():
 @pytest.mark.property
 def test_attestation_is_bound_to_its_issuance():
     t = Treasury()
-    _c1, w1, job1, proof1, iss1 = _one_job(t, i=1)
-    _c2, w2, _job2, _proof2, iss2 = _one_job(t, i=2)
+    c1, w1, job1, proof1, iss1 = _one_job(t, i=1)
+    c2, w2, _job2, _proof2, iss2 = _one_job(t, i=2)
     priv, addr = _node()
     att = attest_useful_work(job1, proof1, iss1, priv)
-    assert t.release(iss2.cid, [att], {addr: "independent"}) is None
-    assert t.release(iss1.cid, [att], {addr: "independent"}) is iss1
+    owners = {c1.address: "c1", w1.address: "w1", c2.address: "c2", w2.address: "w2",
+              addr: "independent"}
+    assert t.release(iss2.cid, [att], owners) is None
+    assert t.release(iss1.cid, [att], owners) is iss1
     assert (w1.balance(NATIVE), w2.balance(NATIVE)) == (10 + iss1.amount, 10)
 
 
@@ -164,7 +209,7 @@ def test_supply_accounting_with_escrow():
         t = Treasury(EmissionPolicy(max_supply=5000))
         nodes = [AccountNode(genesis_balances={NATIVE: 300}) for _ in range(3)]
         attester_priv, attester_addr = _node()
-        owners = {attester_addr: "independent"}
+        owners = {attester_addr: "independent", **{n.address: f"owner-{j}" for j, n in enumerate(nodes)}}
         work = []
         for k in range(rng.randint(1, 8)):
             ci, wi = rng.sample(range(3), 2)
