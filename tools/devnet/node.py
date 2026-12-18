@@ -98,10 +98,15 @@ class DevnetNode:
             self.p2p = p2p
             self._install_clock(p2p)
 
+        # Opt-in (``proof_items``, unset by default): every epoch's checkpoint commits to a
+        # real StateTree instead of the bare marker, so a light client can ask this node for a
+        # finality proof of one of those items (docs/LIGHT_CLIENT.md, "proof" control op below).
+        checkpoint_state = self._state_tree_cid if spec.get("proof_items") is not None else None
         daemon = asyncio.create_task(cli.run_node(
             spec["wallet"], ("127.0.0.1", spec["ports"]["account"]), ready=ready, stop=stop,
             autosave_poll_s=spec["autosave_s"], config=config, on_start=on_start,
             witness_genesis=spec.get("witness_genesis") or None,
+            checkpoint_state=checkpoint_state,
         ))
         await asyncio.wait({daemon, asyncio.ensure_future(ready.wait())},
                            return_when=asyncio.FIRST_COMPLETED)
@@ -168,7 +173,41 @@ class DevnetNode:
         if op == "skew":
             self.skew_s = int(request["seconds"])
             return {"skew_s": self.skew_s}
+        if op == "proof":
+            return self._export_proof(int(request["epoch"]), request["item"])
         raise ValueError(f"unknown op {op!r}")
+
+    # -- light-client finality proofs (``proof_items``, docs/LIGHT_CLIENT.md) ----------------
+
+    def _state_tree(self, epoch: int):
+        """The ``StateTree`` every witness computes for ``epoch``: a pure function of the
+        fixed ``proof_items`` in the spec (same on every node) and the epoch number alone, so
+        no gossip is needed for witnesses to agree on a checkpoint's state."""
+        from knitweb.fabric.finality_proof import StateTree
+
+        items = list(self.spec.get("proof_items") or []) + [{"kind": "demo-epoch", "epoch": epoch}]
+        return StateTree(items)
+
+    def _state_tree_cid(self, epoch: int) -> str:
+        return self._state_tree(epoch).cid
+
+    def _export_proof(self, epoch: int, item: dict) -> dict:
+        """A finality proof of ``item`` under this node's own finalised checkpoint of ``epoch``
+        (``knitweb.fabric.finality_proof.export_proof``, the real library export)."""
+        from knitweb.fabric.finality_proof import ProofError, export_proof
+
+        gadget = self.p2p.gadget
+        if gadget is None:
+            raise ValueError("this node has no finality gadget (checkpoints are off)")
+        cp = next((c for c in gadget.checkpoints.values()
+                  if c.epoch == epoch and c.cid in gadget.finalised), None)
+        if cp is None:
+            raise ValueError(f"epoch {epoch} is not a finalised checkpoint on this node yet")
+        try:
+            proof = export_proof(gadget, cp, self._state_tree(epoch), item)
+        except ProofError as exc:
+            raise ValueError(str(exc)) from exc
+        return {"proof": proof}
 
     def _job(self, request: dict) -> dict:
         """Record a finished job in the daemon's treasury (``cli.complete_job``)."""

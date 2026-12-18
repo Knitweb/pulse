@@ -1,0 +1,16 @@
+{
+  "bytes_ratio": 0.16102114046995192,
+  "debits": 80,
+  "epoch_ms": 300,
+  "epochs_finalised": 30,
+  "fast_sync_anchor_epoch": 30,
+  "fast_sync_bytes": 15302,
+  "fast_sync_chunks": 1,
+  "fast_sync_seconds": 0.00697437406051904,
+  "killed_node_pid": 5670,
+  "nodes": 4,
+  "replay_bytes": 95031,
+  "replay_seconds": 0.11234795895870775,
+  "seconds_ratio": 0.06207833346649754,
+  "snapshot_every": 5
+}

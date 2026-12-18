@@ -27,9 +27,16 @@ class DevnetConfig:
     epoch_ms: int = 1000
     snapshot_every: int = 0
     plugins: tuple[str, ...] = ()
+    # Opt-in (default None, unchanged checkpoint behaviour): fixed records every witness folds
+    # into a real StateTree (fabric.finality_proof) for its epoch's checkpoint state, instead
+    # of the default marker. Lets a light-client demo ask a real node for a finality proof of
+    # one of these items (docs/LIGHT_CLIENT.md).
+    proof_items: tuple[dict, ...] | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "plugins", tuple(self.plugins))
+        if self.proof_items is not None:
+            object.__setattr__(self, "proof_items", tuple(self.proof_items))
         if not 2 <= self.nodes <= 32:
             raise ValueError("nodes must be in 2..32")
         if not 0 <= self.relays <= 2:
@@ -57,7 +64,9 @@ class DevnetConfig:
         return self.witness_quorum or (2 * self.nodes) // 3 + 1
 
     def to_dict(self) -> dict:
-        return asdict(self) | {"plugins": list(self.plugins)}
+        return asdict(self) | {"plugins": list(self.plugins),
+                               "proof_items": (list(self.proof_items)
+                                              if self.proof_items is not None else None)}
 
     @classmethod
     def load(cls, path: str | Path | None = None, **overrides) -> "DevnetConfig":

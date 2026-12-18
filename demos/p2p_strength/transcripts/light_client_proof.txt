@@ -1,0 +1,8 @@
+-- scenario 4: a light client verifies a claim it never synced --
+starting a 4-node devnet; every checkpoint commits to a real state tree holding one demo record
+epoch 2 is finalised on every node; asking node n1's control port (127.0.0.1:55961) for a finality proof of the demo record
+the client pins the witness-set id bafyreigc5apimuicnfvvq4m... (4 witnesses, quorum 3) out of band, as the docs require
+asked the full node's control port for a finality proof of the item at epoch 2 (3.4 ms round trip, 1649 B on the wire)
+verifyFinalityProof (web/lightnode.js): ok in 10.15 ms, 3 of 4 witness signatures checked
+=> this record is final as of epoch 2 (CID bafyreicfw2xhbv75snz64xbdj5g6fcq26bvx243xeaugtxqqolpbjyvh64)
+same proof, tampered item: verifyFinalityProof refuses it, reason=bad-path (ok=false)

@@ -1,0 +1,14 @@
+{
+  "held_off": 501,
+  "held_on": 501,
+  "nodes": 10,
+  "process_pubkey_ops_off_mean": 480.9,
+  "process_pubkey_ops_on_mean": 251.2,
+  "record_checks_off_mean": 451.5,
+  "record_checks_on_mean": 221.5,
+  "record_checks_ratio": 0.49058693244739754,
+  "records_per_node": 50,
+  "seconds_off": 8.460389750020113,
+  "seconds_on": 19.59222095797304,
+  "total_records": 500
+}

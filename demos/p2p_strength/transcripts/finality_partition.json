@@ -1,0 +1,19 @@
+{
+  "epoch_ms": 400,
+  "epochs_finalised_while_partitioned": 2,
+  "evidence_total": 0,
+  "final_epochs_per_node": {
+    "n1": 6,
+    "n2": 6,
+    "n3": 6,
+    "n4": 6,
+    "n5": 6,
+    "n6": 6,
+    "n7": 6
+  },
+  "majority_size": 5,
+  "minority_caught_up_to_epoch": 6,
+  "minority_size": 2,
+  "nodes": 7,
+  "quorum": 5
+}

@@ -1,0 +1,13 @@
+-- scenario 2: cooperative verification savings, live --
+10 nodes weave 50 records each (500 total), run twice: coop off, then coop on; signature-check counts below are measured live in this run
+10 nodes, 500 records; per node, coop off -> on: record-path signature checks 452 -> 222 (49% of the off case), all ECDSA verifications and ECDH of the process 481 -> 251 (52%); all records everywhere after 8.5 s -> 19.6 s
+  n1: process 480 -> 255, record-path checks 451 -> 226
+  n10: process 480 -> 251, record-path checks 452 -> 222
+  n2: process 489 -> 263, record-path checks 452 -> 227
+  n3: process 480 -> 246, record-path checks 452 -> 217
+  n4: process 480 -> 234, record-path checks 452 -> 205
+  n5: process 480 -> 260, record-path checks 451 -> 231
+  n6: process 480 -> 249, record-path checks 451 -> 220
+  n7: process 480 -> 229, record-path checks 452 -> 200
+  n8: process 480 -> 269, record-path checks 451 -> 240
+  n9: process 480 -> 256, record-path checks 451 -> 227

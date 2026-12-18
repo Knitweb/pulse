@@ -1,0 +1,11 @@
+{
+  "ask_ms": 3.424749999999989,
+  "epoch": 2,
+  "nodes": 4,
+  "proof_bytes": 1649,
+  "quorum": 3,
+  "tampered_item_refused_as": "bad-path",
+  "verify_ms": 10.145792,
+  "votes_checked": 3,
+  "witnesses": 4
+}

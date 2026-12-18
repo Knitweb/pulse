@@ -1,0 +1,14 @@
+-- scenario 5: pay-per-query, end to end --
+client escrow before any query: 10,000,000 PLS-wei; server before: 0 PLS-wei
+client signs 7 query receipts (one per query, freshness tier 'final'); server receives and meters each one
+  query 0: receipt nonce 1, running total 1,000 PLS-wei, server status 'received'
+  query 1: receipt nonce 2, running total 2,000 PLS-wei, server status 'received'
+  query 2: receipt nonce 3, running total 3,000 PLS-wei, server status 'received'
+  query 3: receipt nonce 4, running total 4,000 PLS-wei, server status 'received'
+  query 4: receipt nonce 5, running total 5,000 PLS-wei, server status 'received'
+  query 5: receipt nonce 6, running total 6,000 PLS-wei, server status 'received'
+  query 6: receipt nonce 7, running total 7,000 PLS-wei, server status 'sampled'
+checkpoint reached: server settles the latest receipt as one Knit of 7,000 PLS-wei from the client's escrow (knit id bafyreiecfdcx5qbg6acwopyicnftrjgpidrchbcafn3kjksqt5n7rtdphi)
+client escrow after: 9,993,000 PLS-wei (-7,000); server after: 7,000 PLS-wei (+7,000)
+settling the same checkpoint again does nothing: None
+total PLS across both wallets: 10,000,000 before -> 10,000,000 after (conserved); Treasury.total_minted = 0 (no mint anywhere in this path)

@@ -1,0 +1,47 @@
+name: p2p strength demos
+
+# The p2p-strength demo suite (demos/p2p_strength/README.md, part of #400) at a reduced scale
+# (small N, few epochs): it stays correct as the devnet and protocol code evolve. The committed
+# transcripts under demos/p2p_strength/transcripts/ are produced by a full-scale run and are
+# never written here. Same non-required pattern as devnet-chaos.yml.
+on:
+  schedule:
+    - cron: "41 3 * * *"
+  pull_request:
+    paths:
+      - "demos/p2p_strength/**"
+      - "tools/devnet/**"
+      - "web/lightnode.js"
+      - ".github/workflows/demo-p2p-strength.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  demos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install package
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,test]"
+      - name: p2p strength demo suite (reduced scale)
+        run: |
+          python -m demos.p2p_strength.run_all --scale ci \
+            --out "$RUNNER_TEMP/p2p-strength-demo"
+      - name: Keep the transcripts of this run
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: p2p-strength-demo-transcripts
+          path: ${{ runner.temp }}/p2p-strength-demo/**
+          if-no-files-found: ignore

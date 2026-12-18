@@ -222,6 +222,7 @@ class Devnet:
             "coop_keys": sorted(n["pub"] for n in self.state["nodes"].values()),
             "coop_committee": sorted(n["pub"] for n in self.state["nodes"].values())[
                 :cfg.coop_committee],
+            "proof_items": list(cfg.proof_items) if cfg.proof_items is not None else None,
             "dial_timeout_s": cfg.dial_timeout_s,
             "skew_s": node.get("skew_s", 0),
             "plugins": list(cfg.plugins),
