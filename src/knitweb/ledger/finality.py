@@ -14,7 +14,14 @@ attestations** of the sender's debit.
 * A :class:`FinalityPolicy` names the trusted witness keys and the quorum. The default quorum is
   the BFT supermajority ``⌊2n/3⌋ + 1`` (:func:`knitweb.pouw.quorum.default_threshold`). Any two
   quorums then share an honest witness, so two conflicting Knits for one nonce cannot both
-  reach finality.
+  reach finality. That holds only inside one set, so a PLS web uses one witness set
+  (:meth:`FinalityPolicy.set_id`).
+* **Witnessed issuance (#410).** A witness also credits minted PLS in its view, once per
+  issuance and once per piece of work (:meth:`DebitWitness.credit_issuance`), and signs an
+  ``issuance-credit`` record. The minted reward becomes spendable at the worker only with a
+  quorum of those (:func:`count_issuance_confirmations`). The checks that come before the credit
+  (the attestations, the owners, the mint rule) live above the ledger
+  (:mod:`knitweb.token.issuance`).
 
 The attestation is a signed ``knit-debit`` record in the same envelope shape as
 :class:`knitweb.fabric.attest.Attestation` (``record``, ``author_pub``, ``sig``; author field
@@ -41,9 +48,13 @@ __all__ = [
     "DebitWitness",
     "debit_record",
     "count_confirmations",
+    "ISSUANCE_CREDIT_KIND",
+    "issuance_credit_record",
+    "count_issuance_confirmations",
 ]
 
 DEBIT_KIND = "knit-debit"
+ISSUANCE_CREDIT_KIND = "issuance-credit"
 
 
 class FinalityError(ValueError):
@@ -58,6 +69,20 @@ def debit_record(knit: Knit, witness_address: str) -> dict:
         "from": knit.from_pub,
         "network": knit.network,
         "from_nonce": knit.from_nonce,
+        "witness": witness_address,
+    }
+
+
+def issuance_credit_record(
+    issuance: str, to_pub: str, amount: int, network: int, witness_address: str
+) -> dict:
+    """The record a witness signs once it credited the minted ``amount`` of ``issuance``."""
+    return {
+        "kind": ISSUANCE_CREDIT_KIND,
+        "issuance": issuance,
+        "to": to_pub,
+        "amount": amount,
+        "network": network,
         "witness": witness_address,
     }
 
@@ -108,6 +133,16 @@ class FinalityPolicy:
             return self.quorum
         return (2 * len(self.witnesses)) // 3 + 1
 
+    def set_id(self, network: int) -> str:
+        """The CID of this witness set and quorum for the PLS web ``network``.
+
+        Every daemon of one PLS web must use the same set (docs/FINALITY.md): quorum
+        intersection, and so the cost of a double spend, holds only inside one set. Daemons
+        compare this id; with checkpoints, the genesis checkpoint commits to the same set.
+        """
+        return canonical.cid({"kind": "witness-set", "network": network,
+                              "witnesses": sorted(self.witnesses), "quorum": self.required})
+
 
 def count_confirmations(knit: Knit, attestations: Iterable, policy: FinalityPolicy) -> int:
     """Number of distinct trusted witnesses whose valid attestation confirms ``knit``.
@@ -129,13 +164,39 @@ def count_confirmations(knit: Knit, attestations: Iterable, policy: FinalityPoli
     return len(confirmed)
 
 
+def count_issuance_confirmations(
+    issuance: str, to_pub: str, amount: int, network: int, attestations: Iterable,
+    policy: FinalityPolicy,
+) -> int:
+    """Number of distinct trusted witnesses whose valid ``issuance-credit`` names this credit."""
+    expected = issuance_credit_record(issuance, to_pub, amount, network, "")
+    confirmed: set[str] = set()
+    for att in attestations:
+        pub = getattr(att, "author_pub", None)
+        record = getattr(att, "record", None)
+        if not isinstance(pub, str) or pub not in policy.witnesses or not isinstance(record, dict):
+            continue
+        if set(record) != set(expected):
+            continue
+        if any(record.get(k) != v for k, v in expected.items() if k != "witness"):
+            continue
+        if DebitAttestation(record, pub, getattr(att, "sig", None)).verify():
+            confirmed.add(pub)
+    return len(confirmed)
+
+
 @dataclass
 class DebitWitness:
     """A witness: tracks balances and nonces, and attests each sender nonce at most once.
 
     ``genesis`` seeds known balances ``{pub: {symbol: amount}}``; :meth:`fund` adds others the
-    witness accepts (for example verified issuance). A Knit it attests also credits the receiver
-    in its view, so received funds can be spent onward.
+    witness accepts. A Knit it attests also credits the receiver in its view, so received funds
+    can be spent onward. :meth:`credit_issuance` credits minted PLS, at most once per issuance
+    and once per piece of work, and counts it in :attr:`minted`.
+
+    The view must survive a restart before any attestation leaves (:meth:`to_record`,
+    :meth:`from_record`): a witness that forgets a sender nonce it attested could attest a
+    second Knit for it, which is slashable as a double debit.
     """
 
     priv: str
@@ -152,6 +213,9 @@ class DebitWitness:
         }
         self._nonces: dict[str, int] = {}
         self._attested: dict[tuple, DebitAttestation] = {}
+        self._issued: dict[str, DebitAttestation] = {}   # issuance CID -> its credit
+        self._issued_work: dict[str, str] = {}           # job digest -> issuance CID
+        self.minted = 0                                  # PLS-wei credited by issuance
 
     def fund(self, pub: str, symbol: str, amount: int) -> None:
         """Credit ``pub`` in this witness's view (an allocation it accepts from elsewhere)."""
@@ -159,6 +223,96 @@ class DebitWitness:
 
     def balance(self, pub: str, symbol: str = "PLS") -> int:
         return blob.balance_of(self._balances.get(pub, {}), symbol)
+
+    def credit_issuance(
+        self,
+        issuance: str,
+        job_digest: str,
+        to_pub: str,
+        amount: int,
+        settlement: Knit | None = None,
+        symbol: str = "PLS",
+    ) -> DebitAttestation:
+        """Credit minted PLS to ``to_pub`` in this view and sign the ``issuance-credit``.
+
+        Call it only for an issuance whose release was checked (``token.issuance.verify_claim``).
+        ``settlement`` is the consumer's escrow Knit to ``to_pub``: it is attested as a debit
+        first (:meth:`attest_debit`), and if this view cannot attest it, nothing is credited,
+        because an escrow nobody can confirm proves no demand. Crediting the same issuance
+        again returns the same attestation. A second issuance for a ``job_digest`` already
+        credited is refused: one piece of work mints once across the PLS web, also when a
+        worker replays it at several of its nodes.
+        """
+        previous = self._issued.get(issuance)
+        if previous is not None:
+            if previous.record["to"] != to_pub or previous.record["amount"] != amount:
+                raise FinalityError("this issuance was credited with other terms")
+            return previous
+        if not isinstance(amount, int) or isinstance(amount, bool) or amount <= 0:
+            raise FinalityError("an issuance credit must be a positive int")
+        if not isinstance(job_digest, str) or not job_digest:
+            raise FinalityError("an issuance credit needs the job digest")
+        if job_digest in self._issued_work:
+            raise FinalityError("this work was already issued")
+        if settlement is not None:
+            if settlement.to_pub != to_pub:
+                raise FinalityError("the settlement does not pay the issuance's worker")
+            self.attest_debit(settlement)   # raises: then nothing is credited
+        self._balances[to_pub] = blob.credit(self._balances.get(to_pub, {}), symbol, amount)
+        self.minted += amount
+        record = issuance_credit_record(issuance, to_pub, amount, self.network, self.address)
+        att = DebitAttestation(record, self.pub, crypto.sign(self.priv, canonical.encode(record)))
+        self._issued[issuance] = att
+        self._issued_work[job_digest] = issuance
+        return att
+
+    def to_record(self) -> dict:
+        """This view as a canonical record (no private key): balances, nonces, signed slots."""
+        work_of = {cid: digest for digest, cid in self._issued_work.items()}
+        return {
+            "kind": "debit-witness",
+            "pub": self.pub,
+            "network": self.network,
+            "balances": [[pub, blob.normalize(bal)] for pub, bal in sorted(self._balances.items())],
+            "nonces": [[pub, n] for pub, n in sorted(self._nonces.items())],
+            "debits": [[att.record, att.sig] for _, att in sorted(self._attested.items())],
+            "issued": [[cid, work_of[cid], att.record, att.sig]
+                       for cid, att in sorted(self._issued.items())],
+            "minted": self.minted,
+        }
+
+    @classmethod
+    def from_record(cls, priv: str, record: dict) -> "DebitWitness":
+        """Restore a view saved with :meth:`to_record`. Raises ``ValueError`` when it does not
+        belong to ``priv`` or a signed entry does not verify."""
+        if not isinstance(record, dict) or record.get("kind") != "debit-witness":
+            raise ValueError("not a debit witness record")
+        witness = cls(priv, network=record.get("network", MAINNET))
+        if record.get("pub") != witness.pub:
+            raise ValueError("the witness record belongs to another key")
+        for pub, bal in record.get("balances") or []:
+            witness._balances[pub] = blob.normalize(bal)
+        for pub, nonce in record.get("nonces") or []:
+            if not isinstance(nonce, int) or isinstance(nonce, bool) or nonce < 0:
+                raise ValueError("a witness nonce must be a non-negative int")
+            witness._nonces[pub] = nonce
+        for rec, sig in record.get("debits") or []:
+            att = DebitAttestation(rec, witness.pub, sig)
+            if rec.get("kind") != DEBIT_KIND or not att.verify():
+                raise ValueError("a saved debit attestation does not verify")
+            witness._attested[(rec["from"], rec["network"], rec["from_nonce"])] = att
+        for cid, digest, rec, sig in record.get("issued") or []:
+            att = DebitAttestation(rec, witness.pub, sig)
+            if rec.get("kind") != ISSUANCE_CREDIT_KIND or rec.get("issuance") != cid \
+                    or not att.verify():
+                raise ValueError("a saved issuance credit does not verify")
+            witness._issued[cid] = att
+            witness._issued_work[digest] = cid
+        minted = record.get("minted", 0)
+        if not isinstance(minted, int) or isinstance(minted, bool) or minted < 0:
+            raise ValueError("minted must be a non-negative int")
+        witness.minted = minted
+        return witness
 
     def attest_debit(self, knit: Knit) -> DebitAttestation:
         """Check ``knit`` against this witness's view and sign its debit. Raises on refusal.

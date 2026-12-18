@@ -41,7 +41,13 @@ from ..fabric.feed import (
 from ..fabric.attest import Attestation
 from ..fabric.feed_multiproof import prove_range, verify_range_multiproof
 from ..ledger import knitweb as kw
-from ..ledger.finality import DEBIT_KIND, count_confirmations
+from ..ledger.finality import (
+    DEBIT_KIND,
+    ISSUANCE_CREDIT_KIND,
+    FinalityError,
+    count_confirmations,
+    count_issuance_confirmations,
+)
 from ..ledger.knit import Knit
 from ..ledger.node import AccountNode
 from .addrbook import AddrBook
@@ -185,6 +191,17 @@ class AsyncioP2PNode(BaseNode):
         # Attester public key -> where to pay its fees (``pay_to`` of its attestations, #412).
         self.fee_routes: dict[str, PeerAddress] = {}
         self._fee_task: "asyncio.Task | None" = None
+        # Witnessed issuance (#410). ``witness_peers`` are the daemons of the web's witness set
+        # that this node asks to credit its released rewards and to attest the debits of Knits
+        # it received. ``debit_witness`` (a ``ledger.finality.DebitWitness``) and
+        # ``claim_check`` (a ``token.issuance.ClaimCheck``) make this node one of them.
+        self.witness_peers: list[PeerAddress] = []
+        self.debit_witness = None
+        self.claim_check = None
+        self._claims: dict[str, Attestation] = {}        # issuance CID -> signed release claim
+        self._answered: dict[str, set[str]] = {}         # subject -> witness peers that answered
+        self._chase_task: "asyncio.Task | None" = None
+        self._send_lock = asyncio.Lock()   # one outgoing Knit at a time (nonce order)
         # Valid attestations per pending subject (Knit id or issuance CID), one per attester key.
         self.attestations: dict[str, dict[str, Attestation]] = {}
         self.feeds: dict[str, Feed] = {}
@@ -685,7 +702,17 @@ class AsyncioP2PNode(BaseNode):
         amount: int,
         timestamp: int,
     ) -> Knit:
-        """Propose, finalize, and locally apply a Knit with ``peer``."""
+        """Propose, finalize, and locally apply a Knit with ``peer``.
+
+        Sends from one node run one at a time: each signs the account's next nonce, so two at
+        once (an attester fee and a payment) would sign the same nonce.
+        """
+        async with self._send_lock:
+            return await self._send_knit(peer, to_pub, symbol, amount, timestamp)
+
+    async def _send_knit(
+        self, peer: PeerAddress, to_pub: str, symbol: str, amount: int, timestamp: int
+    ) -> Knit:
         if self.account is None:
             raise P2PError("node has no account")
         if amount <= 0:
@@ -761,6 +788,8 @@ class AsyncioP2PNode(BaseNode):
             self.account.pending.pop(knit.id, None)
             self.account.received_nonces.discard(nonce_key)
             return self._error("persist-failed", str(exc))
+        if knit.id in self.account.pending:
+            self._kick_witnesses()   # ask the witnesses to attest the payer's debit
         return {"kind": "knit-finalized", "knit": knit_to_record(knit)}
 
     def _validate_incoming_proposal(self, knit: Knit) -> None:
@@ -857,6 +886,8 @@ class AsyncioP2PNode(BaseNode):
         except WireError as exc:
             return self._error("bad-attestation", str(exc))
         kind = att.record.get("kind")
+        if kind == ISSUANCE_CREDIT_KIND:
+            return self._keep_issuance_credit(att)
         if kind == DEBIT_KIND:
             return self._keep_debit_attestation(att)
         if kind == VOTE_KIND:
@@ -931,9 +962,166 @@ class AsyncioP2PNode(BaseNode):
                 self.save_state()
             except (OSError, ValueError) as exc:
                 return self._error("persist-failed", str(exc))
-            if treasury.fees_owed and (self._fee_task is None or self._fee_task.done()):
-                self._fee_task = asyncio.get_running_loop().create_task(self.pay_attester_fees())
+            if treasury.witnessed:
+                self._kick_witnesses()   # credited, and fees payable, once the witnesses agree
+            else:
+                self._pay_fees_soon()
         return {"kind": "attestation-ack", "subject": cid, "status": status}
+
+    def _pay_fees_soon(self) -> None:
+        treasury = self.treasury
+        if treasury.fees_owed and (self._fee_task is None or self._fee_task.done()):
+            self._fee_task = asyncio.get_running_loop().create_task(self.pay_attester_fees())
+
+    # -- witnessed issuance (#410) -----------------------------------------
+
+    def _keep_issuance_credit(self, att: Attestation) -> dict:
+        """Count a witness's ``issuance-credit`` toward a reward awaiting the witnesses."""
+        cid = att.record.get("issuance")
+        treasury, account = self.treasury, self.account
+        if (treasury is None or account is None or not isinstance(cid, str)
+                or cid not in treasury.awaiting_witness):
+            return self._error("unknown-subject", "no reward awaits the witnesses for this issuance")
+        amount, policy = treasury.awaiting_witness[cid].amount, account.finality
+        if policy is None or count_issuance_confirmations(
+                cid, account.pub, amount, account.network, [att], policy) != 1:
+            return self._error("bad-attestation", "not a trusted witness credit for this issuance")
+        status = self._keep(cid, att)
+        if status == "pending" and treasury.confirm_issuance(
+                cid, self.attestations[cid].values()) is not None:
+            del self.attestations[cid]
+            status = "issued"
+            try:
+                self.save_state()
+            except (OSError, ValueError) as exc:
+                return self._error("persist-failed", str(exc))
+            self._pay_fees_soon()
+        return {"kind": "attestation-ack", "subject": cid, "status": status}
+
+    def _release_claim(self, cid: str) -> "Attestation | None":
+        """The signed release claim of a reward awaiting the witnesses (built once, kept)."""
+        claim = self._claims.get(cid)
+        if claim is not None:
+            return claim
+        from ..token.issuance import claim_record, sign_claim  # deferred: token imports p2p
+
+        inputs = self.treasury.release_inputs(cid)
+        if inputs is None:
+            return None
+        issuance, worker, consumer, job_cid, settlement, atts = inputs
+        units = atts[0].record.get("units") if atts else None
+        if not isinstance(units, int):
+            return None   # attesters that do not sign units cannot back a claim
+        addresses = [consumer, issuance.worker, *(a.record.get("attester") for a in atts)]
+        owners = [list(self.owner_records[a]) for a in dict.fromkeys(addresses)
+                  if a in self.owner_records]
+        claim = sign_claim(claim_record(
+            issuance, worker_pub=worker.pub, job_cid=job_cid, consumer=consumer, units=units,
+            network=worker.network, settlement=settlement, attestations=atts, owners=owners,
+        ), worker.priv)
+        self._claims[cid] = claim
+        return claim
+
+    def _kick_witnesses(self) -> None:
+        """Start a round of :meth:`chase_witnesses` unless one is running."""
+        if not self.witness_peers:
+            return
+        if self._chase_task is None or self._chase_task.done():
+            self._chase_task = asyncio.get_running_loop().create_task(self.chase_witnesses())
+
+    async def chase_witnesses(self) -> int:
+        """Ask the witness peers for what this node waits on; return the attestations kept.
+
+        For every reward awaiting the witnesses it sends the signed release claim
+        (``issuance-claim``), and for every pending received Knit a ``debit-request``. Each goes
+        only to the witness peers that have not answered it yet, claims in the order of the
+        consumers' nonces, so no witness is asked twice for an answer it gave. A claim keeps
+        going to the witnesses that missed it after the reward was credited, while this process
+        runs, so a witness that was offline catches up; it is dropped once all answered.
+        """
+        if not self.witness_peers:
+            return 0
+        treasury, account = self.treasury, self.account
+        if treasury is not None and treasury.witnessed:
+            for cid in treasury.awaiting_witness:
+                self._release_claim(cid)
+        live_debits = set(account.pending) if account is not None else set()
+        for subject in list(self._answered):
+            if subject not in self._claims and subject not in live_debits:
+                del self._answered[subject]
+        claims = sorted(self._claims.items(), key=lambda kv: _claim_order(kv[1]))
+        requests = [(cid, {"kind": "issuance-claim", "claim": attestation_to_record(c)})
+                    for cid, c in claims]
+        if account is not None:
+            requests += [(kid, {"kind": "debit-request", "knit": knit_to_record(k)})
+                         for kid, k in sorted(account.pending.items(),
+                                              key=lambda kv: kv[1].from_nonce)]
+        counts = await asyncio.gather(*(self._ask_witness(peer, requests)
+                                        for peer in self.witness_peers))
+        for cid in list(self._claims):
+            if self._answered.get(cid, set()) >= {p.uri() for p in self.witness_peers}:
+                del self._claims[cid]
+                del self._answered[cid]
+        return sum(counts)
+
+    async def _ask_witness(self, peer: PeerAddress, requests) -> int:
+        """Send ``peer`` every request it has not answered, in order; keep what it attests."""
+        kept, key = 0, peer.uri()
+        for subject, msg in requests:
+            answered = self._answered.setdefault(subject, set())
+            if key in answered:
+                continue
+            try:
+                reply = await self._roundtrip(peer, msg)
+            except (P2PError, WireError, OSError, asyncio.TimeoutError):
+                return kept   # unreachable now: try again next round
+            if reply.get("kind") != "witness-attestation":
+                if reply.get("code") in ("bad-claim", "bad-knit", "not-a-witness"):
+                    answered.add(key)   # a final answer: do not ask this peer again
+                continue      # refused for now (for example a nonce it has not seen yet)
+            answered.add(key)
+            try:
+                att = attestation_from_record(reply.get("attestation"))
+            except WireError:
+                continue
+            status = self._handle_attestation({"attestation": attestation_to_record(att)})
+            if status.get("kind") == "attestation-ack":
+                kept += 1
+        return kept
+
+    def _handle_issuance_claim(self, msg: dict) -> dict:
+        """As a witness: check a release claim, credit it in the view, persist, attest."""
+        if self.debit_witness is None or self.claim_check is None:
+            return self._error("not-a-witness", "this node is not a witness of the web")
+        from ..token.issuance import ClaimError, witness_claim  # deferred: token imports p2p
+
+        try:
+            claim = attestation_from_record(msg.get("claim"))
+            credit = witness_claim(self.debit_witness, claim, self.claim_check)
+        except (WireError, ClaimError) as exc:
+            return self._error("bad-claim", str(exc))
+        except FinalityError as exc:
+            return self._error("refused", str(exc))
+        return self._witness_reply(credit)
+
+    def _handle_debit_request(self, msg: dict) -> dict:
+        """As a witness: attest a received Knit's debit against the view, persist, attest."""
+        if self.debit_witness is None:
+            return self._error("not-a-witness", "this node is not a witness of the web")
+        try:
+            att = self.debit_witness.attest_debit(knit_from_record(msg.get("knit")))
+        except WireError as exc:
+            return self._error("bad-knit", str(exc))
+        except FinalityError as exc:
+            return self._error("refused", str(exc))
+        return self._witness_reply(att)
+
+    def _witness_reply(self, att) -> dict:
+        try:
+            self.save_state()   # the view is on disk before the attestation leaves
+        except (OSError, ValueError) as exc:
+            return self._error("persist-failed", str(exc))
+        return {"kind": "witness-attestation", "attestation": attestation_to_record(att)}
 
     async def pay_attester_fees(self, timestamp: int | None = None) -> int:
         """Send each owed attester fee (``treasury.fees_owed``) as a PLS Knit; return PLS-wei paid.
@@ -1120,6 +1308,10 @@ class AsyncioP2PNode(BaseNode):
             return self._handle_knit_proposal(msg)
         elif kind == "knit-finalize":
             return self._handle_knit_finalize(msg)
+        elif kind == "issuance-claim":
+            return self._handle_issuance_claim(msg)
+        elif kind == "debit-request":
+            return self._handle_debit_request(msg)
         elif kind == "equivocation-report":
             return self._handle_equivocation_report(msg)
         elif kind == "attestation":
@@ -1131,3 +1323,10 @@ class AsyncioP2PNode(BaseNode):
         elif kind == PEER_EXCHANGE_KIND:
             return self._handle_peer_exchange(msg, source_id)
         return self._error("unknown-kind", str(kind))
+
+
+def _claim_order(claim: Attestation) -> tuple:
+    """Send claims in the order of their settlement's sender nonce (then by CID)."""
+    settlement = claim.record.get("settlement") or {}
+    return (settlement.get("from", ""), settlement.get("from_nonce", -1), claim.cid)
+

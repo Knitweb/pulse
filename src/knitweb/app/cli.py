@@ -42,7 +42,7 @@ from ..core.pulse import Pulse, Beat
 from ..lens import KnitwebLensAdapter
 from ..fabric.checkpoint import CheckpointWitness, FinalityGadget
 from ..fabric.coop import CoopConfig, CoopVerifier
-from ..ledger.finality import FinalityPolicy
+from ..ledger.finality import DebitWitness, FinalityPolicy
 from ..ledger.node import AccountNode
 from ..p2p.checkpoint_duty import CheckpointDuty, genesis_checkpoint
 from ..p2p.node import AsyncioP2PNode, PeerAddress
@@ -50,6 +50,7 @@ from ..p2p.bootstrap import check_region, order_relays, verify_registry
 from ..p2p.owner import did_key, profile_record
 from ..p2p.relay import HttpPoster, RelayPool
 from ..p2p.transport import parse_peer_uri
+from ..token.issuance import ClaimCheck
 from ..token.mint import EmissionPolicy, Treasury
 
 __all__ = [
@@ -293,6 +294,11 @@ def _witness_path(wallet_path: str) -> str:
     return wallet_path + ".checkpoint"
 
 
+def _debit_witness_path(wallet_path: str) -> str:
+    """Where a witness daemon keeps its view of balances, nonces and issuance (#410)."""
+    return wallet_path + ".witness"
+
+
 def _escrow_state(p2p: "AsyncioP2PNode | None") -> dict | None:
     """The daemon's escrow snapshot body, or ``None`` while its treasury is unused."""
     treasury = getattr(p2p, "treasury", None)
@@ -305,10 +311,14 @@ def _escrow_state(p2p: "AsyncioP2PNode | None") -> dict | None:
 
 
 def _save_state(node: AccountNode, path: str, p2p: "AsyncioP2PNode | None" = None) -> None:
-    """Save the wallet, then (once its treasury was used) the daemon's escrow file."""
+    """Save the wallet, then (once its treasury was used) the daemon's escrow file, then the
+    witness view of a witness daemon."""
     store.save_node(node, path)
     if _escrow_state(p2p) is not None:
         store.save_escrow(p2p.treasury, _escrow_path(path), p2p.owner_records.values())
+    witness = getattr(p2p, "debit_witness", None)
+    if witness is not None:
+        store.save_debit_witness(witness, _debit_witness_path(path))
 
 
 def _autosave_once(
@@ -344,6 +354,19 @@ async def _autosave_loop(
     last = node.braid.head.cid
     while not stop.is_set():
         last = _autosave_once(node, path, last, p2p)
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=poll_s)
+        except asyncio.TimeoutError:
+            pass
+
+
+async def _chase_loop(p2p: AsyncioP2PNode, stop: "asyncio.Event", poll_s: float) -> None:
+    """Ask the witness peers for what the daemon waits on, every ``poll_s``, until ``stop``."""
+    while not stop.is_set():
+        try:
+            await p2p.chase_witnesses()
+        except Exception as exc:  # noqa: BLE001 - one bad round must not stop the loop
+            print(f"  witness round failed: {exc}")
         try:
             await asyncio.wait_for(stop.wait(), timeout=poll_s)
         except asyncio.TimeoutError:
@@ -398,7 +421,17 @@ class NodeConfig:
     * ``witnesses`` (``--witness``, ``PULSE_WITNESSES`` comma-separated): trusted witness
       public keys. A received Knit is confirmed once ``witness_quorum``
       (``--witness-quorum``, ``PULSE_WITNESS_QUORUM``; default ⌊2n/3⌋+1) of them attest the
-      sender's debit. With no witnesses, received credit stays pending.
+      sender's debit. With no witnesses, received credit stays pending. Every daemon of one
+      PLS web uses the same set and quorum (docs/FINALITY.md); the daemon prints its id.
+      A daemon whose wallet key is one of them is a witness: it attests debits and credits
+      checked release claims (``debit-request``, ``issuance-claim``), and keeps its view in
+      ``<wallet>.witness``.
+    * ``witness_peers`` (``--witness-peer``, ``PULSE_WITNESS_PEERS`` comma-separated;
+      ``HOST:PORT`` or a peer URI): the witness daemons this daemon asks. With them, a
+      released reward is credited only once a witness quorum has checked its release claim
+      (``Treasury(witnessed=True)``, #410), and the daemon asks them to attest the debits of
+      the Knits it receives. Without them, a released reward is credited at once, as before,
+      and is spendable here but never final at a remote receiver.
     * ``attestations_required`` (``--attestations-required``,
       ``PULSE_ATTESTATIONS_REQUIRED``; default 1): independent owners whose work attestations
       release a reward escrowed in this daemon's treasury.
@@ -459,6 +492,7 @@ class NodeConfig:
 
     witnesses: tuple[str, ...] = ()
     witness_quorum: int | None = None
+    witness_peers: tuple[str, ...] = ()
     attestations_required: int = 1
     mint_unit_price: int = DEFAULT_MINT_UNIT_PRICE
     delegation: str | None = None
@@ -497,6 +531,11 @@ class NodeConfig:
             crypto.address(key)  # raises unless lowercase 33-byte compressed hex
         if self.witness_quorum is not None and not self.witnesses:
             raise ValueError("a witness quorum needs witness keys")
+        object.__setattr__(self, "witness_peers", tuple(self.witness_peers))
+        if self.witness_peers and not self.witnesses:
+            raise ValueError("witness peers need the witness keys (--witness)")
+        for peer in self.witness_peers:
+            _checkpoint_peer(peer)  # raises unless HOST:PORT or a peer URI
         self.finality()  # checks the quorum bounds
         k = self.attestations_required
         if not isinstance(k, int) or isinstance(k, bool) or k < 1:
@@ -569,6 +608,9 @@ class NodeConfig:
                 k.strip() for k in environ.get("PULSE_WITNESSES", "").split(",") if k.strip()
             ),
             "witness_quorum": _env_int(environ, "PULSE_WITNESS_QUORUM"),
+            "witness_peers": tuple(
+                u.strip() for u in environ.get("PULSE_WITNESS_PEERS", "").split(",") if u.strip()
+            ),
             "attestations_required": _env_int(environ, "PULSE_ATTESTATIONS_REQUIRED"),
             "mint_unit_price": _env_int(environ, "PULSE_MINT_UNIT_PRICE"),
             "delegation": environ.get("PULSE_DELEGATION") or None,
@@ -706,6 +748,8 @@ async def run_node(
     relay_poster: HttpPoster | None = None,
     on_slash=None,
     checkpoint_state=None,
+    witness_genesis: "dict[str, int] | None" = None,
+    witness_poll_s: float = 5.0,
 ) -> AsyncioP2PNode:
     """Run a node daemon: serve feed sync + accept incoming Knits until ``stop``.
 
@@ -731,6 +775,12 @@ async def run_node(
     gadget's hook for verified slashing evidence (a ``VoteSlashing``), and
     ``checkpoint_state(epoch)`` gives each epoch's state CID (default: a marker without payload).
     The witness's last vote persists in ``<wallet>.checkpoint``.
+
+    A daemon whose wallet key is in ``config.witnesses`` is a witness of the web (#410). Its
+    view of balances starts from ``witness_genesis`` (``{public key: PLS-wei}``, development
+    only) and persists in ``<wallet>.witness``. With ``config.witness_peers`` the daemon asks
+    those witnesses every ``witness_poll_s`` seconds, and at once on a release or a received
+    Knit, for what it waits on (``AsyncioP2PNode.chase_witnesses``).
     """
     config = NodeConfig.from_env() if config is None else config
     relay_urls = config.relay_urls()  # a bad bootstrap registry stops the start here
@@ -741,6 +791,7 @@ async def run_node(
         attestations_required=config.attestations_required,
         committee_size=config.attester_committee,
         attester_fee_bps=config.attester_fee_bps,
+        witnessed=bool(config.witness_peers),
     )
     gadget = None
     if config.checkpoints:
@@ -758,6 +809,17 @@ async def run_node(
         p2p.coop = CoopVerifier(node.priv, config.witnesses, config.coop_config(), gadget=gadget)
     p2p.personhood_scope = config.personhood_scope
     p2p.personhood_verifiers = frozenset(config.personhood_verifiers)
+    p2p.witness_peers = [_checkpoint_peer(peer) for peer in config.witness_peers]
+    if node.pub in config.witnesses:
+        p2p.debit_witness = store.load_debit_witness(_debit_witness_path(path), node.priv) or \
+            DebitWitness(node.priv, network=node.network, genesis={
+                pub: {"PLS": amount} for pub, amount in (witness_genesis or {}).items()})
+        p2p.claim_check = ClaimCheck(
+            network=node.network, attestations_required=config.attestations_required,
+            policy=EmissionPolicy(unit_price=config.mint_unit_price),
+            personhood_scope=config.personhood_scope,
+            personhood_verifiers=frozenset(config.personhood_verifiers),
+        )
     duty = None
     if gadget is not None:
         witness = CheckpointWitness(node.priv, network=node.network)
@@ -786,7 +848,11 @@ async def run_node(
     if node.finality is None:
         print("  received credit stays pending: no witnesses configured")
     else:
-        print(f"  witnesses: {len(config.witnesses)}, quorum {node.finality.required}")
+        role = ", this daemon is one" if p2p.debit_witness is not None else ""
+        print(f"  witnesses: {len(config.witnesses)}, quorum {node.finality.required}{role}, "
+              f"set {node.finality.set_id(node.network)}")
+    if p2p.witness_peers:
+        print(f"  witnessed issuance: {len(p2p.witness_peers)} witness peer(s)")
     if duty is not None:
         role = "witness" if node.pub in config.witnesses else "observer"
         print(f"  checkpoints: epoch {config.epoch_length_ms} ms from "
@@ -802,11 +868,15 @@ async def run_node(
         ready.set()
     stop = stop or asyncio.Event()
     saver = asyncio.create_task(_autosave_loop(node, path, stop, autosave_poll_s, p2p))
+    chaser = (asyncio.create_task(_chase_loop(p2p, stop, witness_poll_s))
+              if p2p.witness_peers else None)
     epochs = asyncio.create_task(duty.run(stop)) if duty is not None else None
     try:
         await stop.wait()
     finally:
         saver.cancel()
+        if chaser is not None:
+            chaser.cancel()
         if epochs is not None:
             epochs.cancel()
         _save_state(node, path, p2p)  # final snapshot on clean shutdown
@@ -992,6 +1062,9 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="trusted witness public key (repeatable; env PULSE_WITNESSES)")
     n.add_argument("--witness-quorum", type=int, default=None,
                    help="witness attestations needed (default 2n/3+1; env PULSE_WITNESS_QUORUM)")
+    n.add_argument("--witness-peer", action="append", default=None,
+                   help="HOST:PORT or peer URI of a witness daemon: released rewards wait for "
+                        "the witness quorum (repeatable; env PULSE_WITNESS_PEERS)")
     n.add_argument("--attestations-required", type=int, default=None,
                    help="independent owners to release an escrowed reward "
                         "(default 1; env PULSE_ATTESTATIONS_REQUIRED)")
@@ -1129,6 +1202,7 @@ def main(argv: list[str] | None = None) -> int:
             config = NodeConfig.from_env(
                 witnesses=tuple(args.witness) if args.witness else None,
                 witness_quorum=args.witness_quorum,
+                witness_peers=tuple(args.witness_peer) if args.witness_peer else None,
                 attestations_required=args.attestations_required,
                 mint_unit_price=args.mint_unit_price,
                 delegation=args.delegation,

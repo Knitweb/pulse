@@ -33,6 +33,11 @@ provable:
     chooses who attests: :meth:`Treasury.draw_committee` draws m owners per reward from a
     seed (:func:`committee_seed`), and only they count. With personhood-bound owners
     (:func:`knitweb.p2p.owner.resolve_person`) each person holds one seat.
+  * **Witnessed (opt-in, #410).** With ``Treasury(witnessed=True)`` a released reward is not
+    credited at once. It waits until a quorum of the PLS web's witnesses has checked its
+    release claim (:mod:`knitweb.token.issuance`) and credited it in their views
+    (:meth:`Treasury.confirm_issuance`). Only then is it spendable, and final at a remote
+    receiver.
 
 The full economic loop is :meth:`Treasury.reward_verified_work`: verify → settle the
 consumer's escrow to the worker (conservation-preserving) → mint the bounded reward into
@@ -49,8 +54,16 @@ from ..core.pulse import Pulse
 from ..fabric.attest import Attestation, attest
 from ..ledger import blob
 from ..ledger.fiber import Fiber
+from ..ledger.finality import count_issuance_confirmations
+from ..ledger.knit import Knit
 from ..ledger.node import AccountNode
 from ..p2p.standing import BASE_WEIGHT_BPS, PeerStanding
+from ..p2p.wire import (
+    attestation_from_record,
+    attestation_to_record,
+    knit_from_record,
+    knit_to_record,
+)
 from ..pouw.committee import select_committee
 from ..pouw.job import SynapticCompileJob, WorkProof, verify
 
@@ -64,6 +77,7 @@ __all__ = [
     "metered_units",
     "committee_seed",
     "attester_fee",
+    "counted_attestations",
 ]
 
 NATIVE = "PLS"
@@ -230,7 +244,8 @@ def attest_useful_work(
     """Re-execute ``job`` and, only if the proof verifies, sign a work attestation.
 
     The attestation binds the attester's address to ``issuance`` (by CID), the job (by
-    :attr:`~knitweb.pouw.job.SynapticCompileJob.cid`), the result digest and the verdict
+    :attr:`~knitweb.pouw.job.SynapticCompileJob.cid`), the result digest, the metered units
+    (:func:`metered_units`, which witnesses check the mint against, #410) and the verdict
     ``"useful"``. Raises ``ValueError`` when the work does not verify, so no attestation
     exists for a job that did not produce useful data.
     """
@@ -241,6 +256,7 @@ def attest_useful_work(
         "issuance": issuance.cid,
         "job": job.cid,
         "job_digest": proof.digest,
+        "units": metered_units(proof),
         "verdict": USEFUL,
         "attester": crypto.address(crypto.public_from_private(attester_priv)),
     }
@@ -280,12 +296,71 @@ def committee_seed(issuance_cid: str, checkpoint: str | None = None) -> bytes:
     return crypto.sha256(canonical.encode([COMMITTEE_DOMAIN, issuance_cid, checkpoint or ""]))
 
 
+def counted_attestations(
+    attestations: Iterable[Attestation],
+    *,
+    issuance_cid: str,
+    job_cid: str,
+    job_digest: str,
+    owner_of: Mapping[str, str],
+    excluded: set,
+    members: Iterable[str] | None = None,
+    units: int | None = None,
+) -> dict[str, Attestation]:
+    """The work attestations that count toward a release, one per owner (#387, #411).
+
+    An attestation counts when it is validly signed by its ``attester``, names the issuance,
+    the job CID and the job digest with the verdict ``"useful"`` (and, when ``units`` is given,
+    those metered units), and the attester has a known owner outside ``excluded`` (and inside
+    ``members`` when given). Returns owner -> the attestation of its smallest attesting key.
+    Malformed entries are skipped. :meth:`Treasury.release` and the witnesses' claim check
+    (:func:`knitweb.token.issuance.verify_claim`) count the same way.
+    """
+    members = None if members is None else set(members)
+    owners: dict[str, Attestation] = {}
+    for att in attestations:
+        if not isinstance(att, Attestation) or not isinstance(att.record, dict):
+            continue
+        record = att.record
+        try:
+            if (
+                record.get("kind") != WORK_ATTESTATION_KIND
+                or record.get("issuance") != issuance_cid
+                or record.get("job") != job_cid
+                or record.get("job_digest") != job_digest
+                or record.get("verdict") != USEFUL
+                or (units is not None and record.get("units") != units)
+            ):
+                continue
+            owner = owner_of.get(record.get("attester"))
+            if not owner or owner in excluded:
+                continue
+            if members is not None and owner not in members:
+                continue  # not drawn for this reward
+            if att.verify(author_field="attester"):
+                kept = owners.get(owner)
+                if kept is None or att.author_pub < kept.author_pub:
+                    owners[owner] = att
+        except (TypeError, ValueError):
+            continue
+    return owners
+
+
 @dataclass(frozen=True)
 class _EscrowedReward:
     issuance: Issuance
     worker: AccountNode
     consumer_address: str
     job_cid: str
+    escrow_knit: Knit | None = None   # the consumer's settlement to the worker (witnessed, #410)
+
+
+@dataclass(frozen=True)
+class _AwaitingWitness:
+    """A released reward that waits for the witnesses' ``issuance-credit`` quorum (#410)."""
+
+    entry: _EscrowedReward
+    attestations: tuple[Attestation, ...]   # the counted work attestations, one per owner
 
 
 class Treasury:
@@ -306,6 +381,7 @@ class Treasury:
         attestations_required: int = 1,
         committee_size: int | None = None,
         attester_fee_bps: int = 0,
+        witnessed: bool = False,
     ) -> None:
         if not isinstance(attestations_required, int) or isinstance(attestations_required, bool):
             raise TypeError("attestations_required must be int")
@@ -333,6 +409,10 @@ class Treasury:
         self.fees_owed: dict[str, int] = {}
         self.total_pending = 0
         self._escrowed: dict[str, _EscrowedReward] = {}  # issuance CID -> escrowed reward
+        # Released rewards are credited only once the witnesses confirm them (#410). ``total_
+        # pending`` keeps counting them until then: they are not spendable.
+        self.witnessed = bool(witnessed)
+        self._awaiting: dict[str, _AwaitingWitness] = {}
         self.policy = policy or EmissionPolicy()
         # The Pulse binds issuance to the heartbeat: the epoch a mint falls in is
         # derived from its (injected) timestamp via ``pulse.epoch_at``. ``None``
@@ -410,8 +490,9 @@ class Treasury:
         job_cid = job.cid  # before any state change: attestations must name this job
 
         # 3. settle escrow consumer -> worker (conservation-preserving)
+        settlement = None
         if escrow > 0:
-            consumer.transfer_to(worker, NATIVE, escrow, timestamp)
+            settlement = consumer.transfer_to(worker, NATIVE, escrow, timestamp)
 
         # 4. bounded mint — Pulse-gated and, with a unit price, metered. The epoch is
         #    derived from the injected timestamp; when both a Pulse and an epoch_cap are
@@ -450,7 +531,7 @@ class Treasury:
         )
         if amount > 0:
             self._escrowed[issuance.cid] = _EscrowedReward(
-                issuance, worker, consumer.address, job_cid
+                issuance, worker, consumer.address, job_cid, settlement
             )
             self.total_pending += amount
             self.total_minted += amount
@@ -464,6 +545,43 @@ class Treasury:
     def pending_rewards(self) -> dict[str, Issuance]:
         """Escrowed issuances awaiting attestation, by issuance CID."""
         return {cid: e.issuance for cid, e in self._escrowed.items()}
+
+    @property
+    def awaiting_witness(self) -> dict[str, Issuance]:
+        """Released issuances whose credit waits for the witness quorum, by issuance CID."""
+        return {cid: a.entry.issuance for cid, a in self._awaiting.items()}
+
+    def release_inputs(self, issuance_cid: str):
+        """``(issuance, worker, consumer address, job CID, escrow Knit, attestations)`` of a
+        reward awaiting the witnesses, for its release claim; ``None`` if there is none."""
+        a = self._awaiting.get(issuance_cid)
+        if a is None:
+            return None
+        e = a.entry
+        return e.issuance, e.worker, e.consumer_address, e.job_cid, e.escrow_knit, a.attestations
+
+    def confirm_issuance(self, issuance_cid: str, credits: Iterable) -> Issuance | None:
+        """Credit a reward awaiting the witnesses once a quorum of them credited it (#410).
+
+        ``credits`` are signed ``issuance-credit`` records; they count against the worker's
+        witness policy (``worker.finality``). Returns the issuance when it is credited, else
+        ``None`` (it keeps waiting).
+        """
+        a = self._awaiting.get(issuance_cid)
+        if a is None:
+            return None
+        worker, issuance = a.entry.worker, a.entry.issuance
+        policy = worker.finality
+        if policy is None:
+            return None
+        confirmed = count_issuance_confirmations(
+            issuance_cid, worker.pub, issuance.amount, worker.network, credits, policy)
+        if confirmed < policy.required:
+            return None
+        self._coinbase(worker, issuance.amount, issuance)
+        self.total_pending -= issuance.amount
+        del self._awaiting[issuance_cid]
+        return issuance
 
     def committee(self, issuance_cid: str) -> tuple[str, ...] | None:
         """The owners drawn to attest an escrowed reward, or ``None`` if none was drawn."""
@@ -527,7 +645,9 @@ class Treasury:
         With ``committee_size`` set, only owners of the committee drawn for this reward
         (:meth:`draw_committee`) count, and nothing is paid out before one is drawn.
         Nothing is paid out while the consumer's or the worker's owner is unknown. Returns the
-        issuance when paid out, else ``None`` (it stays escrowed).
+        issuance when paid out, else ``None`` (it stays escrowed). A ``witnessed`` treasury
+        does not credit it here: the reward then waits for :meth:`confirm_issuance`, and stays
+        in ``total_pending`` until then.
         """
         entry = self._escrowed.get(issuance_cid)
         if entry is None:
@@ -541,39 +661,25 @@ class Treasury:
             members = self._committees.get(issuance_cid)
             if members is None:
                 return None  # no committee drawn yet (draw_committee)
-        owners: dict[str, str] = {}  # counted owner -> its attesting key (smallest)
-        for att in attestations:
-            if not isinstance(att, Attestation) or not isinstance(att.record, dict):
-                continue
-            record = att.record
-            try:
-                if (
-                    record.get("kind") != WORK_ATTESTATION_KIND
-                    or record.get("issuance") != issuance_cid
-                    or record.get("job") != entry.job_cid
-                    or record.get("job_digest") != issuance.job_digest
-                    or record.get("verdict") != USEFUL
-                ):
-                    continue
-                owner = owner_of.get(record.get("attester"))
-                if not owner or owner in excluded:
-                    continue
-                if members is not None and owner not in members:
-                    continue  # not drawn for this reward
-                if att.verify(author_field="attester"):
-                    owners[owner] = min(owners.get(owner, att.author_pub), att.author_pub)
-            except (TypeError, ValueError):
-                continue
+        owners = counted_attestations(
+            attestations, issuance_cid=issuance_cid, job_cid=entry.job_cid,
+            job_digest=issuance.job_digest, owner_of=owner_of, excluded=excluded,
+            members=members,
+        )
         k = self.attestations_required
         if len(owners) < k:
             return None
-        self._coinbase(entry.worker, issuance.amount, issuance)
+        if self.witnessed:
+            self._awaiting[issuance_cid] = _AwaitingWitness(
+                entry, tuple(owners[o] for o in sorted(owners)))
+        else:
+            self._coinbase(entry.worker, issuance.amount, issuance)
+            self.total_pending -= issuance.amount
         fee = attester_fee(issuance.amount, self.attester_fee_bps, k)
         if fee:
             for owner in sorted(owners)[:k]:  # one fee per counted owner, k in all
-                pub = owners[owner]
+                pub = owners[owner].author_pub
                 self.fees_owed[pub] = self.fees_owed.get(pub, 0) + fee
-        self.total_pending -= issuance.amount
         del self._escrowed[issuance_cid]
         self._committees.pop(issuance_cid, None)
         return issuance
@@ -582,21 +688,24 @@ class Treasury:
         """The escrow state as a canonical record, for :func:`knitweb.store.save_escrow`.
 
         It holds the escrowed rewards, the rewarded job digests (so a proof is not rewarded
-        twice across a restart) and ``total_minted``.
+        twice across a restart) and ``total_minted``. A witnessed treasury also keeps each
+        consumer's settlement Knit and the released rewards that wait for the witnesses, with
+        their counted attestations.
         """
         return {
             "escrow": [
                 {
-                    "cid": cid,
-                    "issuance": e.issuance.to_record(),
-                    "epoch": e.issuance.epoch,
-                    "consumer": e.consumer_address,
-                    "job": e.job_cid,
+                    **_entry_record(cid, e),
                     **({"committee": list(self._committees[cid])}
                        if cid in self._committees else {}),
                 }
                 for cid, e in self._escrowed.items()
             ],
+            **({"awaiting": [
+                {**_entry_record(cid, a.entry),
+                 "attestations": [attestation_to_record(att) for att in a.attestations]}
+                for cid, a in self._awaiting.items()
+            ]} if self._awaiting else {}),
             "rewarded": sorted(self._rewarded_digests),
             "total_minted": self.total_minted,
             **({"fees_owed": [[pub, amt] for pub, amt in sorted(self.fees_owed.items())]}
@@ -615,30 +724,23 @@ class Treasury:
         entries = []
         committees: dict[str, tuple[str, ...]] = {}
         for rec in record.get("escrow") or []:
-            r = rec["issuance"]
-            issuance = Issuance(
-                worker=r["worker"], amount=r["amount"], escrow=r["escrow"],
-                job_digest=r["job_digest"], timestamp=r["timestamp"], epoch=rec.get("epoch"),
-            )
-            if issuance.to_record() != r or issuance.cid != rec.get("cid"):
-                raise ValueError("escrowed issuance does not match its CID")
-            if not _is_int(issuance.amount) or issuance.amount <= 0:
-                raise ValueError("escrowed amount must be a positive int")
-            if issuance.epoch is not None and not _is_int(issuance.epoch):
-                raise ValueError("escrowed epoch must be int or null")
-            if issuance.worker != worker.address:
-                raise ValueError("escrowed reward belongs to another wallet")
-            consumer, job_cid = rec.get("consumer"), rec.get("job")
-            if not isinstance(consumer, str) or not isinstance(job_cid, str):
-                raise ValueError("escrowed reward needs a consumer address and a job CID")
+            entry = _entry_from_record(rec, worker)
             committee = rec.get("committee")
             if committee is not None and not (
                 isinstance(committee, list) and all(isinstance(o, str) for o in committee)
             ):
                 raise ValueError("an escrowed committee must be a list of owner ids")
-            entries.append(_EscrowedReward(issuance, worker, consumer, job_cid))
+            entries.append(entry)
             if committee is not None:
-                committees[issuance.cid] = tuple(committee)
+                committees[entry.issuance.cid] = tuple(committee)
+        awaiting = []
+        for rec in record.get("awaiting") or []:
+            atts = rec.get("attestations")
+            if not isinstance(atts, list):
+                raise ValueError("a reward awaiting the witnesses needs its attestations")
+            awaiting.append(_AwaitingWitness(
+                _entry_from_record(rec, worker),
+                tuple(attestation_from_record(a) for a in atts)))
         rewarded = record.get("rewarded") or []
         total_minted = record.get("total_minted", 0)
         if not all(isinstance(d, str) for d in rewarded):
@@ -667,6 +769,13 @@ class Treasury:
                 self._epoch_minted[issuance.epoch] = (
                     self._epoch_minted.get(issuance.epoch, 0) + issuance.amount
                 )
+        for a in awaiting:
+            issuance = a.entry.issuance
+            self._rewarded_digests.add(issuance.job_digest)
+            if worker.braid.contains_knit(issuance.cid):
+                continue  # the witnesses confirmed it before the record was rewritten
+            self._awaiting[issuance.cid] = a
+            self.total_pending += issuance.amount
 
     def expire_pending(self, now: int, max_age: int) -> int:
         """Drop escrowed rewards older than ``max_age``; return the PLS-wei dropped.
@@ -706,3 +815,38 @@ class Treasury:
             knit=issuance.cid,
         )
         return worker.braid.weave(coinbase)
+
+
+def _entry_record(cid: str, e: _EscrowedReward) -> dict:
+    return {
+        "cid": cid,
+        "issuance": e.issuance.to_record(),
+        "epoch": e.issuance.epoch,
+        "consumer": e.consumer_address,
+        "job": e.job_cid,
+        **({"settlement": knit_to_record(e.escrow_knit)} if e.escrow_knit is not None else {}),
+    }
+
+
+def _entry_from_record(rec: dict, worker: AccountNode) -> _EscrowedReward:
+    r = rec["issuance"]
+    issuance = Issuance(
+        worker=r["worker"], amount=r["amount"], escrow=r["escrow"],
+        job_digest=r["job_digest"], timestamp=r["timestamp"], epoch=rec.get("epoch"),
+    )
+    if issuance.to_record() != r or issuance.cid != rec.get("cid"):
+        raise ValueError("escrowed issuance does not match its CID")
+    if not _is_int(issuance.amount) or issuance.amount <= 0:
+        raise ValueError("escrowed amount must be a positive int")
+    if issuance.epoch is not None and not _is_int(issuance.epoch):
+        raise ValueError("escrowed epoch must be int or null")
+    if issuance.worker != worker.address:
+        raise ValueError("escrowed reward belongs to another wallet")
+    consumer, job_cid = rec.get("consumer"), rec.get("job")
+    if not isinstance(consumer, str) or not isinstance(job_cid, str):
+        raise ValueError("escrowed reward needs a consumer address and a job CID")
+    settlement = rec.get("settlement")
+    knit = knit_from_record(settlement) if settlement is not None else None
+    if knit is not None and (knit.to_pub != worker.pub or knit.amount != issuance.escrow):
+        raise ValueError("the settlement knit does not pay this escrow to this wallet")
+    return _EscrowedReward(issuance, worker, consumer, job_cid, knit)
