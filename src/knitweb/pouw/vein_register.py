@@ -3,8 +3,8 @@
 This module registers the "smart-contract-procedure" job class into Pulse's PoUW
 registry, mirroring the pattern used by quantum/pouw_register.py.
 
-When knitweb_vein is installed, this module is imported (e.g., in app/__init__.py)
-to wire contract execution into the settlement pipeline.
+Import this module to wire contract execution (:mod:`knitweb.pouw.vein_exec`) into the
+settlement pipeline.
 """
 
 from __future__ import annotations

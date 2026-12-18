@@ -56,7 +56,7 @@ workload feed).
 | Repo | Reason |
 |---|---|
 | `Knitweb/lens` | integrated as `src/knitweb/lens` + `interpret/` + `quantum/lens_gateway` |
-| `Knitweb/vein` | integrated as `pouw/vein_bridge.py` + `pouw/vein_register.py` |
+| `Knitweb/vein` | integrated as `pouw/vein_exec.py` + `pouw/vein_bridge.py` + `pouw/vein_register.py` |
 | `Knitweb/bt` | DEX research absorbed by the ledger (`ledger/knit`, CRYPTO_CORPUS_STUDY) |
 | `Knitweb/knitweb` | field-kit monorepo spec superseded by pulse + the field orgs |
 | `Knitweb/k.nitweb.art` | gallery content superseded by `web/` in pulse + knitweb.github.io |

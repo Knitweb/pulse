@@ -1,17 +1,15 @@
 """Integration test: Vein contract procedures over the Fabric.
 
 Verifies the flow between two local Webs:
-  1. Node A executes a smart contract procedure (knitweb_vein)
+  1. Node A executes a smart contract procedure (pouw.vein_exec)
   2. Node A publishes contract + proof into its Web (pouw.vein_bridge)
   3. Node B receives both records (handed over as anti-entropy would deliver them)
   4. Node B independently re-verifies the proof from the woven records
   5. A tampered proof fails verification
 
-Contract records keep each procedure body as an inline expression dict. The last
-knitweb_vein release (0.1.1; the repo is archived) cannot build a record from a
-``ProcedureSpec``: ``ProcedureSpec.to_record()`` calls ``knitweb_vein.canonical.cid``,
-which that module does not define, and the executor cannot resolve a body CID
-either (issue #347). Inline bodies are the form its executor actually runs.
+Contract records keep each procedure body as an inline expression dict, the one form
+the executor runs. These tests need no external package: the executor lives in
+``knitweb.pouw.vein_exec`` and runs in CI like every other test (#451).
 """
 
 from __future__ import annotations
@@ -21,47 +19,17 @@ import unittest
 from knitweb.core import canonical
 from knitweb.fabric.web import Web
 from knitweb.pouw.vein_bridge import publish_contract, publish_proof
+from knitweb.pouw.vein_exec import (
+    ContractProof,
+    ProcedureSpec,
+    SmartContractProcedureJob,
+    SmartContractRecord,
+    execute,
+    verify,
+)
 from knitweb.pouw.vein_register import *  # noqa: F401,F403
 
-# Import Vein functionality (requires knitweb_vein installed)
-try:
-    from knitweb_vein import (
-        ContractProof,
-        SmartContractProcedureJob,
-        SmartContractRecord,
-        ProcedureSpec,
-        execute,
-        verify,
-    )
-    VEIN_AVAILABLE = True
-except ImportError:
-    VEIN_AVAILABLE = False
 
-
-def _contract_record(contract: SmartContractRecord) -> dict:
-    """The shape of ``SmartContractRecord.to_record()``, with inline bodies.
-
-    Each procedure body stays an expression dict instead of becoming a body CID
-    (see the module docstring for why vein's own ``to_record()`` cannot be used).
-    """
-    return {
-        "kind": "smart-contract",
-        "name": contract.name,
-        "originator": contract.originator,
-        "procedures": {
-            pname: {
-                "name": spec.name,
-                "params": spec.params,
-                "body": spec.body,
-                "returns": spec.returns,
-            }
-            for pname, spec in contract.procedures.items()
-        },
-        "metadata": contract.metadata,
-    }
-
-
-@unittest.skipUnless(VEIN_AVAILABLE, "knitweb_vein not installed")
 class TestVeinP2P(unittest.TestCase):
     """2-node contract execution and verification."""
 
@@ -91,7 +59,7 @@ class TestVeinP2P(unittest.TestCase):
             originator=self.pub,
             procedures={"add": add_spec},
         )
-        self.record = _contract_record(self.contract)
+        self.record = self.contract.to_record()
 
     def _job(self, record: dict, a: int, b: int) -> SmartContractProcedureJob:
         return SmartContractProcedureJob(

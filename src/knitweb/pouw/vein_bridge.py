@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from ..fabric.node import FabricNode
     from ..fabric.web import Web
-    from knitweb_vein import ContractProof, SmartContractProcedureJob
+    from .vein_exec import ContractProof, SmartContractProcedureJob
 
 __all__ = [
     "publish_contract",
