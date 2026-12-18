@@ -120,8 +120,8 @@ def count_confirmations(knit: Knit, attestations: Iterable, policy: FinalityPoli
     for att in attestations:
         pub = getattr(att, "author_pub", None)
         record = getattr(att, "record", None)
-        if pub not in policy.witnesses or not isinstance(record, dict):
-            continue
+        if not isinstance(pub, str) or pub not in policy.witnesses or not isinstance(record, dict):
+            continue  # malformed or untrusted entries are skipped, never fatal
         if any(record.get(k) != v for k, v in expected.items() if k != "witness"):
             continue
         if DebitAttestation(record, pub, getattr(att, "sig", None)).verify():

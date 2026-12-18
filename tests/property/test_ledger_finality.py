@@ -139,6 +139,19 @@ def test_only_distinct_trusted_matching_attestations_count():
 
 
 @pytest.mark.property
+def test_malformed_attestations_are_skipped():
+    a = AccountNode(genesis_balances={"PLS": 10})
+    b = AccountNode()
+    ws = _witnesses(1, {a.pub: {"PLS": 10}})
+    k = _signed(a, b, 5)
+    good = ws[0].attest_debit(k)
+    junk = [None, object(), DebitAttestation(good.record, [good.author_pub], good.sig),
+            DebitAttestation(good.record, good.author_pub.upper(), good.sig),
+            DebitAttestation("not-a-record", good.author_pub, good.sig)]
+    assert count_confirmations(k, junk + [good], _policy(ws)) == 1
+
+
+@pytest.mark.property
 def test_without_witness_policy_credit_stays_pending():
     a = AccountNode(genesis_balances={"PLS": 10})
     b = AccountNode()
