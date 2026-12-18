@@ -110,7 +110,7 @@ A modified node can therefore credit itself; only the witness view stands betwee
 **Slashing.**
 
 - `pouw/dispute.py` and `pouw/collateral.py` size and record slashing of worker collateral. `collateral_slashed` is a counter, though: no PLS moves, and the daemon path has no collateral at all.
-- The finality work planned in #400 adds slashable evidence for double and surround attestations, reusing `fabric/equivocation.py`. It is not merged at the time of writing.
+- The finality work planned in #403 (part of #400) adds slashable evidence for double and surround attestations, reusing `fabric/equivocation.py`. It is not merged at the time of writing.
 - The hook covers witness equivocation. A false `useful` attestation is a separate offence. It is objectively provable, because re-executing a deterministic job disagrees with it. But it can only be punished once attesters hold a bond (recommendation R4).
 
 ## 6. Burn on exposure (owner decision, not implemented)
@@ -328,7 +328,7 @@ These are proposed follow-up changes and are not implemented here. Each keeps th
    - Measured: at k=5 the sybil-backed self-dealer's released share falls from 100% to 56.7%, close to honest workers.
    - The sybil share of attester fees falls from 19.4% to 3.5%.
    - On its own it leaves the non-useful share at 100%, so it needs R1.
-4. **R4: pay and bond attesters.** Add a verification fee, paid at release and sized to k times the cost of sampled re-execution, instead of a full recompilation. Attesters post a bond, slashed through the planned finality slashing hook when a `useful` attestation provably fails re-execution. With a bond, burn on exposure also reaches attester keys. This addresses G4.
+4. **R4: pay and bond attesters.** Add a verification fee, paid at release and sized to k times the cost of sampled re-execution, instead of a full recompilation. Attesters post a bond, slashed through the finality slashing hook planned in #403 when a `useful` attestation provably fails re-execution. With a bond, burn on exposure also reaches attester keys. This addresses G4.
    - Measured with no altruism: honest rewards released go from 0.0% to 100.0% with 5% re-execution and a 10% fee at k=1.
    - Full re-execution cannot be funded from the mint.
    - **Sizing rule.** A paid attester covers its cost when `fee_bps >= k * reexec_bps * compute_cost / (rate * price)`. For k=3, 5% re-execution and 800/500 this gives 24%, hence the 25% below.
