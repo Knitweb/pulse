@@ -34,8 +34,9 @@ What the model assumes (not in the code):
 * the variants behind the recommendations: ``selection="committee"`` (since #411
   ``Treasury(committee_size=m)``: m owners drawn once per reward, parties excluded, only they
   count), ``personhood`` (since #411 ``p2p.owner.resolve_person``: owner = person, one seat per
-  person), and ``attester_fee_bps`` paid at release (proposed). The model's draw cannot be
-  ground; the code's seed can until a checkpoint seeds it (docs/PLS_ECONOMICS.md). The model's work unit is abstract: ``unit_price`` is set to the market
+  person), and ``attester_fee_bps`` paid at release (since #412
+  ``Treasury(attester_fee_bps=...)``). The model's draw cannot be ground; the code's seed can
+  until a checkpoint seeds it (docs/PLS_ECONOMICS.md). The model's work unit is abstract: ``unit_price`` is set to the market
   ``price`` per unit, where pulse meters bytes of verified output.
 
 Stdlib only, integer PLS-wei for every amount, one seeded ``random.Random`` per run.

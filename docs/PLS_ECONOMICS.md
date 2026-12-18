@@ -381,7 +381,15 @@ These are proposed follow-up changes and are not implemented here. Each keeps th
    - The model's draw cannot be ground. The code's default seed can (§4.1).
    - On its own it leaves the non-useful share at its level, so it needs R1.
 4. **R4: pay and bond attesters.** Add a verification fee, paid at release and sized to k times the cost of sampled re-execution, instead of a full recompilation. Attesters post a bond, forfeited when a `useful` attestation provably fails re-execution. With a bond, burn on exposure also reaches attester keys. This addresses G4.
-   - **Open question (#412).** The finality slashing path (`on_slash`, #407 and #419) takes evidence of two conflicting records by one witness key. A false work attestation is one record, proven false by re-execution, and attester keys are not witnesses. Where the bond lives and how it is forfeited is still to be decided.
+   - **The fee (R4a) is in `pulse node`, from the R4a PR on.**
+     - Use `Treasury(attester_fee_bps=...)` or `--attester-fee-bps` (default 1,000, i.e. 10%).
+     - At release, each of the k counted owners is owed `amount * fee_bps // 10_000 // k`, paid to its smallest attesting key.
+     - The worker's wallet is credited the whole reward and keeps the rest, rounding included.
+     - The daemon pays the fees as PLS Knits to the `pay_to` address each attestation carries (`pay_attester_fees`). Unpaid fees persist with the escrow.
+     - Two limits apply:
+       - The attester's node holds the fee as pending credit until its witnesses confirm the worker's debit, and today they cannot (G6, R2).
+       - At a full recompilation, which is what `attest_useful_work` does today, a 10% fee rewards attesters but does not cover their cost. The 100% release below assumes sampled re-execution, which is not yet implemented.
+   - **The bond (R4b) is still open (#412).** The finality slashing path (`on_slash`, #407 and #419) takes evidence of two conflicting records by one witness key. A false work attestation is one record, proven false by re-execution, and attester keys are not witnesses. The bond must sit in a lock that no single party can spend.
    - Measured with no altruism: honest rewards released go from 0.0% to 100.0% with 5% re-execution and a 10% fee at k=1.
    - Full re-execution cannot be funded from the mint.
    - **Sizing rule.** A paid attester covers its cost when `fee_bps >= k * reexec_bps * compute_cost / (rate * price)`. For k=3, 5% re-execution and 800/500 this gives 24%, hence the 25% below.

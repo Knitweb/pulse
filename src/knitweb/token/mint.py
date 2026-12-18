@@ -63,6 +63,7 @@ __all__ = [
     "attest_useful_work",
     "metered_units",
     "committee_seed",
+    "attester_fee",
 ]
 
 NATIVE = "PLS"
@@ -251,6 +252,16 @@ def _is_int(value) -> bool:
 
 
 COMMITTEE_DOMAIN = b"knitweb-pls-attester-committee:v1"
+FEE_BPS = 10_000
+
+
+def attester_fee(amount: int, fee_bps: int, k: int) -> int:
+    """The fee each of the k counted attesters is owed from a released reward (#412).
+
+    ``amount * fee_bps // 10_000 // k``, so the k fees never exceed ``fee_bps`` of the reward
+    and the worker keeps the rest, rounding included.
+    """
+    return amount * fee_bps // FEE_BPS // k
 
 
 def committee_seed(issuance_cid: str, checkpoint: str | None = None) -> bytes:
@@ -294,6 +305,7 @@ class Treasury:
         *,
         attestations_required: int = 1,
         committee_size: int | None = None,
+        attester_fee_bps: int = 0,
     ) -> None:
         if not isinstance(attestations_required, int) or isinstance(attestations_required, bool):
             raise TypeError("attestations_required must be int")
@@ -310,6 +322,15 @@ class Treasury:
         # counts any independent owner (the worker asks whom it likes).
         self.committee_size = committee_size
         self._committees: dict[str, tuple[str, ...]] = {}  # issuance CID -> drawn owners
+        if not isinstance(attester_fee_bps, int) or isinstance(attester_fee_bps, bool):
+            raise TypeError("attester_fee_bps must be int")
+        if not 0 <= attester_fee_bps <= FEE_BPS:
+            raise ValueError("attester_fee_bps must be in [0, 10000]")
+        # Share of each released reward owed to the k counted attesters (#412), one equal
+        # fee per owner. The worker's wallet is credited the whole reward and owes the fees:
+        # ``fees_owed`` maps an attester public key to the PLS-wei it is still owed.
+        self.attester_fee_bps = attester_fee_bps
+        self.fees_owed: dict[str, int] = {}
         self.total_pending = 0
         self._escrowed: dict[str, _EscrowedReward] = {}  # issuance CID -> escrowed reward
         self.policy = policy or EmissionPolicy()
@@ -499,6 +520,10 @@ class Treasury:
         counts when it is validly signed by its ``attester``, names this issuance, its job CID
         and job digest with the verdict ``"useful"``, and the attester has a known owner that differs from the consumer's and the
         worker's owner. Attestations are counted per distinct owner; malformed ones are skipped.
+        With ``attester_fee_bps``, each of k counted owners (the first k by owner id) is owed
+        :func:`attester_fee` in :attr:`fees_owed`, keyed by its smallest attesting key; the
+        worker's wallet is credited the whole reward and pays the fees from it
+        (``AsyncioP2PNode.pay_attester_fees``).
         With ``committee_size`` set, only owners of the committee drawn for this reward
         (:meth:`draw_committee`) count, and nothing is paid out before one is drawn.
         Nothing is paid out while the consumer's or the worker's owner is unknown. Returns the
@@ -516,7 +541,7 @@ class Treasury:
             members = self._committees.get(issuance_cid)
             if members is None:
                 return None  # no committee drawn yet (draw_committee)
-        owners: set[str] = set()
+        owners: dict[str, str] = {}  # counted owner -> its attesting key (smallest)
         for att in attestations:
             if not isinstance(att, Attestation) or not isinstance(att.record, dict):
                 continue
@@ -536,12 +561,18 @@ class Treasury:
                 if members is not None and owner not in members:
                     continue  # not drawn for this reward
                 if att.verify(author_field="attester"):
-                    owners.add(owner)
+                    owners[owner] = min(owners.get(owner, att.author_pub), att.author_pub)
             except (TypeError, ValueError):
                 continue
-        if len(owners) < self.attestations_required:
+        k = self.attestations_required
+        if len(owners) < k:
             return None
         self._coinbase(entry.worker, issuance.amount, issuance)
+        fee = attester_fee(issuance.amount, self.attester_fee_bps, k)
+        if fee:
+            for owner in sorted(owners)[:k]:  # one fee per counted owner, k in all
+                pub = owners[owner]
+                self.fees_owed[pub] = self.fees_owed.get(pub, 0) + fee
         self.total_pending -= issuance.amount
         del self._escrowed[issuance_cid]
         self._committees.pop(issuance_cid, None)
@@ -568,6 +599,8 @@ class Treasury:
             ],
             "rewarded": sorted(self._rewarded_digests),
             "total_minted": self.total_minted,
+            **({"fees_owed": [[pub, amt] for pub, amt in sorted(self.fees_owed.items())]}
+               if self.fees_owed else {}),
         }
 
     def restore_escrow(self, record: dict, worker: AccountNode) -> None:
@@ -612,6 +645,12 @@ class Treasury:
             raise ValueError("rewarded digests must be str")
         if not _is_int(total_minted) or total_minted < 0:
             raise ValueError("total_minted must be a non-negative int")
+        fees_owed = record.get("fees_owed") or []
+        for pair in fees_owed:
+            if not (isinstance(pair, list) and len(pair) == 2 and isinstance(pair[0], str)
+                    and _is_int(pair[1]) and pair[1] > 0):
+                raise ValueError("fees_owed must be [attester key, positive int] pairs")
+        self.fees_owed.update({pub: amt for pub, amt in fees_owed})
         self._rewarded_digests.update(rewarded)
         self.total_minted = total_minted
         for entry in entries:
