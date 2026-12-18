@@ -22,6 +22,7 @@ class DevnetConfig:
     dial_timeout_s: int = 2
     coop: bool = False
     coop_epoch_s: int = 5
+    coop_committee: int = 4
     checkpoints: bool = False
     epoch_ms: int = 1000
     plugins: tuple[str, ...] = ()
@@ -32,6 +33,8 @@ class DevnetConfig:
             raise ValueError("nodes must be in 2..32")
         if not 0 <= self.relays <= 2:
             raise ValueError("relays must be in 0..2")
+        if self.coop_committee < 0:
+            raise ValueError("coop_committee must be >= 0 (0: no beacon)")
         if not 0 <= self.witness_quorum <= self.nodes:
             raise ValueError("witness_quorum must be in 0..nodes (0: supermajority)")
         if (self.attestations_required < 1 or self.reconcile_s < 1 or self.autosave_s <= 0

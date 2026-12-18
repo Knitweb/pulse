@@ -140,10 +140,15 @@ Here `e` is the epoch in which this node first saw the record.
   - A secret is `HMAC(key, epoch)`, so a restarted member still reveals what it committed to.
   - A commit counts only if it arrives before its epoch begins at the receiver, and a reveal
     only if it matches the commit.
-- **Every member is needed.** `beacon[e] = H(e, every member's secret)` exists only once all
-  members revealed. A member that withholds its secret cannot pick between beacons: it only
-  voids the beacon of that epoch, and then every node checks those records itself at
-  finalisation. That is safe, and the only cost is the savings.
+- **A reveal threshold (#440).** `beacon[e] = H(e, the revealed members and their secrets)`.
+  - Once every member has revealed, the beacon is made at once.
+  - Otherwise it is made at the reveal deadline (epoch `e + BEACON_DELAY + 1`) from the reveals in
+    hand, if there are at least `beacon_quorum`. The default is all members but a third, and at
+    least all but one.
+  - With fewer reveals the beacon is void, and every node checks the records of that epoch itself
+    at finalisation.
+  - After the deadline a late reveal no longer counts.
+  - So one silent member no longer blanks the beacon.
 - **Waiting.** Until the beacon exists, a record stays `received` (spot checks still run). Then
   its verifiers check it and attest in the next batch: the record is `sampled` about
   `BEACON_DELAY + 1 = 3` epochs after it arrived. The finalisation self-check waits that long
@@ -157,6 +162,55 @@ Here `e` is the epoch in which this node first saw the record.
 With the beacon, a grinding author can grind only against the CID-only slot, which no longer
 decides anything, so its bad records land at random. Detection under grinding is then the
 random-placement figure above (see Measured).
+
+**The bias trade-off.** How much an attacker can steer the slot depends on the rule:
+
+| rule | liveness | what an attacker can choose |
+|---|---|---|
+| no beacon (CID only) | always | any slot: the author grinds the CID until the slot suits it |
+| every member must reveal (#431) | one silent member voids it | nothing; it can only void the beacon, which costs savings, not safety |
+| threshold `q` of `n` (#440, default) | up to `n − q` members may be silent | `B` withholding members can pick among `C(B,0) + … + C(B, min(B, n−q))` beacons (at most `2^B`), or void it |
+| fall back to the previous beacon | always | everything: that beacon is known before the records of the epoch exist, so the author can grind against it |
+
+- **Why a threshold and not a fallback.** Records of a fallback epoch would need a self-check on
+  every node, which is no better than a void beacon. So the fallback was not taken.
+- **The cost of the threshold.** Withholders reveal last. They see the honest secrets first, then
+  choose which of them reveal. Leaving out `k ≤ n − q` of them gives a beacon, so there are
+  `C(B,0) + … + C(B, min(B, n−q))` beacons to choose from, at most `2^B`. Leaving out more voids
+  the beacon, which is safe. Their choice multiplies an attack's chance by at most that count.
+  For example, with `n = 4`, `q = 3` and `B = 2` there are 3 beacons, against any slot under
+  grinding.
+- **Unpredictability.** The beacon stays unpredictable as long as `q` exceeds the number of
+  byzantine members, because then at least one honest secret is in it.
+- **Split views.** A member that reveals to some nodes only gives those nodes different beacons.
+  - Each node counts only the batches of the verifiers it assigns itself.
+  - A record without a quorum of those batches is checked by the node at the end of its window.
+  - So a split costs checks and never makes a record final unchecked
+    (`test_a_split_view_of_the_reveals_never_makes_a_record_final_unchecked`).
+
+**In a running fabric (#440).** `FabricNode.coop_tick` sends this node's share before its batches,
+and peers take shares as `attestation` messages, as the daemon does.
+
+- **Epochs from the wall clock.** With a committee and no finality gadget, the epoch is the wall
+  clock divided by `coop_epoch_s`, not a count of ticks. So every node stamps a record with the
+  same epoch and computes the same beacon.
+- **The devnet.** The first `coop_committee = 4` nodes make the beacon
+  (`tests/devnet/test_devnet_coop.py`). `tests/interop/test_fabric_coop.py` runs five nodes, all
+  in the committee, one of them silent.
+
+Measured on the devnet with the beacon and peer sessions (#443), three runs, per node:
+
+| per node | coop off | coop on, with the beacon |
+|---|---|---|
+| record signature checks (incl. batches and beacon shares) | 452 | 227 – 255 (50 – 56 %) |
+| ECDSA verifications + ECDH of the process | 481 | 258 – 286 (54 – 59 %) |
+| all records everywhere after | 12 – 24 s | 25 – 71 s |
+
+- **Record checks.** They stay near `r/N + s` (about 160).
+- **Share cost.** Each node checks one share per committee member and epoch, also in epochs without
+  records: about 55 of the checks above in this short run.
+- **Latency.** Records wait two epochs more for the beacon. The 71 s was one slow run; the stats
+  `beacons`, `beacons_late` and `beacons_void` count how each beacon ended.
 
 ## Using a record before it is final
 
@@ -349,12 +403,17 @@ the record path: 200 against 481 without coop (42 %), and against 1693 before bo
   `finalise()` scans every record each epoch.
 - **Live set.** The assignment needs a common view of the live set. A node whose view differs
   counts fewer attestations (slower, never less safe).
-- **Beacon liveness.** One committee member that does not reveal voids every beacon: safe, but
+- **Beacon liveness.** More than `n − beacon_quorum` silent members void the beacon: safe, but
   each node then checks everything, as without cooperative verification. The next step is to
   drop a member that committed and did not reveal, at the next finalised checkpoint.
 - **Beacon committee.** The committee is fixed by configuration. A member slashed for a false
   attestation still holds its share of the beacon.
-- **Grinding without a committee.** `CoopVerifier(committee=None)` (the default, and the fabric
-  of #430 until #440) still assigns from the CID alone, which can be ground (see Risk).
+- **Grinding without a committee.** `CoopVerifier(committee=None)` (the default) still assigns
+  from the CID alone, which can be ground (see Risk). The devnet and `pulse node --coop` pass a
+  committee.
+- **Clocks.** Fabric epochs come from each node's wall clock. A node whose clock is off by more
+  than an epoch stamps other epochs and checks those records itself.
+- **Idle shares.** A share is checked even when no record waits for its epochs. The next step is
+  to check a share only when the beacon of its commit or reveal epoch places a record.
 - **Signed rejections.** A signed "rejected" batch would spare the other nodes the check of a bad
   record that nobody attests. A false rejection is provable from the valid envelope.

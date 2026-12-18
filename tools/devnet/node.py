@@ -11,7 +11,8 @@
   re-learns it from its peers.
   With ``coop`` on, the fabric has a :class:`~knitweb.fabric.coop.CoopVerifier` over the
   wallet keys of all devnet nodes: it checks the signatures of its share of records only,
-  and exchanges batches and evidence with its peers every ``coop_epoch_s``.
+  and exchanges beacon shares, batches and evidence with its peers every ``coop_epoch_s``.
+  The first ``coop_committee`` keys (sorted) make the beacon (#440).
 * **Control** - JSON lines on 127.0.0.1 for the harness: ``status``, ``weave``,
   ``pay``, ``job`` and ``skew``. Devnet only; it is not part of the node API.
   The modules listed under ``plugins`` in the config are imported first and can add
@@ -59,7 +60,9 @@ class DevnetNode:
         self.p2p = None  # the daemon's AsyncioP2PNode, set by run_node's on_start
         wallet = store.load_node(spec["wallet"])
         deadline = int(spec.get("dial_timeout_s", 2))
-        coop = CoopVerifier(wallet.priv, spec["coop_keys"]) if spec.get("coop") else None
+        coop = (CoopVerifier(wallet.priv, spec["coop_keys"],
+                             committee=spec.get("coop_committee") or None)
+                if spec.get("coop") else None)
         self.fabric = FabricNode(priv=wallet.priv, coop=coop, transport=TcpTransport(
             port=spec["ports"]["fabric"], connect_timeout_s=deadline, request_timeout_s=deadline,
         ))

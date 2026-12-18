@@ -343,10 +343,12 @@ class CoopVerifier:
     hook fires once per key), else to ``on_slash``. ``epoch`` is the current epoch; the caller
     advances it. ``stats`` counts the work: ``cids`` recomputed, ``record_checks`` (full checks),
     ``batch_checks`` (batch signatures), ``evidence_checks`` (two signatures each),
-    ``share_checks`` (beacon shares) and ``signs``.
+    ``share_checks`` (beacon shares), ``signs``, and how beacons ended: ``beacons`` (every member
+    revealed), ``beacons_late`` (made at the deadline) and ``beacons_void``.
 
     ``committee`` (default None: slots from the CID alone, as in #423) turns on the beacon: the
-    keys whose secrets make it, every one of them needed (see :meth:`share`).
+    keys whose secrets make it (see :meth:`share`). ``beacon_quorum`` is how many of them must
+    reveal (default: all but a third, at least all but one, so one silent member cannot void it).
     """
 
     def __init__(
@@ -359,6 +361,7 @@ class CoopVerifier:
         gadget=None,
         on_slash: Optional[Callable[[VoteSlashing], None]] = None,
         committee: Optional[Iterable[str]] = None,
+        beacon_quorum: Optional[int] = None,
     ) -> None:
         self.priv = priv
         self.pub = crypto.public_from_private(priv)
@@ -383,6 +386,10 @@ class CoopVerifier:
         self.committee = None if committee is None else frozenset(committee)
         if self.committee is not None and not self.committee:
             raise CoopError("a beacon committee needs at least one key")
+        n = len(self.committee or ())
+        self.beacon_quorum = max(1, n - max(1, n // 3)) if beacon_quorum is None else beacon_quorum
+        if self.committee is not None and not 1 <= self.beacon_quorum <= n:
+            raise CoopError("beacon_quorum must be between 1 and the committee size")
         self.beacons: dict[int, bytes] = {}             # epoch -> beacon, once complete
         self._commits: dict[int, dict[str, str]] = {}   # epoch -> member -> commit
         self._reveals: dict[int, dict[str, str]] = {}   # epoch -> member -> secret
@@ -621,11 +628,13 @@ class CoopVerifier:
 
         At epoch ``t`` a member commits to its secret for ``t + 1`` and reveals its secret for
         ``t − BEACON_DELAY``. A commit counts only if it arrives before its epoch begins, and a
-        reveal only if it matches the commit. The beacon of an epoch is the hash of every
-        member's secret, so nobody knows it while records of that epoch arrive, and nobody can
-        steer it: a member that withholds its secret voids the beacon, and then each node checks
-        the records of that epoch itself, as without cooperative verification.
+        reveal only if it matches the commit. The beacon of an epoch is the hash of the revealed
+        secrets, so nobody knows it while records of that epoch arrive. It is made as soon as
+        every member revealed, or, one epoch after the reveals were due, from the reveals in hand
+        if there are at least ``beacon_quorum``; with fewer it is void, and each node checks the
+        records of that epoch itself, as without cooperative verification.
         """
+        self._close_beacons()
         if self.committee is None or self.pub not in self.committee:
             return None
         t, old = self.epoch, self.epoch - BEACON_DELAY
@@ -679,13 +688,30 @@ class CoopVerifier:
                 self._reveals.setdefault(e, {})[key] = record["reveal"]
                 self._complete(e)
 
-    def _complete(self, epoch: int) -> None:
-        """Make the beacon of ``epoch`` once every member revealed, and place its records."""
-        reveals = self._reveals.get(epoch, {})
-        if not self.committee <= reveals.keys():
+    def _close_beacons(self) -> None:
+        """Past the reveal deadline of an epoch, make its beacon from the reveals in hand."""
+        if self.committee is None:
             return
+        due = {e for e in (*self._waiting, *self._reveals, *self._commits)
+               if e + BEACON_DELAY < self.epoch and e not in self.beacons}
+        for e in sorted(due):
+            self._complete(e, deadline=True)
+
+    def _complete(self, epoch: int, *, deadline: bool = False) -> None:
+        """Make the beacon of ``epoch`` once every member revealed or, at the ``deadline``, once
+        ``beacon_quorum`` did; then place its records. At the deadline the epoch closes either
+        way: a late reveal no longer counts."""
+        reveals = self._reveals.get(epoch, {})
+        enough = len(reveals) >= self.beacon_quorum if deadline else self.committee <= reveals.keys()
+        if deadline and not enough:
+            self._commits.pop(epoch, None)
+            self._reveals.pop(epoch, None)
+            self.stats["beacons_void"] += 1
+        if not enough:
+            return
+        self.stats["beacons_late" if deadline else "beacons"] += 1
         material = b"".join(b"%s=%s;" % (k.encode(), reveals[k].encode())
-                            for k in sorted(self.committee))
+                            for k in sorted(reveals))
         beacon = hashlib.sha256(b"knitweb-coop-beacon:v1|%d|" % epoch + material).digest()
         self.beacons[epoch] = beacon
         self._commits.pop(epoch, None)
@@ -716,6 +742,7 @@ class CoopVerifier:
         are dropped (bounded memory).
         """
         self.final_epoch = max(self.final_epoch, epoch)
+        self._close_beacons()
         for eid in [e for e in self._claims if e not in self.records]:
             del self._claims[eid]
         # With a beacon, a record's verifiers are known BEACON_DELAY epochs late and attest one
