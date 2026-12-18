@@ -55,6 +55,7 @@ from ..p2p.bootstrap import check_region, order_relays, verify_registry
 from ..p2p.owner import did_key, profile_record
 from ..p2p.relay import HttpPoster, RelayPool
 from ..p2p.transport import parse_peer_uri
+from ..token.bootstrap import AllowanceCheck, authorities_from_env, parse_authorities
 from ..token.issuance import ClaimCheck
 from ..pouw.job import job_record_contradicts
 from ..token.mint import EmissionPolicy, Treasury
@@ -288,6 +289,90 @@ async def cmd_pay(
     knit = await p2p.send_knit(PeerAddress(*peer), to_pub, symbol, amount, ts)
     store.save_node(node, path)  # apply_sent mutated the braid — persist it
     return knit.id
+
+
+def _load_authority_key(path: str, *, insecure_unencrypted: bool = False):
+    """An allowance authority key from a file: an Ed25519 key in PEM (PKCS#8) or OpenSSH form,
+    as ``vank grant sign`` reads it (the passphrase is asked, never echoed or stored), or a
+    secp256k1 private key as hex."""
+    import getpass
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import (
+        load_pem_private_key, load_ssh_private_key)
+
+    with open(path, "rb") as fh:
+        data = fh.read()
+    if not data.lstrip().startswith(b"-----BEGIN"):
+        return data.decode().strip()          # a secp256k1 key as hex (see ``_read_key``)
+    loader = load_ssh_private_key if b"OPENSSH PRIVATE KEY" in data else load_pem_private_key
+    try:
+        key = loader(data, password=None)
+        if not insecure_unencrypted:
+            raise ValueError("the key file is not encrypted: use --insecure-unencrypted "
+                             "for a test key only")
+    except TypeError:                         # encrypted: ask for the passphrase
+        key = loader(data, password=getpass.getpass(f"passphrase for {path}: ").encode())
+    if not isinstance(key, Ed25519PrivateKey):
+        raise ValueError(f"the key is {type(key).__name__}, not an Ed25519 private key")
+    return key
+
+
+def cmd_allowance_sign(key_path: str, to_pub: str, amount: int, nonce: int, out_path: str,
+                       *, network: int = 1, timestamp: int | None = None,
+                       insecure_unencrypted: bool = False) -> dict:
+    """Sign a ``bootstrap-issuance`` record with an authority key and write it to ``out_path``.
+
+    The file holds the envelope a witness is sent (``{record, author_pub, sig}``). Returns the
+    record's CID and the authority's ``did:key``. See ``docs/PLS_ECONOMICS.md``, section 12.
+    """
+    from ..p2p.wire import attestation_to_record
+    from ..token.bootstrap import sign_allowance
+
+    key = _load_authority_key(key_path, insecure_unencrypted=insecure_unencrypted)
+    ts = int(time.time()) if timestamp is None else timestamp
+    att = sign_allowance(key, to_pub, amount, nonce, network, ts)
+    with open(out_path, "w", encoding="utf-8") as fh:
+        json.dump(attestation_to_record(att), fh, indent=1, sort_keys=True)
+    return {"authority": att.author_pub, "cid": att.cid, "to": to_pub, "amount": amount,
+            "nonce": nonce, "network": network, "out": out_path}
+
+
+def _read_allowance(path: str):
+    from ..p2p.wire import attestation_from_record
+
+    with open(path, encoding="utf-8") as fh:
+        return attestation_from_record(json.load(fh))
+
+
+def cmd_allowance_show(record_path: str, environ=None) -> dict:
+    """What a signed allowance record says, whether its signature holds, and whether its
+    authority is in the configured trusted list. Offline; it changes nothing."""
+    from ..token.bootstrap import signature_valid
+
+    att = _read_allowance(record_path)
+    trusted = parse_authorities(authorities_from_env(environ))
+    return {**att.record, "cid": att.cid, "signature_valid": signature_valid(att),
+            "authority_trusted": att.author_pub in trusted}
+
+
+async def cmd_allowance_redeem(
+    path: str, record_path: str, witnesses, witness_quorum: int | None, peers, authorities,
+) -> bool:
+    """Credit an allowance record to the wallet at ``path`` through the witness daemons ``peers``.
+
+    The wallet must be the record's recipient. It is credited once a quorum of ``witnesses``
+    (the web's witness keys) has credited the record in its view, and persisted.
+    """
+    att = _read_allowance(record_path)
+    node = store.load_node(path)
+    node.finality = FinalityPolicy(frozenset(witnesses), witness_quorum)
+    p2p = AsyncioP2PNode(account=node)
+    p2p.witness_peers = [_checkpoint_peer(peer) for peer in peers]
+    check = AllowanceCheck(network=node.network, authorities=authorities)
+    credited = await p2p.redeem_allowance(att, check)
+    store.save_node(node, path)
+    return credited
 
 
 def _escrow_path(wallet_path: str) -> str:
@@ -594,6 +679,15 @@ class NodeConfig:
       and ``checkpoint_peers``): a daemon that starts from genesis first restores a finalised
       state snapshot from the checkpoint peers, which it verifies itself, and then catches up
       above it. It falls back to the plain catch-up of #447 when no peer offers one.
+    * ``allowance_cap`` (``--allowance-cap``, ``PULSE_ALLOWANCE_CAP``; default 0, no allowance),
+      ``allowance_sunset_epoch`` (``--allowance-sunset-epoch``, ``PULSE_ALLOWANCE_SUNSET_EPOCH``)
+      and ``allowance_authorities`` (``--allowance-authority``, repeatable; else
+      ``PULSE_ALLOWANCE_AUTHORITIES``, else ``VANK_TRUSTED_AUTHORITIES``, comma-separated
+      ``did:key``): the bootstrap allowance (``token.bootstrap``, G9). A witness credits an
+      authority-signed ``bootstrap-issuance`` record only while the last finalised epoch is below
+      the sunset epoch and the web's total stays within the cap. With no authority listed, or
+      a cap of 0, nothing can be minted. It needs the witness role and ``checkpoints``, and
+      every witness of a web uses the same three values.
 
     Invalid values raise ``ValueError`` here, so the daemon does not start with them.
     """
@@ -628,6 +722,9 @@ class NodeConfig:
     bond_epochs: int = 100
     snapshot_every: int = 0
     fast_sync: bool = False
+    allowance_cap: int = 0
+    allowance_sunset_epoch: int | None = None
+    allowance_authorities: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "witnesses", tuple(self.witnesses))
@@ -674,6 +771,7 @@ class NodeConfig:
             raise ValueError("personhood verifiers and an anchor need a personhood_scope")
         if self.anchor is not None and self.delegation is None:
             raise ValueError("an anchor needs a delegation")
+        self._check_allowance()
         self._check_checkpoints()
         self._check_activation()
         self.coop_config()  # checks the cooperative verification settings
@@ -707,6 +805,27 @@ class NodeConfig:
             raise ValueError("state snapshots and fast sync need --checkpoints")
         if self.fast_sync and not self.checkpoint_peers:
             raise ValueError("fast sync needs checkpoint peers (--checkpoint-peer)")
+
+    def _check_allowance(self) -> None:
+        cap, sunset = self.allowance_cap, self.allowance_sunset_epoch
+        if not isinstance(cap, int) or isinstance(cap, bool) or cap < 0:
+            raise ValueError("allowance_cap must be an integer >= 0 (0: no allowance)")
+        if sunset is not None and (not isinstance(sunset, int) or isinstance(sunset, bool)
+                                   or sunset < 0):
+            raise ValueError("allowance_sunset_epoch must be an integer >= 0")
+        object.__setattr__(self, "allowance_authorities", tuple(self.allowance_authorities))
+        if not cap:
+            if sunset is not None or self.allowance_authorities:
+                raise ValueError("an allowance sunset epoch and authorities need an allowance cap")
+            return
+        if sunset is None:
+            raise ValueError("an allowance cap needs a sunset epoch (--allowance-sunset-epoch)")
+        if not self.witnesses or not self.checkpoints:
+            raise ValueError("the allowance is checked by witnesses against finalised epochs: "
+                             "it needs --witness and --checkpoints")
+        # An empty list is allowed: the allowance is then closed (fail-closed).
+        object.__setattr__(self, "allowance_authorities",
+                           parse_authorities(self.allowance_authorities))
 
     def _check_bonds(self) -> None:
         for name, low in (("attester_bond", 1), ("lock_bond", 0),
@@ -810,8 +929,14 @@ class NodeConfig:
             "bond_epochs": _env_int(environ, "PULSE_BOND_EPOCHS"),
             "snapshot_every": _env_int(environ, "PULSE_SNAPSHOT_EVERY"),
             "fast_sync": _env_bool(environ, "PULSE_FAST_SYNC"),
+            "allowance_cap": _env_int(environ, "PULSE_ALLOWANCE_CAP"),
+            "allowance_sunset_epoch": _env_int(environ, "PULSE_ALLOWANCE_SUNSET_EPOCH"),
         }
         values.update({k: v for k, v in flags.items() if v is not None})
+        # The authority list is read only for a web that has an allowance, so a daemon without
+        # one never fails on the content of VANK_TRUSTED_AUTHORITIES.
+        if (values.get("allowance_cap") or 0) > 0 and not values.get("allowance_authorities"):
+            values["allowance_authorities"] = authorities_from_env(environ)
         return cls(**{k: v for k, v in values.items() if v is not None})
 
     def relay_urls(self) -> list[str]:
@@ -1026,6 +1151,14 @@ async def run_node(
             personhood_verifiers=frozenset(config.personhood_verifiers),
             bonds=p2p.bonds, witnesses=node.finality, epoch=p2p._finalised_epoch,
         )
+        if config.allowance_cap:   # the bootstrap allowance (G9) is checked by witnesses
+            p2p.allowance_check = AllowanceCheck(
+                network=node.network, authorities=config.allowance_authorities,
+                cap=config.allowance_cap, sunset_epoch=config.allowance_sunset_epoch,
+                epoch=p2p._finalised_epoch)
+    elif config.allowance_cap:
+        raise ValueError("the bootstrap allowance is checked by witnesses: this wallet key "
+                         "is not in the witness set (--witness)")
     duty = None
     if gadget is not None:
         witness = CheckpointWitness(node.priv, network=node.network)
@@ -1062,6 +1195,12 @@ async def run_node(
         bond = f", keeps a bond of {config.lock_bond}" if config.lock_bond else ""
         print(f"  witnessed issuance: {len(p2p.witness_peers)} witness peer(s), attesters "
               f"need a bond of {config.attester_bond}{bond}")
+    if p2p.allowance_check is not None:
+        c = p2p.allowance_check
+        state = (f"closed, {c.closed_reason}" if c.closed_reason else
+                 f"open, {len(c.authorities)} trusted authority(ies), cap {c.cap}, "
+                 f"ends at epoch {c.sunset_epoch}")
+        print(f"  bootstrap allowance: {state}")
     if duty is not None:
         role = "witness" if node.pub in config.witnesses else "observer"
         print(f"  checkpoints: epoch {config.epoch_length_ms} ms from "
@@ -1365,6 +1504,15 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="restore a finalised state snapshot from the checkpoint peers before "
                         "catching up; needs --checkpoints and --checkpoint-peer (default off; "
                         "env PULSE_FAST_SYNC)")
+    n.add_argument("--allowance-cap", type=int, default=None,
+                   help="the most PLS-wei a witness credits in bootstrap allowances in all; "
+                        "0: no allowance (default 0; env PULSE_ALLOWANCE_CAP)")
+    n.add_argument("--allowance-sunset-epoch", type=int, default=None,
+                   help="finalised epoch from which no allowance is credited; required with "
+                        "--allowance-cap (env PULSE_ALLOWANCE_SUNSET_EPOCH)")
+    n.add_argument("--allowance-authority", action="append", default=None,
+                   help="a trusted did:key that may sign allowances (repeatable; default: "
+                        "PULSE_ALLOWANCE_AUTHORITIES, else VANK_TRUSTED_AUTHORITIES)")
 
     pay = sub.add_parser("pay", help="send PLS to a running peer")
     pay.add_argument("--wallet", required=True)
@@ -1372,6 +1520,35 @@ def _build_parser() -> argparse.ArgumentParser:
     pay.add_argument("--to", required=True, help="recipient public-key hex")
     pay.add_argument("--amount", type=int, required=True)
     pay.add_argument("--symbol", default="PLS")
+
+    allowance = sub.add_parser("allowance", help="bootstrap allowance records (docs/PLS_ECONOMICS.md §12)")
+    allowance_sub = allowance.add_subparsers(dest="allowance_cmd", required=True)
+    al_sign = allowance_sub.add_parser("sign", help="sign a bootstrap-issuance record as an authority")
+    al_sign.add_argument("--key", required=True,
+                         help="the authority key: an Ed25519 PEM or OpenSSH file (as vank grant "
+                              "sign), or a secp256k1 private key as a hex file")
+    al_sign.add_argument("--to", required=True, help="recipient public-key hex")
+    al_sign.add_argument("--amount", type=int, required=True, help="PLS-wei")
+    al_sign.add_argument("--nonce", type=int, required=True,
+                         help="this authority's next record number, starting at 0")
+    al_sign.add_argument("--network", type=int, default=1)
+    al_sign.add_argument("--timestamp", type=int, default=None, help="Unix seconds (default: now)")
+    al_sign.add_argument("--out", required=True, help="output path of the signed record (JSON)")
+    al_sign.add_argument("--insecure-unencrypted", action="store_true",
+                         help="accept an unencrypted key file (test keys only)")
+    al_show = allowance_sub.add_parser("show", help="read a signed record, offline")
+    al_show.add_argument("--record", required=True)
+    al_redeem = allowance_sub.add_parser("redeem", help="credit a record to a wallet through the witnesses")
+    al_redeem.add_argument("--wallet", required=True, help="the recipient's wallet")
+    al_redeem.add_argument("--record", required=True)
+    al_redeem.add_argument("--witness", action="append", required=True,
+                           help="a witness public key of the web (repeatable)")
+    al_redeem.add_argument("--witness-quorum", type=int, default=None)
+    al_redeem.add_argument("--witness-peer", action="append", required=True,
+                           help="HOST:PORT or peer URI of a witness daemon (repeatable)")
+    al_redeem.add_argument("--allowance-authority", action="append", default=None,
+                           help="a trusted did:key (default: PULSE_ALLOWANCE_AUTHORITIES, "
+                                "else VANK_TRUSTED_AUTHORITIES)")
 
     c = sub.add_parser("compile", help="compile an OriginTrail asset to signed edge bytecode")
     c.add_argument("--asset", required=True, help="path to the OriginTrail asset JSON")
@@ -1477,6 +1654,10 @@ def main(argv: list[str] | None = None) -> int:
                 bond_epochs=args.bond_epochs,
                 snapshot_every=args.snapshot_every,
                 fast_sync=args.fast_sync,
+                allowance_cap=args.allowance_cap,
+                allowance_sunset_epoch=args.allowance_sunset_epoch,
+                allowance_authorities=(tuple(args.allowance_authority)
+                                       if args.allowance_authority else None),
             )
             asyncio.run(run_node(args.wallet, _parse_addr(args.listen), config=config))
         except (OSError, ValueError) as exc:
@@ -1486,6 +1667,26 @@ def main(argv: list[str] | None = None) -> int:
             cmd_pay(args.wallet, _parse_addr(args.peer), args.to, args.amount, args.symbol)
         )
         print(f"paid; knit {knit_id}")
+    elif args.cmd == "allowance":
+        try:
+            if args.allowance_cmd == "sign":
+                info = cmd_allowance_sign(
+                    args.key, args.to, args.amount, args.nonce, args.out, network=args.network,
+                    timestamp=args.timestamp, insecure_unencrypted=args.insecure_unencrypted)
+                print(f"signed allowance {info['cid']} nonce {info['nonce']} by "
+                      f"{info['authority']}\n  saved to: {info['out']}")
+            elif args.allowance_cmd == "show":
+                print(json.dumps(cmd_allowance_show(args.record), indent=1, sort_keys=True))
+            else:
+                authorities = parse_authorities(
+                    tuple(args.allowance_authority) if args.allowance_authority
+                    else authorities_from_env())
+                credited = asyncio.run(cmd_allowance_redeem(
+                    args.wallet, args.record, tuple(args.witness), args.witness_quorum,
+                    tuple(args.witness_peer), authorities))
+                print("credited" if credited else "already credited")
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"allowance: {exc}") from None
     elif args.cmd == "compile":
         asset_cid, sig = cmd_compile(args.asset, _read_key(args.key), args.out)
         print(f"compiled asset {asset_cid}\n  bundle: {args.out}\n  signature: {args.out}.sig")

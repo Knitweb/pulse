@@ -741,7 +741,11 @@ components:
         kind: {const: knit-finalized}
         knit: {$ref: "#/components/schemas/KnitRecord"}
     IssuanceClaim:
-      description: A witness is asked to check a release claim and credit it. Answered with `witness-attestation`.
+      description: |
+        A witness is asked to check a release claim and credit it. Answered with `witness-attestation`.
+        The claim can also be a bootstrap allowance (`docs/PLS_ECONOMICS.md` section 12). Its `record.kind` is
+        `bootstrap-issuance` and its `author_pub` is the signing authority's `did:key`. A witness that has no
+        open allowance answers `bad-claim`.
       type: object
       required: [kind, claim]
       properties:

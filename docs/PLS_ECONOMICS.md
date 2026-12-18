@@ -31,7 +31,7 @@ These decisions are fixed. The table shows where the code stands on each.
 
 ## 3. Supply sources
 
-### 3.1 Reward for verified work (the only source)
+### 3.1 Reward for verified work (the source in normal running)
 
 `Treasury.reward_verified_work(consumer, worker, escrow, job, proof, timestamp)` runs these steps:
 
@@ -67,9 +67,19 @@ These decisions are fixed. The table shows where the code stands on each.
 
 ### 3.2 Genesis balances
 
-`AccountNode(genesis_balances=...)` and `pulse wallet new --genesis` exist for development and tests only. There is no bootstrap emission.
+`AccountNode(genesis_balances=...)` and `pulse wallet new --genesis` exist for development and tests only. Neither the code nor the repository allocates any balance to anyone.
 
-Because the reward is a fraction of the escrow, a PLS web that starts with zero supply can never mint: every escrow, and so every reward, is zero (gap G9). A `DebitWitness` takes its initial view of balances from its own `genesis` argument.
+Because the reward is a fraction of the escrow, a PLS web that starts with zero supply can never mint: every escrow, and so every reward, is zero (gap G9). A `DebitWitness` takes its initial view of balances from its own `genesis` argument. The bootstrap allowance below is the one way to leave zero supply without a genesis balance.
+
+**The bootstrap allowance (G9, `token/bootstrap.py`).** It is a mechanism, off by default, with no amount in the repository.
+
+- **Who mints.** Only a configured trusted authority: a list of `did:key`, from `--allowance-authority`, else `PULSE_ALLOWANCE_AUTHORITIES`, else `VANK_TRUSTED_AUTHORITIES` (the same list and the same fail-closed rule as vank's mint, `Knitweb/vank` `docs/MINT_TRUST.md`). An empty list is closed. In production the list is the owner's root DID. An authority signs a record `{kind: "bootstrap-issuance", authority, to, amount, nonce, network, timestamp}`. A witness checks the authority, the signature, the web id, the cap and the sunset epoch, and credits it in its view. The recipient credits its own braid at a witness quorum, once per record (the braid's spent-knit guard), as for a reward.
+- **Capped.** `--allowance-cap` is the most the web's witnesses credit in total, over all authorities and records. A cap of 0 is closed. The check is `bootstrap_minted + amount <= cap` in each witness's view, and `bootstrap_minted` is saved with the view and carried by fast-sync snapshots.
+- **Sunset.** `--allowance-sunset-epoch`: from that finalised epoch on, no witness credits a record. A web with a cap but no sunset epoch does not start. Because the epoch is the last finalised checkpoint, the end does not depend on any clock.
+- **Ordered.** Each authority numbers its records 0, 1, 2 and so on. A witness credits only the next number, so every witness applies the cap to the same records in the same order. A record that skips a number is refused until the earlier ones arrive. A resent record is credited once.
+- **Publicly accounted.** The supply line is its own: `bootstrap_minted`, apart from `minted` (rewards) and `funded`. A snapshot item carries it only when it is not 0, so a web without an allowance keeps the same bytes.
+- **Not a founder balance.** The code gives no founder, owner or operator anything. Whoever holds a trusted authority key can sign records, up to the cap and before the sunset epoch, in the open and for any recipient. The key, the amounts, the recipients and the number of records are decided and signed outside this repository (§12).
+- **Reconciliation with "no privileged genesis allocation".** The project rule is that founders get no special launch balance. A capped, sunset, publicly accounted issuance by a configured authority is not a launch balance: it is the same trust model as the rest of the web (a configured set signs), it is bounded and it ends. The owner decides who receives records. A web that wants none leaves the list empty.
 
 ### 3.3 PAR
 
@@ -83,7 +93,7 @@ Because the reward is a fraction of the escrow, a PLS web that starts with zero 
 - **Release, by rule only.** A witness releases a lock once a checkpoint at or after epoch `until` is finalised, and only if the owner's key has no slashing evidence and is not exposed (`LockBook.release`). It credits the amount back in its view and signs a `lock-release` record. The owner's braid credits it at a quorum of those, once per lock (`confirm_release`).
 - **Burn on a slash.** `LockBook.on_slash` is a `FinalityGadget` `on_slash` hook: it burns every lock of the offending key. A witness that missed the hook still burns at release, because release checks `gadget.evidence`.
 - **Burn on exposure.** See §6.
-- **Supply.** `LockBook.supply()` reports the view's supply: genesis, minted, funded, circulating, locked and burned. Every operation keeps `genesis + minted + funded = circulating + locked + burned`. In a daemon nothing else funds a view, so `funded` is 0 and `genesis + minted = circulating + locked + burned`. This is checked after every step of random runs across issuance, transfers, locks, releases, slashes and exposures (`tests/property/test_bonded_attesters.py`, #439). Burned PLS is never credited again.
+- **Supply.** `LockBook.supply()` reports the view's supply: genesis, minted, bootstrap_minted, funded, circulating, locked and burned. Every operation keeps `genesis + minted + bootstrap_minted + funded = circulating + locked + burned`. In a daemon nothing else funds a view, so `funded` is 0 and `genesis + minted + bootstrap_minted = circulating + locked + burned`; `bootstrap_minted` is 0 unless the web has an allowance (§3.2). This is checked after every step of random runs across issuance, transfers, locks, releases, slashes and exposures (`tests/property/test_bonded_attesters.py`, #439) and, with allowances mixed in, in `tests/property/test_bootstrap_allowance.py`. Burned PLS is never credited again.
 - **In `pulse node` (#439).** A witness daemon serves locks and releases, a daemon locks and renews its own bond with `--lock-bond`, and exposure records are served. It is described in `docs/FINALITY.md`, "Locks and attester bonds in the daemon".
 
 The lock books live at every witness, and a release needs a quorum of them. A lock is therefore held by the web's witness set, not by the owner or by any one witness.
@@ -449,7 +459,7 @@ Ordered by impact on a large PLS web.
   - Every successful double spend adds its amount to the supply that receivers see.
 - **G8: no sink, no fees, no spam pricing.** Circulating supply only grows; slashing and the verifier kickback are counters. The daemon never expires escrow, so the escrow file grows without bound.
   - Query fees (§11, #453) price fresh, final answers as transfers. They are opt-in and not in `pulse node` yet, and their burn share is 0 unless the owner decides otherwise.
-- **G9: no bootstrap.** Issuance is a fraction of escrow, so a PLS web with zero supply never mints. Genesis balances are for development only.
+- **G9: no bootstrap.** Issuance is a fraction of escrow, so a PLS web with zero supply never mints. Genesis balances are for development only. *Mechanism addressed, opt-in, in #410:* the bootstrap allowance (§3.2) lets a configured trusted authority issue up to a configured cap until a sunset epoch, as its own supply line. The cap, the sunset epoch, the authority list and every amount are owner decisions that this repository does not make. Nothing is issued until the owner signs records (§12).
 - **G10: discrepancies between docstrings and code.**
   - Fixed in #413: the standing bonus was not clamped to the escrow, so at rate 1/1 an escrow of 1,000 minted 1,250.
   - `pouw.job.verify` is documented as sampled re-execution but recompiles everything.
@@ -534,7 +544,7 @@ These are proposed follow-up changes and are not implemented here. Each keeps th
 **Not measured, still open:**
 
 - transfer and attestation fees, and spam pricing (G8);
-- a bootstrap rule that is not a privileged allocation (G9);
+- the numbers of the bootstrap allowance (G9): its cap, its sunset epoch and its first records. The rule is in the code (§3.2); the values are owner decisions, and no run of the model here sizes them;
 - the design of burn on exposure (§6). In the simulation, exposing each key with probability 0.5% per epoch burns 5,269,476 PLS-wei, which brings supply growth from 1.32x down to 1.06x.
 
 ## 11. Query fees (#453)
@@ -620,3 +630,50 @@ The cheap query is a lookup of the latest head of one of 1,000 feeds, plus its 3
 - who the attesters of an answer are: the witnesses whose votes are in its finality proof, or the cooperative verifiers of the record.
 
 **Not done:** wiring into `pulse node`, so that the server advertises its pricing, receipts travel over the wire and the client's daemon co-signs the settlement Knit, and persistence of the receipt book.
+
+## 12. Owner runbook: bootstrap allowance
+
+This is how the owner starts a web with zero supply. Nothing here is done by the repository: it holds no key, no amount and no recipient. All of it is the owner's act, signed off-repo with the root key. The mechanism is §3.2. The root key's handling is in the root-DID manual of the owner; the vank side of the same list is `docs/MINT_TRUST.md` in `Knitweb/vank`.
+
+**1. Decide, per web.** These are owner decisions, taken before any witness is started:
+
+- the **cap**: the most that all allowances together can credit;
+- the **sunset epoch**: the finalised epoch from which no allowance is credited;
+- the **authorities**: the `did:key` of the root DID, and no other unless the owner adds one.
+
+Set the cap from what the web needs to pay first fees, bonds and escrow, and the sunset epoch from how long the owner wants the window open, and read both against how the web is used: demand and use, not a calendar date. The values can be chosen later per web; a web that does not configure them has no allowance.
+
+**2. Key type.** The list is the same one vank reads. vank accepts Ed25519 `did:key` (`did:key:z6Mk...`) only. A record here is signed with the same kind of key, so the root key works for both. A secp256k1 `did:key` (`did:key:zQ3s...`, the key type of the value path) is also accepted here, but only through `PULSE_ALLOWANCE_AUTHORITIES` or `--allowance-authority`, because vank rejects it in `VANK_TRUSTED_AUTHORITIES`. The owner confirms which type the root DID is before the list is written. An Ed25519 key signs only these authority records, never a transfer.
+
+**3. Configure every witness identically.** Each witness of the web gets the same three values, and the witness role and `--checkpoints`:
+
+```
+pulse node ... --witness <key> ... --checkpoints \
+  --allowance-cap <cap> --allowance-sunset-epoch <epoch> --allowance-authority <did:key>
+```
+
+or `PULSE_ALLOWANCE_CAP`, `PULSE_ALLOWANCE_SUNSET_EPOCH` and `PULSE_ALLOWANCE_AUTHORITIES` (else `VANK_TRUSTED_AUTHORITIES`). A witness with a different cap or list may refuse a record the others credit; the record then reaches a quorum only if enough witnesses agree, so a mismatch fails safe. The daemon prints `bootstrap allowance: open, ... cap ..., ends at epoch ...` or `closed, <reason>` at start. With an empty list it is closed. A daemon that is not a witness refuses to start with a cap.
+
+**4. Sign.** On the machine that holds the root key, once per record, with the recipient's public key and the next number of that authority (0 for the first):
+
+```
+pulse allowance sign --key <root-key file> --to <recipient public key> \
+  --amount <PLS-wei> --nonce <next number> --out record.json
+```
+
+The key file is an Ed25519 PEM (PKCS#8) or OpenSSH key as `vank grant sign --key` reads it, encrypted, and the passphrase is asked. `--insecure-unencrypted` is for test keys only. A secp256k1 key is read as a hex file. The record is public and carries no secret; its amount is final once any witness has credited it.
+
+**5. Check before sending.** `pulse allowance show --record record.json` prints the record and its CID, whether the signature holds, and whether its authority is in the configured list. Check that the recipient, the amount and the number are the intended ones, and that the sum of all records stays at or below the cap.
+
+**6. Redeem.** The recipient, or the owner for them, credits the wallet through the web's witnesses:
+
+```
+pulse allowance redeem --wallet <wallet> --record record.json \
+  --witness <key> ... --witness-peer <host:port> ...
+```
+
+It is credited when a quorum of the witnesses has credited the record, and once per record. A witness that missed a record is caught up by sending the same signed record again, as long as the sunset epoch has not been finalised at that witness. Records must reach the witnesses in number order. **Redeem every record well before the sunset epoch.** Each witness checks the sunset against its own last finalised epoch, so a record redeemed close to it can be credited by some witnesses and refused by others. A witness that refused it keeps refusing it after the sunset, so its view then differs from the others.
+
+**7. Verify.** At each witness, `LockBook.supply()` shows `bootstrap_minted`. It is the same at every witness that received every record before the sunset epoch; compare the witnesses to find one that did not. And `genesis + minted + bootstrap_minted + funded = circulating + locked + burned` must hold. The sum of the amounts in the signed records is the number to compare with `bootstrap_minted`. After the sunset epoch is finalised, or when the cap is reached, nothing more is credited; removing the authority from the list closes the allowance earlier. The state is saved with the witness view and is part of fast-sync snapshots (`docs/FAST_SYNC.md`).
+
+**What the owner must not do.** Do not put a key, a DID, an amount or a recipient in the repository, an issue or a pull request. Do not run a witness without `--checkpoints`. Do not treat the allowance as a founder balance: the owner and the founders receive nothing from this code, and any allocation is a record the owner signs in the open and that counts toward the same cap as any other.
