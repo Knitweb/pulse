@@ -19,6 +19,7 @@ These decisions are fixed. The table shows where the code stands on each.
 | Payout only after independent attestation by nodes of other owners | `Treasury.release` pays out once `attestations_required` (k) distinct known owners, each different from the consumer's and the worker's owner, have attested (#387). Attestations travel over p2p (#389); `pulse node --attestations-required` sets k (#391). Since #411, owners can be bound to persons (`--personhood-scope`) and attesters drawn per reward (`--attester-committee`), both opt-in (§4.1). | Implemented |
 | No cap per owner | There is no per-owner limit anywhere. `max_supply` and `epoch_cap` are per treasury, and the daemon sets neither. | Implemented |
 | A key that is exposed loses its PLS | No exposure record and no burn path exist in pulse or in any other Knitweb repository at the time of writing. | Not implemented (§6) |
+| Query fees (2026-12-18): the freshness tier is the primary unit. A final answer with a finality proof is charged; provisional and cached answers are free or near-free; older reads are free. Bytes served are only a cap. Records scanned are not charged | `token/query_fees.py`: `QueryPricing` defaults to a fee for the `final` tier only, `min(tier fee, bytes × byte_cap)`, and `record_fee = 0`. The magnitudes are settings, not prices (§11) | Implemented in the library, opt-in; not in `pulse node` yet |
 | Mint authority only from configured trusted authorities | vank has this for its own mint: `VANK_TRUSTED_AUTHORITIES`, fail-closed (`Knitweb/vank` `docs/MINT_TRUST.md`). For PLS, every daemon's treasury mints for its own wallet. Since #410 (R2), with `--witness-peer`, a released reward is credited only once a quorum of the web's configured witnesses has checked its release claim: the k attestations, the owners and the metered rule. The witness set is then the mint authority (§5). | Implemented, opt-in (`--witness-peer`, #410) |
 
 ## 2. Units and accounts
@@ -208,6 +209,7 @@ These points are still open, and are owner decisions:
 | verifier kickback (`VerifierRewardLedger`) | none today: it is never transferred | accounting only |
 | burn on exposure | burns the exposed balance and its locks | in the witness view (`LockBook.expose`, #412); served by `pulse node` (`key-exposure`, #439) |
 | burn on a slash | burns the offender's locks for every slashable offence, such as an attester bond for `false-work` | in the witness view (`LockBook.on_slash`, #412); in the daemon's gadget (#439) |
+| query fees (§11) | none: a transfer from the requester's escrow to the server, the origin and the attesters. A burn share, default 0, would lower it | library, opt-in (`token/query_fees.py`, #453) |
 | transfer or attestation fees | n/a | do not exist |
 
 Circulating supply therefore only grows. Spam is limited only by p2p rate limits (`ServeBudget`, reputation, policing), not by a price.
@@ -408,6 +410,16 @@ Exact as well. `tests/property/test_witnessed_issuance.py` measures the double s
 
 This table is exact. The bond burns at the first proof, so an attester whose false attestations are proven with chance p expects 1/p of them before it loses the bond. The bond must exceed `gain / p`. Before R4b nothing was at stake, so every false attestation was free.
 
+#### Query fees (#453): self-generated query volume (200 final answers per epoch at 1000 PLS-wei, split 10% to attesters)
+
+| run | query fees moved | minted from queries | burned from query fees | net new supply vs. no queries |
+|---|---|---|---|---|
+| self-generated query volume | 1981000 | 0 | 0 | 0 |
+| the same, with a 10% burn share (open owner decision) | 993000 | 0 | 99300 | -99300 |
+| counterfactual: serving queries counted as R1 metered work | 10400000 | 5200000 | 0 | 5200000 |
+
+The honest economy runs as in the first row of the scenarios. One more person only buys final answers from itself: its two wallets are client and server, and its sybils are the attesters. Each run is compared with the same run without queries. The last row models the rule that §11 forbids, as #406 found for escrow-based mint: then self-generated query volume mints half its fees.
+
 ## 9. Gaps
 
 Ordered by impact on a large PLS web.
@@ -436,6 +448,7 @@ Ordered by impact on a large PLS web.
   - `--witness-quorum 1` needs 0 even for the same set.
   - Every successful double spend adds its amount to the supply that receivers see.
 - **G8: no sink, no fees, no spam pricing.** Circulating supply only grows; slashing and the verifier kickback are counters. The daemon never expires escrow, so the escrow file grows without bound.
+  - Query fees (§11, #453) price fresh, final answers as transfers. They are opt-in and not in `pulse node` yet, and their burn share is 0 unless the owner decides otherwise.
 - **G9: no bootstrap.** Issuance is a fraction of escrow, so a PLS web with zero supply never mints. Genesis balances are for development only.
 - **G10: discrepancies between docstrings and code.**
   - Fixed in #413: the standing bonus was not clamped to the escrow, so at rate 1/1 an escrow of 1,000 minted 1,250.
@@ -523,3 +536,87 @@ These are proposed follow-up changes and are not implemented here. Each keeps th
 - transfer and attestation fees, and spam pricing (G8);
 - a bootstrap rule that is not a privileged allocation (G9);
 - the design of burn on exposure (§6). In the simulation, exposing each key with probability 0.5% per epoch burns 5,269,476 PLS-wei, which brings supply growth from 1.32x down to 1.06x.
+
+## 11. Query fees (#453)
+
+A query such as "give me the latest data" can carry a PLS fee, next to storage. Code:
+`src/knitweb/token/query_fees.py`. Tests: `tests/property/test_query_fees.py`, and the query rows of
+`tests/property/test_pls_sim.py`. Measurement: `tools/query_fee_bench.py`. Opt-in: nothing in
+`pulse node` uses it yet.
+
+**The hard rule: a query fee is a transfer, never a mint.**
+
+- A fee moves PLS from the requester's escrow to the server, and from there to the origin and the attesters.
+- Nothing on this path creates an issuance, a coinbase or a work attestation.
+- A query receipt is not a `pls-work-attestation`, so `counted_attestations` skips it, and serving queries never counts as R1 metered work.
+- Otherwise an owner could buy its own queries and mint from the volume, the problem #406 found for escrow-based mint.
+- Self-generated query volume, where one owner is client, server, origin and attester, therefore moves PLS between its own wallets and creates none:
+  - the test runs 20 checkpoints of it and finds the sum of the balances unchanged after every step, and `total_minted` at 0;
+  - the simulation finds 0 net new supply (§8.2, "Query fees").
+
+**Why a fee needs a proof.** A node must not be able to serve stale data and still be paid.
+
+- The charged tier is `final`: a fresh answer that carries a light-client finality proof at the epoch the client asked for (`docs/LIGHT_CLIENT.md`, #453).
+- A client signs a `final` receipt only after the proof verifies. A stale proof is refused, so a stale answer is never paid as final.
+
+**Pricing: owner decision of 2026-12-18.** `QueryPricing`, configurable, with these defaults:
+
+| unit | rule | default |
+|---|---|---|
+| freshness tier | the primary unit. `final` (fresh, with a finality proof) is charged | `final` 1,000 PLS-wei |
+| provisional, cached | free or near-free | 0 |
+| older reads | free | 0 |
+| bytes served | a ceiling only: an answer's fee is `min(tier fee, bytes × byte_cap)`. Bytes never raise a fee | `byte_cap` 1 PLS-wei per byte |
+| records scanned | not charged | `record_fee` 0 |
+
+The structure above is the owner's decision. The magnitudes, such as 1,000 PLS-wei, are settings
+for tests and the simulation. This section makes no statement about prices or value.
+
+**Receipts, sampling and settlement: received → sampled → final.**
+
+- **Receipt.** For each (client, server) pair the client signs a cumulative `query-receipt`, author field `client`. It carries:
+  - `network`, `client`, `server` and `epoch`;
+  - `nonce`, which rises by one per receipt;
+  - `units`, the answers covered so far;
+  - `amount`, the PLS-wei owed so far;
+  - `queries`, a running SHA-256 over the query CIDs answered.
+
+  One receipt can cover a batch of answers.
+- **Received.** The server checks that each receipt continues the last one exactly, against the answers it served and its advertised pricing. Units, amount and the queries hash must follow, and the epoch must not go back. This costs no signature check.
+- **Sampled.** The server verifies the signature of a secret sample of receipts, `HMAC(seed, envelope id)`, 5% by default. It also verifies whenever the client's unchecked amount would pass a credit limit, by default 100 final answers. A failed signature refuses the client.
+- **Final.** Once per checkpoint the server verifies the latest receipt in full and settles it as **one Knit** from the client's escrow, for the amount not settled before.
+  - Free answers settle nothing.
+  - A second settlement in the same epoch does nothing.
+  - An unfunded escrow settles nothing, and the receipt stays due.
+  - If the latest receipt fails its check, the last checked one is settled, and the server's loss is bounded by the credit limit.
+
+**Split** (`FeeSplit`, in basis points of the settled amount):
+
+- the origin or curator of the data: default 0;
+- the attesters: `attester_fee(amount, bps, k)` each, the R4a rule, default 1,000 as in R4a;
+- an optional **burn share: default 0, an open owner decision**. There is no burn sink for query fees yet, so `distribute_local` refuses a non-zero burn share;
+- the server keeps the rest, rounding included.
+
+**Metering cost** (`python3 tools/query_fee_bench.py`, Apple M2, Python 3.12, medians, signature checks cold).
+
+The cheap query is a lookup of the latest head of one of 1,000 feeds, plus its 305-byte canonical answer and the query's CID. It costs 6.9 µs.
+
+| answers per receipt | client: sign a receipt | server: continuity check | server: signature check | server per answer, 5% sampled | client per answer | server per answer vs. the cheap query |
+|---|---|---|---|---|---|---|
+| 1 | 958 µs | 15 µs | 206 µs | 25.6 µs | 958 µs | 3.70x |
+| 10 | 980 µs | 29 µs | 204 µs | 3.9 µs | 98 µs | 0.56x |
+| 100 | 1,176 µs | 160 µs | 205 µs | 1.7 µs | 11.8 µs | 0.25x |
+
+- **Settlement.** It costs about 1.8 ms per client per checkpoint: a full receipt check and one Knit with both signatures.
+- **Signing.** `core.crypto` derives the key object on every signature, about 390 µs of the client's cost. A client that keeps its key object signs a receipt in about 200 µs.
+- **The charged tier costs more anyway.** A `final` answer also costs the client a proof check, about 0.7 to 3.3 ms in Python (`docs/LIGHT_CLIENT.md`). Next to that check, metering adds little.
+- **Batches.** On the server, metering an answer costs less than the cheap query itself once a receipt covers about 10 answers, for example one receipt per page of results. The client's share then falls to about 100 µs per answer.
+
+**Open, owner decisions:**
+
+- the magnitudes: the final-tier fee, any near-free fee for provisional or cached answers, and the byte cap;
+- the burn share and its sink;
+- the origin and attester shares;
+- who the attesters of an answer are: the witnesses whose votes are in its finality proof, or the cooperative verifiers of the record.
+
+**Not done:** wiring into `pulse node`, so that the server advertises its pricing, receipts travel over the wire and the client's daemon co-signs the settlement Knit, and persistence of the receipt book.

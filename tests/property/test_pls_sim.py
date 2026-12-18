@@ -181,3 +181,29 @@ def test_r2_rows_match_the_witness_measurement():
         ("0 / 0 (half overlap / disjoint)", "3")
     assert rows["corrupt witnesses to issue one piece of work twice"][1] == "3"
     assert rows["corrupt witnesses for credit that does not exist"] == ("5", "5")
+
+
+@pytest.mark.property
+@pytest.mark.parametrize("split", [{}, dict(query_origin_bps=2_000, query_attester_bps=1_000)])
+def test_self_generated_query_volume_yields_zero_net_new_supply(split):
+    """#453: query fees are transfers from the requester's escrow and never mint PLS."""
+    base = replace(SMALL, dealers=1, rings=0, attack_jobs=0)
+    ref = sim.run(base)["summary"]
+    s = sim.run(replace(base, query_volume=200, **split))["summary"]
+    assert s["query_fees"] > 0 and s["query_minted"] == 0
+    assert s["supply_final"] == ref["supply_final"]
+    assert s["released"] == ref["released"]
+
+
+@pytest.mark.property
+def test_query_burn_and_the_counterfactual_mint():
+    base = replace(SMALL, dealers=1, rings=0, attack_jobs=0, query_volume=200)
+    ref = sim.run(replace(base, query_volume=0))["summary"]["supply_final"]
+    burned = sim.run(replace(base, query_burn_bps=1_000))["summary"]
+    assert burned["query_burned"] > 0
+    assert burned["supply_final"] == ref - burned["query_burned"]
+    minted = sim.run(replace(base, query_mints=True))["summary"]
+    assert minted["query_minted"] > 0 and minted["supply_final"] == ref + minted["query_minted"]
+    rep = sim.report(epochs=4)
+    assert "### Query fees (#453)" in rep
+    assert "| self-generated query volume |" in rep and "| 0 | 0 | 0 |" in rep
