@@ -42,6 +42,7 @@ __all__ = [
     "WorkProof",
     "execute",
     "verify",
+    "job_record_contradicts",
     # IL-105: distill as a PoUW job class with split verification.
     "VERIFICATION_UNIFORM",
     "VERIFICATION_SPLIT",
@@ -77,14 +78,39 @@ class SynapticCompileJob:
         integers only), the same input the compiler reads, so every job that verifies has
         a CID even when its raw asset carries floats.
         """
+        return canonical.cid(self.to_record())
+
+    def to_record(self) -> dict:
+        """The job as its CID record: everything re-execution needs, without the raw asset."""
         asset_id, originator, relations = resolve_asset(self.asset)
-        return canonical.cid({
+        return {
             "kind": "synaptic-compile-job",
             "asset_id": asset_id,
             "originator": originator,
             "relations": [asdict(r) for r in relations],
             "originator_pub": self.originator_pub,
-        })
+        }
+
+
+def job_record_contradicts(job_record: dict, digest: str) -> bool:
+    """True iff re-executing ``job_record`` provably does *not* produce ``digest``.
+
+    ``job_record`` is a :meth:`SynapticCompileJob.to_record`. Compilation is deterministic, so
+    a bundle digest that differs from ``digest`` proves that an attestation claiming ``digest``
+    for this job is false. A malformed record proves nothing and returns ``False``. This is the
+    ``work_check`` of :func:`knitweb.fabric.equivocation.verify_vote_slashing` (#412).
+    """
+    try:
+        if not isinstance(job_record, dict) or job_record.get("kind") != "synaptic-compile-job":
+            return False
+        asset_id, originator = job_record["asset_id"], job_record["originator"]
+        if not isinstance(asset_id, str) or not isinstance(originator, str):
+            return False
+        relations = [_bc.Relation(**r) for r in job_record["relations"]]
+        data = _bc.compile_bundle(asset_id, originator, relations)
+    except (KeyError, TypeError, ValueError):
+        return False
+    return isinstance(digest, str) and _bc.bundle_digest(data) != digest
 
 
 @dataclass(frozen=True)

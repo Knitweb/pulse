@@ -47,6 +47,8 @@ __all__ = [
     "DEFAULT_READ_TIMEOUT_S",
     "DEFAULT_MAX_OPEN_CONNS",
     "DEFAULT_ACCEPT_QUEUE_TIMEOUT_S",
+    "DEFAULT_CONNECT_TIMEOUT_S",
+    "DEFAULT_REQUEST_TIMEOUT_S",
     "TCP_PEER_PREFIX",
     "tcp_peer_id",
     "parse_peer_uri",
@@ -283,6 +285,20 @@ DEFAULT_MAX_OPEN_CONNS = 512
 #: hashed/signed path.
 DEFAULT_ACCEPT_QUEUE_TIMEOUT_S = 10
 
+#: Default deadline, in **integer** seconds, for an outbound ``dial`` to establish its
+#: TCP connection (#405). A peer whose SYN is dropped (a firewall, a dead host, a
+#: blackholed route) fails here instead of after the OS connect timeout (minutes).
+#: The same order as the connect timeouts of established P2P clients.
+DEFAULT_CONNECT_TIMEOUT_S = 5
+
+#: Default deadline, in **integer** seconds, for an outbound ``dial`` to write its
+#: request frame and read the reply once connected (#405). A peer that accepts the
+#: connection and then stays silent (hung, partitioned behind a middlebox, or a
+#: slow-loris on the reply) fails here instead of pinning the caller forever. Well above
+#: a local round trip and the work a handler does for one request; a caller that ships
+#: frames near ``MAX_FRAME_BYTES`` over a slow link raises it.
+DEFAULT_REQUEST_TIMEOUT_S = 10
+
 
 class TcpTransport:
     """Direct asyncio TCP transport — the original node behavior, extracted.
@@ -317,6 +333,13 @@ class TcpTransport:
         slot within the deadline is closed cleanly, bounding parked connections
         (and thus held fds) by ``(arrival_rate x accept_queue_timeout_s)``.
 
+      * ``connect_timeout_s`` / ``request_timeout_s`` — the OUTBOUND side: ``dial``
+        gives up on a connect after ``connect_timeout_s`` and on the request/reply
+        exchange after ``request_timeout_s`` (#405), raising :class:`TimeoutError`
+        (an :class:`OSError`, so every caller that already skips an unreachable
+        peer also skips a silent one). A timed-out connection is aborted, not
+        flushed, so a peer that stopped reading cannot stall the close either.
+
       * ``max_open_conns`` — a hard ceiling on concurrently-OPEN inbound sockets
         (parked + served), checked at accept *before* the connection parks on the
         semaphore. ``accept_queue_timeout_s`` alone bounds parked fds only by
@@ -346,6 +369,8 @@ class TcpTransport:
         read_timeout_s: int = DEFAULT_READ_TIMEOUT_S,
         max_open_conns: int = DEFAULT_MAX_OPEN_CONNS,
         accept_queue_timeout_s: int = DEFAULT_ACCEPT_QUEUE_TIMEOUT_S,
+        connect_timeout_s: int = DEFAULT_CONNECT_TIMEOUT_S,
+        request_timeout_s: int = DEFAULT_REQUEST_TIMEOUT_S,
     ) -> None:
         if max_inbound < 1:
             raise ValueError("max_inbound must be a positive integer")
@@ -353,6 +378,10 @@ class TcpTransport:
             raise ValueError("read_timeout_s must be a positive integer")
         if accept_queue_timeout_s < 1:
             raise ValueError("accept_queue_timeout_s must be a positive integer")
+        for name, value in (("connect_timeout_s", connect_timeout_s),
+                            ("request_timeout_s", request_timeout_s)):
+            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+                raise ValueError(f"{name} must be a positive integer")
         if max_open_conns < max_inbound:
             # The open ceiling must leave room for every serving slot, else served
             # connections would be rejected before they could acquire a slot.
@@ -363,6 +392,8 @@ class TcpTransport:
         self.read_timeout_s = read_timeout_s
         self.max_open_conns = max_open_conns
         self.accept_queue_timeout_s = accept_queue_timeout_s
+        self.connect_timeout_s = connect_timeout_s
+        self.request_timeout_s = request_timeout_s
         self._server: asyncio.AbstractServer | None = None
         # Bounds the number of inbound connections served concurrently. Created
         # lazily in ``listen`` so the semaphore binds to the running loop.
@@ -373,13 +404,35 @@ class TcpTransport:
         self._open_conns = 0
 
     async def dial(self, peer: PeerAddress, request: dict) -> dict:
-        reader, writer = await asyncio.open_connection(peer.host, peer.port)
+        """One request/reply round trip to ``peer``, bounded by both dial deadlines.
+
+        Raises :class:`TimeoutError` when the connect or the exchange overruns.
+        """
         try:
-            await write_frame(writer, request)
-            return await read_frame(reader)
-        finally:
-            writer.close()
+            async with asyncio.timeout(self.connect_timeout_s):
+                reader, writer = await asyncio.open_connection(peer.host, peer.port)
+        except TimeoutError:
+            raise TimeoutError(
+                f"connect to {peer.host}:{peer.port} timed out after {self.connect_timeout_s}s"
+            ) from None
+        try:
+            async with asyncio.timeout(self.request_timeout_s):
+                await write_frame(writer, request)
+                reply = await read_frame(reader)
+        except TimeoutError:
+            writer.transport.abort()  # no flush: the peer may have stopped reading
+            raise TimeoutError(
+                f"no reply from {peer.host}:{peer.port} within {self.request_timeout_s}s"
+            ) from None
+        except BaseException:
+            writer.transport.abort()
+            raise
+        writer.close()
+        try:
             await writer.wait_closed()
+        except OSError:
+            pass  # the reply is in hand; a reset on close changes nothing
+        return reply
 
     async def listen(
         self, handler: FrameHandler, on_frame_fault: "FrameFaultHandler | None" = None

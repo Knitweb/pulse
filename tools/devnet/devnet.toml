@@ -9,4 +9,5 @@ attestations_required = 1  # independent owners that release an escrowed reward
 autosave_s = 2.0           # daemon autosave poll (the pulse node default)
 reconcile_s = 1            # Erlay reconcile cadence of each node's fabric, in seconds
 anti_entropy = false       # full-sync backstop; off, so convergence must come from reconcile
+dial_timeout_s = 2         # connect and reply deadline of each fabric dial (library default 5/10)
 plugins = []               # modules each node imports first (tools/devnet/providers.py)

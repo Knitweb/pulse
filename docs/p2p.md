@@ -95,6 +95,19 @@ deterministic, integer carrier-level knobs bound it against floods (PRs #41):
 - **`read_timeout_s`** (default `DEFAULT_READ_TIMEOUT_S = 30`) — a single-frame
   read deadline; a slow-loris peer that stalls mid-frame is dropped at the
   deadline, freeing its slot.
+- **`connect_timeout_s`** (default `DEFAULT_CONNECT_TIMEOUT_S = 5`) and
+  **`request_timeout_s`** (default `DEFAULT_REQUEST_TIMEOUT_S = 10`) bound the
+  outbound side (#405).
+  - `dial` gives up on the connect after the first, and on writing the request and
+    reading the reply after the second.
+  - Either way it raises `TimeoutError`. That is an `OSError`, so every caller that
+    already skips an unreachable peer also skips a silent one.
+  - A timed-out connection is aborted, not flushed.
+  - A `FabricNode` then backs off from that peer. It skips the peer for at least 1 s, then
+    doubles per consecutive timeout up to 30 s (`PEER_BACKOFF_MIN_S` /
+    `PEER_BACKOFF_MAX_S`). One answered request clears the backoff.
+  - `reconcile_tick` reconciles its peers concurrently. A silent peer then costs a
+    tick at most one deadline, and never delays the others.
 
 Exactly one frame is read per connection, so a peer cannot pipeline a flood down
 a single accepted socket. Both knobs are integers with no randomness and live

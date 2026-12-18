@@ -12,9 +12,11 @@ import asyncio
 import copy
 import os
 import random
+import time
 
 import pytest
 
+from knitweb.fabric.node import PEER_BACKOFF_MAX_S
 from knitweb.p2p import AsyncioP2PNode, P2PError
 from tools.devnet import Devnet, DevnetConfig, DevnetError, assert_invariants, check
 
@@ -178,10 +180,13 @@ def test_acknowledged_state_survives_a_crash(tmp_path):
         assert_invariants(d)
 
 
-@pytest.mark.xfail(strict=True, reason="#405: TcpTransport.dial has no deadline, so one "
-                                       "silent peer stalls reconcile")
 def test_a_silent_peer_does_not_stall_the_reachable_side(tmp_path):
-    """During a blackhole partition of n1, a restarted n3 re-converges with n2 and n4."""
+    """A blackholed n1 costs the others at most one dial deadline, never a stall (#405).
+
+    During the blackhole a restarted n3 re-converges with n2 and n4, and a weave on n2
+    returns within one dial deadline. After the heal, n1 catches up although its peers
+    backed off from it.
+    """
     with _devnet(tmp_path, nodes=4, relays=0) as d:
         for name in d.names:
             _note(d, name)
@@ -190,3 +195,11 @@ def test_a_silent_peer_does_not_stall_the_reachable_side(tmp_path):
         d.crash("n3")
         d.restart("n3")
         d.settle(["n2", "n3", "n4"], timeout=15)
+        for i in range(2):
+            start = time.monotonic()
+            _note(d, "n2", seq=i)
+            assert time.monotonic() - start < d.config.dial_timeout_s + 1.5
+        d.settle(["n2", "n3", "n4"], timeout=15)
+        d.heal()
+        d.settle(timeout=PEER_BACKOFF_MAX_S + 15)
+        assert_invariants(d)

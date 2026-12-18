@@ -49,6 +49,7 @@ attestations_required = 1  # independent owners that release an escrowed reward
 autosave_s = 2.0           # daemon autosave poll (the pulse node default)
 reconcile_s = 1            # reconcile cadence, seconds
 anti_entropy = false       # full-sync backstop
+dial_timeout_s = 2         # connect and reply deadline of each fabric dial (#405)
 plugins = []               # modules each node imports first (see "Adding a check")
 ```
 
@@ -113,7 +114,7 @@ Every scenario is a pytest test marked `devnet` in `tests/devnet/`.
 | `test_clock_skew` | nightly | ±1 h skew on two nodes, forgeries, a restart with the skew kept |
 | `test_relay_failover` | nightly | Each of two relays is killed in turn; relayed payments still arrive |
 | `test_acknowledged_state_survives_a_crash` | nightly (#404, fixed) | A crash right after `knit-finalized` and after an escrowed job, inside the autosave window; then a second knit for the same sender nonce |
-| `test_a_silent_peer_does_not_stall_the_reachable_side` | nightly, `xfail` #405 | A blackhole partition of one node while another restarts |
+| `test_a_silent_peer_does_not_stall_the_reachable_side` | nightly (#405, fixed) | A blackhole partition of one node while another restarts and a third weaves; then the heal |
 
 The chaos tests are skipped unless `PULSE_DEVNET_CHAOS=1`. The `devnet-chaos` workflow sets it. It runs nightly, by hand (`workflow_dispatch`), and on pull requests that change the devnet itself. `PULSE_DEVNET_SEED` fixes the fault schedule and `PULSE_DEVNET_ROUNDS` scales the partition and loss rounds.
 
@@ -126,7 +127,7 @@ An `xfail(strict=True)` test pins a real bug found by these runs. Once the bug i
 ## What the chaos runs found
 
 - **#404, fixed.** `pulse node` used to acknowledge a received knit (`knit-finalized`) and a finished job's escrow before it persisted them. A crash inside the autosave window lost the credit, while the payer had already applied its debit; the escrowed reward was lost the same way. The duplicate-nonce guard was memory-only, so after a restart a second knit for a finalized sender nonce was accepted as pending. Now the daemon saves its wallet and escrow before every acknowledgement (`knit-finalized`, `confirmed`, `released`, `complete_job`), and the received sender nonces are part of the wallet.
-- **#405.** `TcpTransport.dial` has no deadline. One silent peer stalls a fabric's sequential reconcile loop and every `weave`. A node restarted during a blackhole partition stays empty until the partition heals.
+- **#405, fixed.** `TcpTransport.dial` had no deadline. One silent peer stalled a fabric's sequential reconcile loop and every `weave`, and a node restarted during a blackhole partition stayed empty until the partition healed. Now `dial` has a connect and a reply deadline (`connect_timeout_s`, `request_timeout_s`; the devnet sets both with `dial_timeout_s`). A `FabricNode` backs off from a peer that timed out, and reconciles its peers concurrently.
 
 ## Limits
 
