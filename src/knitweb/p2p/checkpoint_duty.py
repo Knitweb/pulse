@@ -85,6 +85,7 @@ class CheckpointDuty:
         self._sent: dict[str, set[str]] = {}   # peer uri -> evidence CIDs it acknowledged
         self._votes: list[Attestation] = []    # own votes whose target is not finalised yet
         self._acked: dict[str, set[str]] = {}  # peer uri -> vote record CIDs it acknowledged
+        self._started = False                  # the first epoch after a start catches up
 
     def epoch_at(self, now_ms: int) -> int:
         return (now_ms - self.genesis_ms) // self.epoch_ms
@@ -183,11 +184,28 @@ class CheckpointDuty:
         self._votes.append(vote)
         return vote
 
+    async def catch_up(self, now_ms: int) -> bool:
+        """Replay the finalised chain from peers when this daemon is behind them (#447).
+
+        It runs before the first epoch after a start, unless the web is younger than two
+        epochs, and later whenever a peer voted from a source this daemon has not justified
+        (``p2p.sync_hint``). The peers' votes are checked like live ones
+        (:func:`~knitweb.p2p.catchup.apply_chain`), so a daemon that restarted votes again
+        from a justified source instead of staying an observer.
+        """
+        gadget = self.p2p.gadget
+        first, self._started = not self._started, True
+        behind = self.p2p.sync_hint > gadget.last_justified.epoch
+        if not behind and not (first and self.epoch_at(now_ms) > gadget.last_justified.epoch + 1):
+            return False
+        return await self.p2p.catch_up_checkpoints(timeout_s=self.send_timeout_s)
+
     async def run(self, stop: asyncio.Event) -> None:
         """Tick at every epoch boundary until ``stop`` is set."""
         while not stop.is_set():
             now = time.time_ns() // 1_000_000
             try:
+                await self.catch_up(now)
                 await self.tick(now)
             except Exception as exc:  # keep the daemon running; a failed persist sends nothing
                 print(f"  checkpoint epoch {self.epoch_at(now)} skipped: {exc}")

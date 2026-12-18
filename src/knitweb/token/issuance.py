@@ -32,6 +32,13 @@ once per job digest across the PLS web. The configured witnesses are the trusted
 authorities: there is no other minter, and no mint without attested work.
 
 A drawn committee (#411) is not checked here: the pool it is drawn from is the worker's own view.
+
+**A witness that missed a claim** (#447) does not need the claim: the web already credited it.
+It fetches the issuance record and the settlement Knit from its peers, with each peer's own
+``issuance-credit`` and ``knit-debit`` attestations, and :func:`credit_witnessed` credits it only
+when a witness quorum signed both. A quorum holds at least one honest witness that ran the full
+check above when the claim was fresh, so the late witness does not repeat checks that depend on
+the time (owner records that resolve *now*, bonds that run past the *current* epoch).
 """
 
 from __future__ import annotations
@@ -44,7 +51,7 @@ from typing import Callable, Collection, Optional
 from ..core import crypto
 from ..fabric.attest import Attestation, attest
 from ..ledger import knitweb as kw
-from ..ledger.finality import FinalityPolicy
+from ..ledger.finality import FinalityPolicy, count_confirmations, count_issuance_confirmations
 from ..ledger.knit import Knit
 from ..ledger.lock import BondView
 from ..p2p.owner import resolve_owner, resolve_person
@@ -64,6 +71,8 @@ __all__ = [
     "ClaimError",
     "VerifiedClaim",
     "claim_record",
+    "claim_source",
+    "credit_witnessed",
     "sign_claim",
     "verify_claim",
     "witness_claim",
@@ -132,6 +141,12 @@ class VerifiedClaim:
     worker_pub: str
     amount: int
     settlement: Optional[Knit]
+    source: Optional[dict] = None   # kept with the credit, served to peers that missed it
+
+
+def claim_source(issuance_record: dict, settlement_record: Optional[dict]) -> dict:
+    """What a witness keeps with a credit so it can serve it later (#447)."""
+    return {"issuance": issuance_record, "settlement": settlement_record}
 
 
 def claim_record(
@@ -255,7 +270,8 @@ def _verify_claim(claim: Attestation, check: ClaimCheck, now_ms: int) -> Verifie
     if len(owners) < check.attestations_required:
         raise ClaimError(f"{len(owners)} of {check.attestations_required} independent {which}"
                          "owners attested this work with these units")
-    return VerifiedClaim(cid, issuance.job_digest, worker_pub, amount, settlement)
+    return VerifiedClaim(cid, issuance.job_digest, worker_pub, amount, settlement,
+                         claim_source(r, rec["settlement"]))
 
 
 def _settlement(rec: dict, issuance: Issuance, worker_pub: str, network: int) -> Optional[Knit]:
@@ -288,5 +304,56 @@ def witness_claim(witness, claim: Attestation, check: ClaimCheck, now_ms: Option
     """
     v = verify_claim(claim, check, now_ms)
     return witness.credit_issuance(v.issuance, v.job_digest, v.worker_pub, v.amount,
-                                   settlement=v.settlement)
+                                   settlement=v.settlement, source=v.source)
+
+
+def credit_witnessed(witness, source: dict, credits, debits, policy: FinalityPolicy):
+    """Credit an issuance the web already credited, in a witness's view that missed it (#447).
+
+    ``source`` is what a peer kept with its credit (:func:`claim_source`). ``credits`` are the
+    peers' ``issuance-credit`` attestations and ``debits`` their ``knit-debit`` attestations of
+    the settlement. Both need a quorum of ``policy`` (the witness set in force), and the
+    settlement Knit must carry valid signatures and pay the escrow to the issuance's worker.
+    Raises :class:`ClaimError` otherwise, and
+    :class:`~knitweb.ledger.finality.FinalityError` when the view refuses the settlement (for
+    example an earlier nonce of the consumer is missing too). Returns this witness's credit.
+    """
+    if not isinstance(source, dict) or set(source) != {"issuance", "settlement"}:
+        raise ClaimError("not a credit source")
+    r = source["issuance"]
+    try:
+        issuance = Issuance(worker=r["worker"], amount=r["amount"], escrow=r["escrow"],
+                            job_digest=r["job_digest"], timestamp=r["timestamp"])
+        if issuance.to_record() != r:
+            raise ClaimError("malformed issuance record")
+        cid = issuance.cid
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ClaimError(f"malformed issuance record: {exc}") from None
+    if not (_int(issuance.amount) and issuance.amount > 0 and _int(issuance.escrow)):
+        raise ClaimError("amount and escrow must be integers, amount positive")
+    settlement = None
+    if source["settlement"] is None:
+        if issuance.escrow != 0:
+            raise ClaimError("an escrowed job needs its settlement knit")
+        to_pub = next((getattr(c, "record", {}).get("to") for c in credits), None)
+    else:
+        try:
+            settlement = knit_from_record(source["settlement"])
+        except WireError as exc:
+            raise ClaimError(f"malformed settlement knit: {exc}") from None
+        ok, reason = kw.validate_knit(settlement, witness.network)
+        if not ok:
+            raise ClaimError(f"invalid settlement knit: {reason}")
+        if settlement.amount != issuance.escrow or settlement.symbol != NATIVE:
+            raise ClaimError("the settlement knit does not pay this escrow")
+        if count_confirmations(settlement, debits, policy) < policy.required:
+            raise ClaimError("no witness quorum attested this settlement")
+        to_pub = settlement.to_pub
+    if not isinstance(to_pub, str) or crypto.address(to_pub) != issuance.worker:
+        raise ClaimError("the credit is not for the issuance's worker")
+    if count_issuance_confirmations(cid, to_pub, issuance.amount, witness.network, credits,
+                                    policy) < policy.required:
+        raise ClaimError("no witness quorum credited this issuance")
+    return witness.credit_issuance(cid, issuance.job_digest, to_pub, issuance.amount,
+                                   settlement=settlement, source=source)
 

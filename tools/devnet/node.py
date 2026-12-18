@@ -87,6 +87,7 @@ class DevnetNode:
             attestations_required=spec["attestations_required"],
             delegation=spec["delegation"],
             relays=tuple(spec["relays"]),
+            **self._checkpoint_config(),
         )
         ready, stop = asyncio.Event(), asyncio.Event()
         loop = asyncio.get_running_loop()
@@ -121,6 +122,16 @@ class DevnetNode:
             control.close()
             await self.fabric.stop()
             await daemon
+
+    def _checkpoint_config(self) -> dict:
+        """With ``checkpoints``: the finality gadget, voting with the peers through the proxy."""
+        spec = self.spec
+        if not spec.get("checkpoints"):
+            return {}
+        return {"checkpoints": True, "epoch_ms": spec["epoch_ms"],
+                "checkpoint_genesis_ms": spec["genesis_ms"],
+                "checkpoint_peers": tuple(f"127.0.0.1:{ports['account']}"
+                                          for _, ports in sorted(spec["peers"].items()))}
 
     # -- control -----------------------------------------------------------------
 
@@ -220,10 +231,26 @@ class DevnetNode:
             # ECDH multiplications (peer sessions, #443), the other public-key cost.
             "ecdh": crypto.ecdh_info()["count"],
             "coop": dict(fabric.coop.stats) if fabric.coop is not None else None,
+            "checkpoints": _checkpoints(p2p.gadget),
         }
         for name, provider in STATUS_PROVIDERS.items():
             out[name] = provider(self)
         return out
+
+
+def _checkpoints(gadget) -> dict | None:
+    """Finality of this node's gadget, and per witness key the highest checkpoint epoch that
+    a link with its vote justified (``voted``)."""
+    if gadget is None:
+        return None
+    voted: dict[str, int] = {}
+    for (_, target), votes in gadget.link_votes.items():
+        if target in gadget.justified:
+            epoch = gadget.checkpoints[target].epoch
+            for pub in votes:
+                voted[pub] = max(voted.get(pub, 0), epoch)
+    return {"finalised": gadget.last_finalised.epoch, "justified": gadget.last_justified.epoch,
+            "voted": voted, "evidence": sorted(gadget.evidence)}
 
 
 def main(argv: list[str] | None = None) -> int:

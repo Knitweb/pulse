@@ -13,4 +13,6 @@ dial_timeout_s = 2         # connect and reply deadline of each fabric dial (lib
 coop = false               # cooperative verification in each fabric (docs/COOPERATIVE_VERIFICATION.md)
 coop_epoch_s = 5           # its epoch (wall clock): shares and batches go out, windows close
 coop_committee = 4         # nodes whose secrets make the beacon (#440; all if fewer); 0: none
+checkpoints = false        # finality gadget: the node wallet keys are the witness set
+epoch_ms = 1000            # checkpoint epoch length with checkpoints on
 plugins = []               # modules each node imports first (tools/devnet/providers.py)

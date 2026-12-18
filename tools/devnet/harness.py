@@ -167,6 +167,7 @@ class Devnet:
             "witnesses": [w.priv for w in self.witnesses],
             "payers": [[p.priv, p.pub] for p in self.payers],
             "pids": {},
+            "genesis_ms": time.time_ns() // 1_000_000,   # checkpoint genesis, shared
         }
         for name in names:
             self._write_spec(name)
@@ -196,7 +197,14 @@ class Devnet:
             "wallet": node["wallet"],
             "ports": node["ports"],
             "peers": peers,
-            "witnesses": [crypto.public_from_private(w) for w in self.state["witnesses"]],
+            # With checkpoints the node wallet keys are the witnesses: they vote, so the
+            # harness-held witness keys (and ``pay``/``attest``) are not used in that mode.
+            "witnesses": (sorted(n["pub"] for n in self.state["nodes"].values())
+                          if cfg.checkpoints else
+                          [crypto.public_from_private(w) for w in self.state["witnesses"]]),
+            "checkpoints": cfg.checkpoints,
+            "epoch_ms": cfg.epoch_ms,
+            "genesis_ms": self.state.get("genesis_ms", 0),
             "witness_quorum": cfg.witness_quorum,
             "attestations_required": cfg.attestations_required,
             "delegation": str(Path(node["dir"]) / "delegation.json"),

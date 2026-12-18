@@ -215,6 +215,7 @@ class FinalityGadget:
         on_slash: Optional[Callable[[VoteSlashing], None]] = None,
         work_check: Optional[Callable[[dict, str], bool]] = None,
         min_attester_bond: int = 1,
+        unit_beacon: Optional[Callable[[int], Optional[bytes]]] = None,
     ) -> None:
         if genesis.epoch != 0:
             raise CheckpointError("genesis must be the epoch-0 checkpoint")
@@ -226,6 +227,9 @@ class FinalityGadget:
         # False-work evidence (#412): re-execution, injected from above the fabric layer
         # (``pouw.job.job_record_contradicts``), and the attester keys it may name.
         self.work_check = work_check
+        # The seed of an epoch's work samples (#448): false work over a sampled unit verifies
+        # only against it. None: such evidence does not verify here.
+        self.unit_beacon = unit_beacon
         self.attesters: set[str] = set()
         if not isinstance(min_attester_bond, int) or isinstance(min_attester_bond, bool) \
                 or min_attester_bond < 1:
@@ -237,6 +241,10 @@ class FinalityGadget:
         self.votes: dict[str, dict[str, Attestation]] = {}
         # (source cid, target cid) -> keys that voted for that link (target descends from source).
         self.links: dict[tuple[str, str], set[str]] = {}
+        # The same links with each key's vote, and the sources linked to each target: what a
+        # peer that missed epochs is sent to replay the justification (:meth:`justifying_votes`).
+        self.link_votes: dict[tuple[str, str], dict[str, Attestation]] = {}
+        self.sources: dict[str, set[str]] = {}
         self.justified: set[str] = {genesis.cid}
         self.finalised: set[str] = {genesis.cid}
         self.evidence: dict[str, VoteSlashing] = {}   # offending key -> first verified evidence
@@ -393,9 +401,53 @@ class FinalityGadget:
                 break
         kept[key] = vote
         if self.is_ancestor(source.cid, target.cid):   # a link across forks never counts
-            self.links.setdefault((source.cid, target.cid), set()).add(vote.author_pub)
+            link = (source.cid, target.cid)
+            self.links.setdefault(link, set()).add(vote.author_pub)
+            self.link_votes.setdefault(link, {})[vote.author_pub] = vote
+            self.sources.setdefault(target.cid, set()).add(source.cid)
             self._update()
         return status
+
+    def justifying_votes(self, cid: str, since: Optional[str] = None) -> list[Attestation]:
+        """Votes of one quorum link that justifies checkpoint ``cid`` (empty if none does).
+
+        The link is from a justified source, the parent first (that link also finalises the
+        parent). The votes are a smallest prefix (by key) that makes a quorum of every set a
+        peer whose last finalised checkpoint is ``since`` needs for that link: the set in force
+        at ``since`` and every set declared above it up to the source. That peer has not
+        finalised a hand-over yet, so the old set must co-sign it there even where this gadget
+        needs only the new one. If no prefix does, all the link's votes are returned. A peer
+        replaying them with :meth:`add_vote` justifies ``cid`` as well, and checks every
+        signature and the quorum itself.
+        """
+        cp = self.checkpoints.get(cid)
+        parent = cp.parent if cp is not None else None
+        for source in sorted(self.sources.get(cid, ()), key=lambda s: (s != parent, s)):
+            if source not in self.justified:
+                continue
+            sets = self._sets_since(source, since)
+            votes = self.link_votes.get((source, cid), {})
+            chosen: set[str] = set()
+            for key in sorted(votes):
+                chosen.add(key)
+                if all(len(chosen & p.witnesses) >= p.required for p in sets):
+                    return [votes[k] for k in sorted(chosen)]
+            if votes:
+                return [votes[k] for k in sorted(votes)]
+        return []
+
+    def _sets_since(self, source: str, since: Optional[str]) -> list[FinalityPolicy]:
+        """The sets a link from ``source`` needs at a peer whose last finalised is ``since``."""
+        anchor = self.checkpoints.get(since) if since is not None else None
+        if anchor is None or not self.is_ancestor(anchor.cid, source):
+            return self._live_sets(source)
+        pending: list[FinalityPolicy] = []
+        cp = self.checkpoints[source]
+        while cp.epoch > anchor.epoch:
+            if cp.cid in self.declared:
+                pending.append(self.declared[cp.cid])
+            cp = self.checkpoints[cp.parent]
+        return [self._set_in_force(anchor.cid), *reversed(pending)]
 
     def observe_debit(
         self, attestation: Attestation, *, index: bool, reporter: str = ""
@@ -447,7 +499,8 @@ class FinalityGadget:
         of the caller. A slashed witness leaves the set as usual; other keys only reach
         ``on_slash``.
         """
-        if not verify_vote_slashing(evidence, work_check=self.work_check):
+        if not verify_vote_slashing(evidence, work_check=self.work_check,
+                                    beacon=self.unit_beacon):
             return False
         key = evidence.author_pub
         if evidence.offence == FALSE_WORK:
