@@ -602,3 +602,9 @@ class CoopVerifier:
         None if it was never received here (a forged copy cannot hide a valid one)."""
         found = [self._status(eid) for eid in self.by_cid.get(cid, ())]
         return max(found, key=lambda st: (_RANK[st.state], -st.risk_ppm), default=None)
+
+    def envelope_status(self, cid: str, author: str, sig: str) -> Optional[RecordStatus]:
+        """The status of one envelope of the record (a caller that stores or serves the
+        envelope needs this one, not the best over all envelopes), or None if not received."""
+        eid = envelope_id(cid, author, sig)
+        return self._status(eid) if eid in self.records else None
