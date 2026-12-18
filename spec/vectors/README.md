@@ -5,7 +5,10 @@ same bytes, CIDs, signatures and verdicts. Part of the protocol-maturity roadmap
 
 ```
 spec/vectors/
-  RELEASED            one released version per line (v1, v2)
+  RELEASED            one released version per line (v1, v2, v3)
+  v3/
+    manifest.json
+    finality_proofs.json  light-client finality proofs (docs/LIGHT_CLIENT.md, #453)
   v2/
     manifest.json
     limits.json       decode limits: the largest input accepted and the first one refused
@@ -95,6 +98,7 @@ The files are written with `ensure_ascii`, so every non-ASCII character is a `\u
 | `vote_epochs` | `record`, `epochs` | `[source_epoch, target_epoch]` of a well-formed vote, else `null` |
 | `slashable_offence` | `a`, `b`, `offence` | the offence two signed records prove, else `null` |
 | `vote_slashing` | `record`, `cid` | verify a `vote-slashing` record from its own bytes (no re-execution available) |
+| `finality_proof` | `proof`, `trusted_set`, `network`, `min_epoch`, `reason`; on accept also `epoch`, `cid`, `kind` | `verify_proof(proof, trusted_set=..., network=..., min_epoch=...)` (`v3`). The verdict and the reason code must both match. On accept, the item is final as of `epoch`, with CID `cid` and kind `record` or `feed-head` |
 
 The reference for every verdict is `knitweb.core.canonical`, `knitweb.core.crypto`,
 `knitweb.fabric.attest` and `knitweb.fabric.equivocation` at the commit that released the version.
@@ -117,8 +121,8 @@ still fail closed: the bytes are refused, never half-decoded. Reject cases are a
 
 | client | runner | cases run |
 | --- | --- | --- |
-| pulse Python (`knitweb.core`, `knitweb.fabric`) | `tests/test_conformance_vectors.py` | all of `v1` and `v2` |
-| `web/lightnode.js` | `tests/js/conformance.test.mjs` (`node --test`) | all of `v1` and `v2`; the accept path of 4 `map-key-non-text` cases is skipped and listed |
+| pulse Python (`knitweb.core`, `knitweb.fabric`) | `tests/test_conformance_vectors.py` | all of `v1`, `v2` and `v3` |
+| `web/lightnode.js` | `tests/js/conformance.test.mjs` (`node --test`) | all of `v1`, `v2` and `v3`; the accept path of 4 `map-key-non-text` cases is skipped and listed |
 | ledgerfield/ledgerfield | its `tests/p2p/test_pulse_conformance.py`, fed by a CI step that fetches this set | canonical, `cid_of_bytes`, and the Ed25519 `node_record` cases (ledgerfield has no secp256k1) |
 | Knitweb/bt | none | see below |
 
@@ -143,6 +147,26 @@ each side signs its own encoding. No byte-for-byte vector can be shared between 
 encodings, so bt does not run these vectors and forcing it would only produce a second, different
 set. What the two have in common is the `did:key` of an Ed25519 key (bt `descriptor.did_key`,
 ledgerfield `records.did_key`, `nodeIdFor` in `web/lightnode.js`); a later version may pin it.
+
+## What `v3` adds
+
+`v3` holds one suite, `finality_proofs.json`, with 38 cases. The cases are light-client finality
+proofs: a quorum of the pinned witness set signed the link from a checkpoint to its direct child,
+and a Merkle path puts a record or a signed feed head under the checkpoint's state root
+(`docs/LIGHT_CLIENT.md`). The cases cover:
+
+* every reason code;
+* the phantom twin of a duplicated last leaf;
+* a forged feed head behind a valid path;
+* votes for another target.
+
+The generator builds each proof by hand:
+
+* the Merkle tree with `hashlib`;
+* the CIDs with the second encoder;
+* the signatures with `cryptography`.
+
+It does not use `fabric.finality_proof`, which both runners check against the result.
 
 ## What is not in `v1`
 

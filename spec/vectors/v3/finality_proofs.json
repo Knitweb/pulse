@@ -1,0 +1,2340 @@
+{
+ "version": 3,
+ "suite": "finality_proofs",
+ "note": "Light-client finality proofs: a quorum of the pinned witness set signed the link from a checkpoint to its direct child, and a Merkle path puts the item under its state.",
+ "cases": [
+  {
+   "id": "finality_proofs/finality_proof/record-final-at-epoch-2",
+   "op": "finality_proof",
+   "proof": {
+    "kind": "finality-proof",
+    "network": 1,
+    "witnesses": [
+     "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+     "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+     "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+     "03ba1f1ac3c099c26ebc1203694ea7682cc328dc25396bb66e1fb87cfe1b5fe9c8"
+    ],
+    "quorum": 3,
+    "checkpoint": {
+     "kind": "checkpoint",
+     "epoch": 2,
+     "parent": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi",
+     "state": "bafyreidd2r22lodsbt5onas72zqejbvwg3xicxve4qkpqnxswzapa6wt5y"
+    },
+    "child": {
+     "kind": "checkpoint",
+     "epoch": 3,
+     "parent": "bafyreiedtkjo5kzmebnyvae3whejssgelv2fgdumor6g5y6lyrmjy7duxi",
+     "state": "bafyreigewkjtqidqcilfubv6j3u6ejzeukv5tffqyhnonhnpri7tp22jka"
+    },
+    "votes": [
+     [
+      "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+      "3044022007091b5e70408e36446eca06e070a57a0c4769bfd88182618cae6d345ea1869e02201d65957280abbf984f9a334193661939783ab89c91d43e359c7ac079ccea980a"
+     ],
+     [
+      "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+      "30440220676da976e89dd10b9ab2def48fd70b57e0dfdab537173577ce680daa5eeb7c6a02203d9ebcf60989c56444907983f78531742ed15d9fe4bb8972e29ac7c443619711"
+     ],
+     [
+      "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+      "3045022100ce2aef33f722d4d71d3f90704066a9feda5e9bab02a897af3150563012af118702204c5565b85a06f714c0450e2bff46cdf733fc647aa50f9b1bc4b0e71ad3faed70"
+     ]
+    ],
+    "state": {
+     "kind": "checkpoint-state",
+     "root": "034d85160df2a3ee275fc47f7eb95d24af19362ca7020e2e61054c0c830d435f",
+     "length": 6
+    },
+    "item": {
+     "kind": "note",
+     "epoch": 2,
+     "i": 0
+    },
+    "index": 0,
+    "path": [
+     "43e74761e00bab40e407a8bf13e55ba4fb04f019477c4c26990440f39088d507",
+     "1f5cbc0e415f13120e0a5b1280f30d4d298f29168a834a6291ce1cd39c5e8b10",
+     "5f74d42cc33f4aead6e1e9b96960dfb4b74068e000ecc83e21fedf5494d3570c"
+    ]
+   },
+   "trusted_set": "bafyreice2g7dnr5fhdlsevojnmbiwgtqi3lojt2azea4d55qjk6zq3zupm",
+   "network": 1,
+   "min_epoch": 0,
+   "expect": "accept",
+   "reason": "ok",
+   "epoch": 2,
+   "cid": "bafyreiakap4kd6tmb6z2gttvrbuqlclwburwacxhshajvnozdnqdhfrj6q",
+   "kind": "record"
+  },
+  {
+   "id": "finality_proofs/finality_proof/feed-head-final-at-epoch-2",
+   "op": "finality_proof",
+   "proof": {
+    "kind": "finality-proof",
+    "network": 1,
+    "witnesses": [
+     "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+     "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+     "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+     "03ba1f1ac3c099c26ebc1203694ea7682cc328dc25396bb66e1fb87cfe1b5fe9c8"
+    ],
+    "quorum": 3,
+    "checkpoint": {
+     "kind": "checkpoint",
+     "epoch": 2,
+     "parent": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi",
+     "state": "bafyreidd2r22lodsbt5onas72zqejbvwg3xicxve4qkpqnxswzapa6wt5y"
+    },
+    "child": {
+     "kind": "checkpoint",
+     "epoch": 3,
+     "parent": "bafyreiedtkjo5kzmebnyvae3whejssgelv2fgdumor6g5y6lyrmjy7duxi",
+     "state": "bafyreigewkjtqidqcilfubv6j3u6ejzeukv5tffqyhnonhnpri7tp22jka"
+    },
+    "votes": [
+     [
+      "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+      "3044022007091b5e70408e36446eca06e070a57a0c4769bfd88182618cae6d345ea1869e02201d65957280abbf984f9a334193661939783ab89c91d43e359c7ac079ccea980a"
+     ],
+     [
+      "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+      "30440220676da976e89dd10b9ab2def48fd70b57e0dfdab537173577ce680daa5eeb7c6a02203d9ebcf60989c56444907983f78531742ed15d9fe4bb8972e29ac7c443619711"
+     ],
+     [
+      "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+      "3045022100ce2aef33f722d4d71d3f90704066a9feda5e9bab02a897af3150563012af118702204c5565b85a06f714c0450e2bff46cdf733fc647aa50f9b1bc4b0e71ad3faed70"
+     ]
+    ],
+    "state": {
+     "kind": "checkpoint-state",
+     "root": "034d85160df2a3ee275fc47f7eb95d24af19362ca7020e2e61054c0c830d435f",
+     "length": 6
+    },
+    "item": {
+     "feed": "0303be294e705e181862d65947f1e9c1e4b06c6d4b183233ba4110c5d8dd34a816",
+     "root": "87d05cd08817497883161da4d8a323c8986b6aa1c1fdff34d53fc824dec598b2",
+     "length": 12,
+     "fork": 0,
+     "sig": "304402206e7dfd188ec4acd06f9683af0ce776c6e39ff5b3692f0d63e43286014077ca0a02206c36ddcc71715ee47cc21401c87afe6107cf70d828043a30f618e1950dd37d20"
+    },
+    "index": 3,
+    "path": [
+     "47b7335c8d92ca3bb56e784280b19daef953626807a43b161015629c65a072bc",
+     "39fbc029a79681c1f30195e00cf0f107c6063f243c1741d179a7cfac1e21d4c8",
+     "5f74d42cc33f4aead6e1e9b96960dfb4b74068e000ecc83e21fedf5494d3570c"
+    ]
+   },
+   "trusted_set": "bafyreice2g7dnr5fhdlsevojnmbiwgtqi3lojt2azea4d55qjk6zq3zupm",
+   "network": 1,
+   "min_epoch": 0,
+   "expect": "accept",
+   "reason": "ok",
+   "epoch": 2,
+   "cid": "bafyreic62djbebhimqdwvskh7n2nvx6lscg4vtb3gffwx7fan4etbhqo3a",
+   "kind": "feed-head"
+  },
+  {
+   "id": "finality_proofs/finality_proof/last-leaf-pairs-with-itself-above",
+   "op": "finality_proof",
+   "proof": {
+    "kind": "finality-proof",
+    "network": 1,
+    "witnesses": [
+     "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+     "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+     "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+     "03ba1f1ac3c099c26ebc1203694ea7682cc328dc25396bb66e1fb87cfe1b5fe9c8"
+    ],
+    "quorum": 3,
+    "checkpoint": {
+     "kind": "checkpoint",
+     "epoch": 2,
+     "parent": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi",
+     "state": "bafyreidd2r22lodsbt5onas72zqejbvwg3xicxve4qkpqnxswzapa6wt5y"
+    },
+    "child": {
+     "kind": "checkpoint",
+     "epoch": 3,
+     "parent": "bafyreiedtkjo5kzmebnyvae3whejssgelv2fgdumor6g5y6lyrmjy7duxi",
+     "state": "bafyreigewkjtqidqcilfubv6j3u6ejzeukv5tffqyhnonhnpri7tp22jka"
+    },
+    "votes": [
+     [
+      "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+      "3044022007091b5e70408e36446eca06e070a57a0c4769bfd88182618cae6d345ea1869e02201d65957280abbf984f9a334193661939783ab89c91d43e359c7ac079ccea980a"
+     ],
+     [
+      "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+      "30440220676da976e89dd10b9ab2def48fd70b57e0dfdab537173577ce680daa5eeb7c6a02203d9ebcf60989c56444907983f78531742ed15d9fe4bb8972e29ac7c443619711"
+     ],
+     [
+      "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+      "3045022100ce2aef33f722d4d71d3f90704066a9feda5e9bab02a897af3150563012af118702204c5565b85a06f714c0450e2bff46cdf733fc647aa50f9b1bc4b0e71ad3faed70"
+     ]
+    ],
+    "state": {
+     "kind": "checkpoint-state",
+     "root": "034d85160df2a3ee275fc47f7eb95d24af19362ca7020e2e61054c0c830d435f",
+     "length": 6
+    },
+    "item": {
+     "kind": "note",
+     "epoch": 2,
+     "i": 4
+    },
+    "index": 5,
+    "path": [
+     "939f09f24f89ba20eb1afecaef8318f7eaefbe82a798de8c9f0eda882cca77ef",
+     "1262bce03115d5642d89f2bc4466757703fc6442cf05d4ee892c04c101a28c16",
+     "fee75cea40b6f6f0f821dbc26b66fe31627be4cfb6c2d9a0a03f767a086d5268"
+    ]
+   },
+   "trusted_set": "bafyreice2g7dnr5fhdlsevojnmbiwgtqi3lojt2azea4d55qjk6zq3zupm",
+   "network": 1,
+   "min_epoch": 0,
+   "expect": "accept",
+   "reason": "ok",
+   "epoch": 2,
+   "cid": "bafyreifourhefat5chfvnxghshcy6vebtmbjwdad4herfxgyz2jnwz7lkq",
+   "kind": "record"
+  },
+  {
+   "id": "finality_proofs/finality_proof/single-leaf-state-empty-path",
+   "op": "finality_proof",
+   "proof": {
+    "kind": "finality-proof",
+    "network": 1,
+    "witnesses": [
+     "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+     "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+     "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+     "03ba1f1ac3c099c26ebc1203694ea7682cc328dc25396bb66e1fb87cfe1b5fe9c8"
+    ],
+    "quorum": 3,
+    "checkpoint": {
+     "kind": "checkpoint",
+     "epoch": 2,
+     "parent": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi",
+     "state": "bafyreibl2descjszdo3hxwfs2xdxmy6i5ddmjrh2rx7jubamanmnnd2v5a"
+    },
+    "child": {
+     "kind": "checkpoint",
+     "epoch": 3,
+     "parent": "bafyreid7hp7gjki35du7wws66rorm3vitlmwyap33aoypbewqosz7b2kam",
+     "state": "bafyreigewkjtqidqcilfubv6j3u6ejzeukv5tffqyhnonhnpri7tp22jka"
+    },
+    "votes": [
+     [
+      "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+      "3045022100e0dafc544d9fcc5f606b6b143c3b4990785e07db80315aff0d897288548fa627022017d5b0d63a812c099bb7853817e160819515f23800f39608a6e206d848abc0b0"
+     ],
+     [
+      "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+      "304402205d2f35d592576b2dbe7ed8e11dc0fd81f0957edabffb1fd9d9f7f29dac4b0aa1022074fca060ba8a651381de9d90893e6c93638aefaed8cd322d47176abbbb8a293e"
+     ],
+     [
+      "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+      "30450221008f0644d168c587bcda69dca05cf9b96737df87b43f717dd9d461b009ffacc0dc02202549bae3008acd8819cb5c652794704a350b4e00723f4cef73e4df308756abcf"
+     ]
+    ],
+    "state": {
+     "kind": "checkpoint-state",
+     "root": "81fc7a362a64ae81df1add21aa9cfa2a04102cb1a3c056da46d4d70441a89618",
+     "length": 1
+    },
+    "item": {
+     "kind": "note",
+     "only": true
+    },
+    "index": 0,
+    "path": []
+   },
+   "trusted_set": "bafyreice2g7dnr5fhdlsevojnmbiwgtqi3lojt2azea4d55qjk6zq3zupm",
+   "network": 1,
+   "min_epoch": 0,
+   "expect": "accept",
+   "reason": "ok",
+   "epoch": 2,
+   "cid": "bafyreieb7r5dmktev2a56gw5egvjz6rkaqiczmndyblnurwu24cedkewda",
+   "kind": "record"
+  },
+  {
+   "id": "finality_proofs/finality_proof/fresh-enough",
+   "op": "finality_proof",
+   "proof": {
+    "kind": "finality-proof",
+    "network": 1,
+    "witnesses": [
+     "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+     "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+     "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+     "03ba1f1ac3c099c26ebc1203694ea7682cc328dc25396bb66e1fb87cfe1b5fe9c8"
+    ],
+    "quorum": 3,
+    "checkpoint": {
+     "kind": "checkpoint",
+     "epoch": 2,
+     "parent": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi",
+     "state": "bafyreidd2r22lodsbt5onas72zqejbvwg3xicxve4qkpqnxswzapa6wt5y"
+    },
+    "child": {
+     "kind": "checkpoint",
+     "epoch": 3,
+     "parent": "bafyreiedtkjo5kzmebnyvae3whejssgelv2fgdumor6g5y6lyrmjy7duxi",
+     "state": "bafyreigewkjtqidqcilfubv6j3u6ejzeukv5tffqyhnonhnpri7tp22jka"
+    },
+    "votes": [
+     [
+      "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+      "3044022007091b5e70408e36446eca06e070a57a0c4769bfd88182618cae6d345ea1869e02201d65957280abbf984f9a334193661939783ab89c91d43e359c7ac079ccea980a"
+     ],
+     [
+      "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+      "30440220676da976e89dd10b9ab2def48fd70b57e0dfdab537173577ce680daa5eeb7c6a02203d9ebcf60989c56444907983f78531742ed15d9fe4bb8972e29ac7c443619711"
+     ],
+     [
+      "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+      "3045022100ce2aef33f722d4d71d3f90704066a9feda5e9bab02a897af3150563012af118702204c5565b85a06f714c0450e2bff46cdf733fc647aa50f9b1bc4b0e71ad3faed70"
+     ]
+    ],
+    "state": {
+     "kind": "checkpoint-state",
+     "root": "034d85160df2a3ee275fc47f7eb95d24af19362ca7020e2e61054c0c830d435f",
+     "length": 6
+    },
+    "item": {
+     "kind": "note",
+     "epoch": 2,
+     "i": 0
+    },
+    "index": 0,
+    "path": [
+     "43e74761e00bab40e407a8bf13e55ba4fb04f019477c4c26990440f39088d507",
+     "1f5cbc0e415f13120e0a5b1280f30d4d298f29168a834a6291ce1cd39c5e8b10",
+     "5f74d42cc33f4aead6e1e9b96960dfb4b74068e000ecc83e21fedf5494d3570c"
+    ]
+   },
+   "trusted_set": "bafyreice2g7dnr5fhdlsevojnmbiwgtqi3lojt2azea4d55qjk6zq3zupm",
+   "network": 1,
+   "min_epoch": 2,
+   "expect": "accept",
+   "reason": "ok",
+   "epoch": 2,
+   "cid": "bafyreiakap4kd6tmb6z2gttvrbuqlclwburwacxhshajvnozdnqdhfrj6q",
+   "kind": "record"
+  },
+  {
+   "id": "finality_proofs/finality_proof/every-witness-signed",
+   "op": "finality_proof",
+   "proof": {
+    "kind": "finality-proof",
+    "network": 1,
+    "witnesses": [
+     "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+     "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+     "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+     "03ba1f1ac3c099c26ebc1203694ea7682cc328dc25396bb66e1fb87cfe1b5fe9c8"
+    ],
+    "quorum": 3,
+    "checkpoint": {
+     "kind": "checkpoint",
+     "epoch": 2,
+     "parent": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi",
+     "state": "bafyreidd2r22lodsbt5onas72zqejbvwg3xicxve4qkpqnxswzapa6wt5y"
+    },
+    "child": {
+     "kind": "checkpoint",
+     "epoch": 3,
+     "parent": "bafyreiedtkjo5kzmebnyvae3whejssgelv2fgdumor6g5y6lyrmjy7duxi",
+     "state": "bafyreigewkjtqidqcilfubv6j3u6ejzeukv5tffqyhnonhnpri7tp22jka"
+    },
+    "votes": [
+     [
+      "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+      "3044022007091b5e70408e36446eca06e070a57a0c4769bfd88182618cae6d345ea1869e02201d65957280abbf984f9a334193661939783ab89c91d43e359c7ac079ccea980a"
+     ],
+     [
+      "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+      "30440220676da976e89dd10b9ab2def48fd70b57e0dfdab537173577ce680daa5eeb7c6a02203d9ebcf60989c56444907983f78531742ed15d9fe4bb8972e29ac7c443619711"
+     ],
+     [
+      "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+      "3045022100ce2aef33f722d4d71d3f90704066a9feda5e9bab02a897af3150563012af118702204c5565b85a06f714c0450e2bff46cdf733fc647aa50f9b1bc4b0e71ad3faed70"
+     ],
+     [
+      "03ba1f1ac3c099c26ebc1203694ea7682cc328dc25396bb66e1fb87cfe1b5fe9c8",
+      "3043021f48e340fd9137a434f7466a96e54e5745173b6735dc6cded89c423b378e634d02205fe3abc6762130f248bac04341360b1361be3df39bdca501753b408e4ca96a6e"
+     ]
+    ],
+    "state": {
+     "kind": "checkpoint-state",
+     "root": "034d85160df2a3ee275fc47f7eb95d24af19362ca7020e2e61054c0c830d435f",
+     "length": 6
+    },
+    "item": {
+     "kind": "note",
+     "epoch": 2,
+     "i": 0
+    },
+    "index": 0,
+    "path": [
+     "43e74761e00bab40e407a8bf13e55ba4fb04f019477c4c26990440f39088d507",
+     "1f5cbc0e415f13120e0a5b1280f30d4d298f29168a834a6291ce1cd39c5e8b10",
+     "5f74d42cc33f4aead6e1e9b96960dfb4b74068e000ecc83e21fedf5494d3570c"
+    ]
+   },
+   "trusted_set": "bafyreice2g7dnr5fhdlsevojnmbiwgtqi3lojt2azea4d55qjk6zq3zupm",
+   "network": 1,
+   "min_epoch": 0,
+   "expect": "accept",
+   "reason": "ok",
+   "epoch": 2,
+   "cid": "bafyreiakap4kd6tmb6z2gttvrbuqlclwburwacxhshajvnozdnqdhfrj6q",
+   "kind": "record"
+  },
+  {
+   "id": "finality_proofs/finality_proof/odd-level-duplicate",
+   "op": "finality_proof",
+   "proof": {
+    "kind": "finality-proof",
+    "network": 1,
+    "witnesses": [
+     "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+     "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+     "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+     "03ba1f1ac3c099c26ebc1203694ea7682cc328dc25396bb66e1fb87cfe1b5fe9c8"
+    ],
+    "quorum": 3,
+    "checkpoint": {
+     "kind": "checkpoint",
+     "epoch": 2,
+     "parent": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi",
+     "state": "bafyreie6qn65dapyegk3jn3m7giq5fmds3j7jenktlu7e2gmw5dqmcd4uy"
+    },
+    "child": {
+     "kind": "checkpoint",
+     "epoch": 3,
+     "parent": "bafyreid7jlesnd2omloke5rsk7y2disye22ulok3d4ftosbnpjaibdbayu",
+     "state": "bafyreigewkjtqidqcilfubv6j3u6ejzeukv5tffqyhnonhnpri7tp22jka"
+    },
+    "votes": [
+     [
+      "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+      "3044022066364c6b2d0114dab1c3b4116e7b7653dd313f44b2b9f54d989cd5dd6badfefb02207b40026abb88dbb16d1a5c21b76877af77551916215ac98d668a6b0f1af71400"
+     ],
+     [
+      "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+      "3044022018211ef27485919ec26f0ab085125868e723ea537b558fb242e8f1879620bf9e02203e1053acfc933e15be605f78226b81e3ae0e9b852c02b98fbee4c620dedca7b8"
+     ],
+     [
+      "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+      "3045022100c5956ce7d2339a922d662ed3c39fc1ff3782d972b02453da74999ab200d8af8d02202909136d52afb6c77a99b65051fdbe9e7a6ad35725684e13e868cdd5d945db3b"
+     ]
+    ],
+    "state": {
+     "kind": "checkpoint-state",
+     "root": "63a7883118321f9df3f0a93fa123604f8e9d4154afaedf226d9c1115ef5efdf8",
+     "length": 3
+    },
+    "item": {
+     "kind": "note",
+     "epoch": 2,
+     "i": 2
+    },
+    "index": 2,
+    "path": [
+     "939f09f24f89ba20eb1afecaef8318f7eaefbe82a798de8c9f0eda882cca77ef",
+     "39fbc029a79681c1f30195e00cf0f107c6063f243c1741d179a7cfac1e21d4c8"
+    ]
+   },
+   "trusted_set": "bafyreice2g7dnr5fhdlsevojnmbiwgtqi3lojt2azea4d55qjk6zq3zupm",
+   "network": 1,
+   "min_epoch": 0,
+   "expect": "accept",
+   "reason": "ok",
+   "epoch": 2,
+   "cid": "bafyreiett4e7et4jxiqowgx6zlxygghx5lx35avhtdpizhyo3keczstx54",
+   "kind": "record"
+  },
+  {
+   "id": "finality_proofs/finality_proof/stale",
+   "op": "finality_proof",
+   "proof": {
+    "kind": "finality-proof",
+    "network": 1,
+    "witnesses": [
+     "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+     "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+     "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+     "03ba1f1ac3c099c26ebc1203694ea7682cc328dc25396bb66e1fb87cfe1b5fe9c8"
+    ],
+    "quorum": 3,
+    "checkpoint": {
+     "kind": "checkpoint",
+     "epoch": 2,
+     "parent": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi",
+     "state": "bafyreidd2r22lodsbt5onas72zqejbvwg3xicxve4qkpqnxswzapa6wt5y"
+    },
+    "child": {
+     "kind": "checkpoint",
+     "epoch": 3,
+     "parent": "bafyreiedtkjo5kzmebnyvae3whejssgelv2fgdumor6g5y6lyrmjy7duxi",
+     "state": "bafyreigewkjtqidqcilfubv6j3u6ejzeukv5tffqyhnonhnpri7tp22jka"
+    },
+    "votes": [
+     [
+      "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+      "3044022007091b5e70408e36446eca06e070a57a0c4769bfd88182618cae6d345ea1869e02201d65957280abbf984f9a334193661939783ab89c91d43e359c7ac079ccea980a"
+     ],
+     [
+      "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+      "30440220676da976e89dd10b9ab2def48fd70b57e0dfdab537173577ce680daa5eeb7c6a02203d9ebcf60989c56444907983f78531742ed15d9fe4bb8972e29ac7c443619711"
+     ],
+     [
+      "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+      "3045022100ce2aef33f722d4d71d3f90704066a9feda5e9bab02a897af3150563012af118702204c5565b85a06f714c0450e2bff46cdf733fc647aa50f9b1bc4b0e71ad3faed70"
+     ]
+    ],
+    "state": {
+     "kind": "checkpoint-state",
+     "root": "034d85160df2a3ee275fc47f7eb95d24af19362ca7020e2e61054c0c830d435f",
+     "length": 6
+    },
+    "item": {
+     "kind": "note",
+     "epoch": 2,
+     "i": 0
+    },
+    "index": 0,
+    "path": [
+     "43e74761e00bab40e407a8bf13e55ba4fb04f019477c4c26990440f39088d507",
+     "1f5cbc0e415f13120e0a5b1280f30d4d298f29168a834a6291ce1cd39c5e8b10",
+     "5f74d42cc33f4aead6e1e9b96960dfb4b74068e000ecc83e21fedf5494d3570c"
+    ]
+   },
+   "trusted_set": "bafyreice2g7dnr5fhdlsevojnmbiwgtqi3lojt2azea4d55qjk6zq3zupm",
+   "network": 1,
+   "min_epoch": 3,
+   "expect": "reject",
+   "reason": "stale",
+   "why": "the client requires final at epoch 3 or later"
+  },
+  {
+   "id": "finality_proofs/finality_proof/wrong-network",
+   "op": "finality_proof",
+   "proof": {
+    "kind": "finality-proof",
+    "network": 1,
+    "witnesses": [
+     "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+     "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+     "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+     "03ba1f1ac3c099c26ebc1203694ea7682cc328dc25396bb66e1fb87cfe1b5fe9c8"
+    ],
+    "quorum": 3,
+    "checkpoint": {
+     "kind": "checkpoint",
+     "epoch": 2,
+     "parent": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi",
+     "state": "bafyreidd2r22lodsbt5onas72zqejbvwg3xicxve4qkpqnxswzapa6wt5y"
+    },
+    "child": {
+     "kind": "checkpoint",
+     "epoch": 3,
+     "parent": "bafyreiedtkjo5kzmebnyvae3whejssgelv2fgdumor6g5y6lyrmjy7duxi",
+     "state": "bafyreigewkjtqidqcilfubv6j3u6ejzeukv5tffqyhnonhnpri7tp22jka"
+    },
+    "votes": [
+     [
+      "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+      "3044022007091b5e70408e36446eca06e070a57a0c4769bfd88182618cae6d345ea1869e02201d65957280abbf984f9a334193661939783ab89c91d43e359c7ac079ccea980a"
+     ],
+     [
+      "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+      "30440220676da976e89dd10b9ab2def48fd70b57e0dfdab537173577ce680daa5eeb7c6a02203d9ebcf60989c56444907983f78531742ed15d9fe4bb8972e29ac7c443619711"
+     ],
+     [
+      "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+      "3045022100ce2aef33f722d4d71d3f90704066a9feda5e9bab02a897af3150563012af118702204c5565b85a06f714c0450e2bff46cdf733fc647aa50f9b1bc4b0e71ad3faed70"
+     ]
+    ],
+    "state": {
+     "kind": "checkpoint-state",
+     "root": "034d85160df2a3ee275fc47f7eb95d24af19362ca7020e2e61054c0c830d435f",
+     "length": 6
+    },
+    "item": {
+     "kind": "note",
+     "epoch": 2,
+     "i": 0
+    },
+    "index": 0,
+    "path": [
+     "43e74761e00bab40e407a8bf13e55ba4fb04f019477c4c26990440f39088d507",
+     "1f5cbc0e415f13120e0a5b1280f30d4d298f29168a834a6291ce1cd39c5e8b10",
+     "5f74d42cc33f4aead6e1e9b96960dfb4b74068e000ecc83e21fedf5494d3570c"
+    ]
+   },
+   "trusted_set": "bafyreice2g7dnr5fhdlsevojnmbiwgtqi3lojt2azea4d55qjk6zq3zupm",
+   "network": 2,
+   "min_epoch": 0,
+   "expect": "reject",
+   "reason": "wrong-network"
+  },
+  {
+   "id": "finality_proofs/finality_proof/untrusted-set",
+   "op": "finality_proof",
+   "proof": {
+    "kind": "finality-proof",
+    "network": 1,
+    "witnesses": [
+     "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+     "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+     "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+     "03ba1f1ac3c099c26ebc1203694ea7682cc328dc25396bb66e1fb87cfe1b5fe9c8"
+    ],
+    "quorum": 3,
+    "checkpoint": {
+     "kind": "checkpoint",
+     "epoch": 2,
+     "parent": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi",
+     "state": "bafyreidd2r22lodsbt5onas72zqejbvwg3xicxve4qkpqnxswzapa6wt5y"
+    },
+    "child": {
+     "kind": "checkpoint",
+     "epoch": 3,
+     "parent": "bafyreiedtkjo5kzmebnyvae3whejssgelv2fgdumor6g5y6lyrmjy7duxi",
+     "state": "bafyreigewkjtqidqcilfubv6j3u6ejzeukv5tffqyhnonhnpri7tp22jka"
+    },
+    "votes": [
+     [
+      "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+      "3044022007091b5e70408e36446eca06e070a57a0c4769bfd88182618cae6d345ea1869e02201d65957280abbf984f9a334193661939783ab89c91d43e359c7ac079ccea980a"
+     ],
+     [
+      "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+      "30440220676da976e89dd10b9ab2def48fd70b57e0dfdab537173577ce680daa5eeb7c6a02203d9ebcf60989c56444907983f78531742ed15d9fe4bb8972e29ac7c443619711"
+     ],
+     [
+      "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+      "3045022100ce2aef33f722d4d71d3f90704066a9feda5e9bab02a897af3150563012af118702204c5565b85a06f714c0450e2bff46cdf733fc647aa50f9b1bc4b0e71ad3faed70"
+     ]
+    ],
+    "state": {
+     "kind": "checkpoint-state",
+     "root": "034d85160df2a3ee275fc47f7eb95d24af19362ca7020e2e61054c0c830d435f",
+     "length": 6
+    },
+    "item": {
+     "kind": "note",
+     "epoch": 2,
+     "i": 0
+    },
+    "index": 0,
+    "path": [
+     "43e74761e00bab40e407a8bf13e55ba4fb04f019477c4c26990440f39088d507",
+     "1f5cbc0e415f13120e0a5b1280f30d4d298f29168a834a6291ce1cd39c5e8b10",
+     "5f74d42cc33f4aead6e1e9b96960dfb4b74068e000ecc83e21fedf5494d3570c"
+    ]
+   },
+   "trusted_set": "bafyreiefjkssugr3jvlvlesfdwqf4t4sxuww7ij3k7vapkfvtahaqtkrem",
+   "network": 1,
+   "min_epoch": 0,
+   "expect": "reject",
+   "reason": "untrusted-set"
+  },
+  {
+   "id": "finality_proofs/finality_proof/quorum-at-two-thirds",
+   "op": "finality_proof",
+   "proof": {
+    "kind": "finality-proof",
+    "network": 1,
+    "witnesses": [
+     "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+     "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+     "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+     "03ba1f1ac3c099c26ebc1203694ea7682cc328dc25396bb66e1fb87cfe1b5fe9c8"
+    ],
+    "quorum": 2,
+    "checkpoint": {
+     "kind": "checkpoint",
+     "epoch": 2,
+     "parent": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi",
+     "state": "bafyreidd2r22lodsbt5onas72zqejbvwg3xicxve4qkpqnxswzapa6wt5y"
+    },
+    "child": {
+     "kind": "checkpoint",
+     "epoch": 3,
+     "parent": "bafyreiedtkjo5kzmebnyvae3whejssgelv2fgdumor6g5y6lyrmjy7duxi",
+     "state": "bafyreigewkjtqidqcilfubv6j3u6ejzeukv5tffqyhnonhnpri7tp22jka"
+    },
+    "votes": [
+     [
+      "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+      "3044022007091b5e70408e36446eca06e070a57a0c4769bfd88182618cae6d345ea1869e02201d65957280abbf984f9a334193661939783ab89c91d43e359c7ac079ccea980a"
+     ],
+     [
+      "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+      "30440220676da976e89dd10b9ab2def48fd70b57e0dfdab537173577ce680daa5eeb7c6a02203d9ebcf60989c56444907983f78531742ed15d9fe4bb8972e29ac7c443619711"
+     ],
+     [
+      "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+      "3045022100ce2aef33f722d4d71d3f90704066a9feda5e9bab02a897af3150563012af118702204c5565b85a06f714c0450e2bff46cdf733fc647aa50f9b1bc4b0e71ad3faed70"
+     ]
+    ],
+    "state": {
+     "kind": "checkpoint-state",
+     "root": "034d85160df2a3ee275fc47f7eb95d24af19362ca7020e2e61054c0c830d435f",
+     "length": 6
+    },
+    "item": {
+     "kind": "note",
+     "epoch": 2,
+     "i": 0
+    },
+    "index": 0,
+    "path": [
+     "43e74761e00bab40e407a8bf13e55ba4fb04f019477c4c26990440f39088d507",
+     "1f5cbc0e415f13120e0a5b1280f30d4d298f29168a834a6291ce1cd39c5e8b10",
+     "5f74d42cc33f4aead6e1e9b96960dfb4b74068e000ecc83e21fedf5494d3570c"
+    ]
+   },
+   "trusted_set": "bafyreiaq3gyhx3zvcbod7je5bhqloqmoaanszojo7smxruavcpvtx6kcuy",
+   "network": 1,
+   "min_epoch": 0,
+   "expect": "reject",
+   "reason": "weak-quorum",
+   "why": "2 of 4 is not above 2/3"
+  },
+  {
+   "id": "finality_proofs/finality_proof/child-declares-a-witness-set",
+   "op": "finality_proof",
+   "proof": {
+    "kind": "finality-proof",
+    "network": 1,
+    "witnesses": [
+     "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+     "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+     "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+     "03ba1f1ac3c099c26ebc1203694ea7682cc328dc25396bb66e1fb87cfe1b5fe9c8"
+    ],
+    "quorum": 3,
+    "checkpoint": {
+     "kind": "checkpoint",
+     "epoch": 2,
+     "parent": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi",
+     "state": "bafyreidd2r22lodsbt5onas72zqejbvwg3xicxve4qkpqnxswzapa6wt5y"
+    },
+    "child": {
+     "kind": "checkpoint",
+     "epoch": 3,
+     "parent": "bafyreiedtkjo5kzmebnyvae3whejssgelv2fgdumor6g5y6lyrmjy7duxi",
+     "state": "bafyreigewkjtqidqcilfubv6j3u6ejzeukv5tffqyhnonhnpri7tp22jka",
+     "witnesses": [
+      "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+      "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+      "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f"
+     ]
+    },
+    "votes": [
+     [
+      "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+      "304402201b1094fc20fa3bb5489ff709a68b63114ddfb407cfe627c52de39f448e310128022011665aca9740b763b4d1ac0319160a10653b9997ceae2970f19cc2f78afd66fb"
+     ],
+     [
+      "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+      "3045022100d2dee1f9daa0374a0623574ae279d4e65a5eeb189b237524b4c611c411b747280220756471c2bb4c7d7db53ce10c1f5a681c955077f529faa4868569e9cddb11d04a"
+     ],
+     [
+      "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+      "3044022000dfe9c80f5583d982176c371714267533a1a0265805bb0f4ab997117ccf560d022033472432a77c317a8cf77aacdc3a256bc4fb69ebc923ca0c56f2c798276d40f2"
+     ]
+    ],
+    "state": {
+     "kind": "checkpoint-state",
+     "root": "034d85160df2a3ee275fc47f7eb95d24af19362ca7020e2e61054c0c830d435f",
+     "length": 6
+    },
+    "item": {
+     "kind": "note",
+     "epoch": 2,
+     "i": 0
+    },
+    "index": 0,
+    "path": [
+     "43e74761e00bab40e407a8bf13e55ba4fb04f019477c4c26990440f39088d507",
+     "1f5cbc0e415f13120e0a5b1280f30d4d298f29168a834a6291ce1cd39c5e8b10",
+     "5f74d42cc33f4aead6e1e9b96960dfb4b74068e000ecc83e21fedf5494d3570c"
+    ]
+   },
+   "trusted_set": "bafyreice2g7dnr5fhdlsevojnmbiwgtqi3lojt2azea4d55qjk6zq3zupm",
+   "network": 1,
+   "min_epoch": 0,
+   "expect": "reject",
+   "reason": "set-change"
+  },
+  {
+   "id": "finality_proofs/finality_proof/child-skips-an-epoch",
+   "op": "finality_proof",
+   "proof": {
+    "kind": "finality-proof",
+    "network": 1,
+    "witnesses": [
+     "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+     "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+     "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+     "03ba1f1ac3c099c26ebc1203694ea7682cc328dc25396bb66e1fb87cfe1b5fe9c8"
+    ],
+    "quorum": 3,
+    "checkpoint": {
+     "kind": "checkpoint",
+     "epoch": 2,
+     "parent": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi",
+     "state": "bafyreidd2r22lodsbt5onas72zqejbvwg3xicxve4qkpqnxswzapa6wt5y"
+    },
+    "child": {
+     "kind": "checkpoint",
+     "epoch": 4,
+     "parent": "bafyreiedtkjo5kzmebnyvae3whejssgelv2fgdumor6g5y6lyrmjy7duxi",
+     "state": "bafyreigewkjtqidqcilfubv6j3u6ejzeukv5tffqyhnonhnpri7tp22jka"
+    },
+    "votes": [
+     [
+      "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+      "304402203bfd74a0d3e1bcbaf134bc05bf04210bab7fd73518283f2d59ad52a1435841850220452efab9566c120a17dcb9c203acd193272df123e51f83cc9de341b1b18de55d"
+     ],
+     [
+      "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+      "3044022040c5d6d7abcd11f8ee4897cf9ee31e8c144c38e2a0d540c3de027a080bae968802200a413a79e01a24066b0817819ea07ad5cb98695f775c4db8e42341a7bc5ace72"
+     ],
+     [
+      "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+      "3045022100efccfe072356810b8501d7fff0a9c919a78bc3b27d58a0f5d767b8980a88006c02200ab2127844a8aebab702a693fc154000bfabc24b6e393f1a2f7442d9e97427a2"
+     ]
+    ],
+    "state": {
+     "kind": "checkpoint-state",
+     "root": "034d85160df2a3ee275fc47f7eb95d24af19362ca7020e2e61054c0c830d435f",
+     "length": 6
+    },
+    "item": {
+     "kind": "note",
+     "epoch": 2,
+     "i": 0
+    },
+    "index": 0,
+    "path": [
+     "43e74761e00bab40e407a8bf13e55ba4fb04f019477c4c26990440f39088d507",
+     "1f5cbc0e415f13120e0a5b1280f30d4d298f29168a834a6291ce1cd39c5e8b10",
+     "5f74d42cc33f4aead6e1e9b96960dfb4b74068e000ecc83e21fedf5494d3570c"
+    ]
+   },
+   "trusted_set": "bafyreice2g7dnr5fhdlsevojnmbiwgtqi3lojt2azea4d55qjk6zq3zupm",
+   "network": 1,
+   "min_epoch": 0,
+   "expect": "reject",
+   "reason": "not-a-child"
+  },
+  {
+   "id": "finality_proofs/finality_proof/child-of-another-checkpoint",
+   "op": "finality_proof",
+   "proof": {
+    "kind": "finality-proof",
+    "network": 1,
+    "witnesses": [
+     "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+     "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+     "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+     "03ba1f1ac3c099c26ebc1203694ea7682cc328dc25396bb66e1fb87cfe1b5fe9c8"
+    ],
+    "quorum": 3,
+    "checkpoint": {
+     "kind": "checkpoint",
+     "epoch": 2,
+     "parent": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi",
+     "state": "bafyreidd2r22lodsbt5onas72zqejbvwg3xicxve4qkpqnxswzapa6wt5y"
+    },
+    "child": {
+     "kind": "checkpoint",
+     "epoch": 3,
+     "parent": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi",
+     "state": "bafyreigewkjtqidqcilfubv6j3u6ejzeukv5tffqyhnonhnpri7tp22jka"
+    },
+    "votes": [
+     [
+      "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+      "3044022001e2182ce30e0a1c22b2bd754b0fea883e5bc51faa313d2352f60159d0d5a02302206056cf3db70d9af20f2e304b30f4cbad94210d062c52dc6aa6bb4a0e67446b12"
+     ],
+     [
+      "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+      "3045022100b5c2cc341649fd3ec3e0e2a725d3c75227745ea6d7a9ca78536d8a70d305f3c002202083142854d5aab29c2dc9f9815f44db0ec950176c93bd5de61521c8e18f51c4"
+     ],
+     [
+      "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+      "304402200f6c4f9f09c7696ff469c56f0d7cb867bba811286fd8e94a1b2f5e710639b5080220198c25f476bb3fa5dc1c1efabf2b6d56976a18e51773eaf6dc1507974cab6db6"
+     ]
+    ],
+    "state": {
+     "kind": "checkpoint-state",
+     "root": "034d85160df2a3ee275fc47f7eb95d24af19362ca7020e2e61054c0c830d435f",
+     "length": 6
+    },
+    "item": {
+     "kind": "note",
+     "epoch": 2,
+     "i": 0
+    },
+    "index": 0,
+    "path": [
+     "43e74761e00bab40e407a8bf13e55ba4fb04f019477c4c26990440f39088d507",
+     "1f5cbc0e415f13120e0a5b1280f30d4d298f29168a834a6291ce1cd39c5e8b10",
+     "5f74d42cc33f4aead6e1e9b96960dfb4b74068e000ecc83e21fedf5494d3570c"
+    ]
+   },
+   "trusted_set": "bafyreice2g7dnr5fhdlsevojnmbiwgtqi3lojt2azea4d55qjk6zq3zupm",
+   "network": 1,
+   "min_epoch": 0,
+   "expect": "reject",
+   "reason": "not-a-child"
+  },
+  {
+   "id": "finality_proofs/finality_proof/state-not-the-checkpoints",
+   "op": "finality_proof",
+   "proof": {
+    "kind": "finality-proof",
+    "network": 1,
+    "witnesses": [
+     "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+     "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+     "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+     "03ba1f1ac3c099c26ebc1203694ea7682cc328dc25396bb66e1fb87cfe1b5fe9c8"
+    ],
+    "quorum": 3,
+    "checkpoint": {
+     "kind": "checkpoint",
+     "epoch": 2,
+     "parent": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi",
+     "state": "bafyreidd2r22lodsbt5onas72zqejbvwg3xicxve4qkpqnxswzapa6wt5y"
+    },
+    "child": {
+     "kind": "checkpoint",
+     "epoch": 3,
+     "parent": "bafyreiedtkjo5kzmebnyvae3whejssgelv2fgdumor6g5y6lyrmjy7duxi",
+     "state": "bafyreigewkjtqidqcilfubv6j3u6ejzeukv5tffqyhnonhnpri7tp22jka"
+    },
+    "votes": [
+     [
+      "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+      "3044022007091b5e70408e36446eca06e070a57a0c4769bfd88182618cae6d345ea1869e02201d65957280abbf984f9a334193661939783ab89c91d43e359c7ac079ccea980a"
+     ],
+     [
+      "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+      "30440220676da976e89dd10b9ab2def48fd70b57e0dfdab537173577ce680daa5eeb7c6a02203d9ebcf60989c56444907983f78531742ed15d9fe4bb8972e29ac7c443619711"
+     ],
+     [
+      "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+      "3045022100ce2aef33f722d4d71d3f90704066a9feda5e9bab02a897af3150563012af118702204c5565b85a06f714c0450e2bff46cdf733fc647aa50f9b1bc4b0e71ad3faed70"
+     ]
+    ],
+    "state": {
+     "kind": "checkpoint-state",
+     "root": "034d85160df2a3ee275fc47f7eb95d24af19362ca7020e2e61054c0c830d435f",
+     "length": 7
+    },
+    "item": {
+     "kind": "note",
+     "epoch": 2,
+     "i": 0
+    },
+    "index": 0,
+    "path": [
+     "43e74761e00bab40e407a8bf13e55ba4fb04f019477c4c26990440f39088d507",
+     "1f5cbc0e415f13120e0a5b1280f30d4d298f29168a834a6291ce1cd39c5e8b10",
+     "5f74d42cc33f4aead6e1e9b96960dfb4b74068e000ecc83e21fedf5494d3570c"
+    ]
+   },
+   "trusted_set": "bafyreice2g7dnr5fhdlsevojnmbiwgtqi3lojt2azea4d55qjk6zq3zupm",
+   "network": 1,
+   "min_epoch": 0,
+   "expect": "reject",
+   "reason": "state-mismatch"
+  },
+  {
+   "id": "finality_proofs/finality_proof/item-is-a-list",
+   "op": "finality_proof",
+   "proof": {
+    "kind": "finality-proof",
+    "network": 1,
+    "witnesses": [
+     "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+     "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+     "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+     "03ba1f1ac3c099c26ebc1203694ea7682cc328dc25396bb66e1fb87cfe1b5fe9c8"
+    ],
+    "quorum": 3,
+    "checkpoint": {
+     "kind": "checkpoint",
+     "epoch": 2,
+     "parent": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi",
+     "state": "bafyreidd2r22lodsbt5onas72zqejbvwg3xicxve4qkpqnxswzapa6wt5y"
+    },
+    "child": {
+     "kind": "checkpoint",
+     "epoch": 3,
+     "parent": "bafyreiedtkjo5kzmebnyvae3whejssgelv2fgdumor6g5y6lyrmjy7duxi",
+     "state": "bafyreigewkjtqidqcilfubv6j3u6ejzeukv5tffqyhnonhnpri7tp22jka"
+    },
+    "votes": [
+     [
+      "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+      "3044022007091b5e70408e36446eca06e070a57a0c4769bfd88182618cae6d345ea1869e02201d65957280abbf984f9a334193661939783ab89c91d43e359c7ac079ccea980a"
+     ],
+     [
+      "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+      "30440220676da976e89dd10b9ab2def48fd70b57e0dfdab537173577ce680daa5eeb7c6a02203d9ebcf60989c56444907983f78531742ed15d9fe4bb8972e29ac7c443619711"
+     ],
+     [
+      "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+      "3045022100ce2aef33f722d4d71d3f90704066a9feda5e9bab02a897af3150563012af118702204c5565b85a06f714c0450e2bff46cdf733fc647aa50f9b1bc4b0e71ad3faed70"
+     ]
+    ],
+    "state": {
+     "kind": "checkpoint-state",
+     "root": "034d85160df2a3ee275fc47f7eb95d24af19362ca7020e2e61054c0c830d435f",
+     "length": 6
+    },
+    "item": [
+     {
+      "kind": "note",
+      "epoch": 2,
+      "i": 0
+     }
+    ],
+    "index": 0,
+    "path": [
+     "43e74761e00bab40e407a8bf13e55ba4fb04f019477c4c26990440f39088d507",
+     "1f5cbc0e415f13120e0a5b1280f30d4d298f29168a834a6291ce1cd39c5e8b10",
+     "5f74d42cc33f4aead6e1e9b96960dfb4b74068e000ecc83e21fedf5494d3570c"
+    ]
+   },
+   "trusted_set": "bafyreice2g7dnr5fhdlsevojnmbiwgtqi3lojt2azea4d55qjk6zq3zupm",
+   "network": 1,
+   "min_epoch": 0,
+   "expect": "reject",
+   "reason": "not-a-record"
+  },
+  {
+   "id": "finality_proofs/finality_proof/item-not-in-the-state",
+   "op": "finality_proof",
+   "proof": {
+    "kind": "finality-proof",
+    "network": 1,
+    "witnesses": [
+     "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+     "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+     "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+     "03ba1f1ac3c099c26ebc1203694ea7682cc328dc25396bb66e1fb87cfe1b5fe9c8"
+    ],
+    "quorum": 3,
+    "checkpoint": {
+     "kind": "checkpoint",
+     "epoch": 2,
+     "parent": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi",
+     "state": "bafyreidd2r22lodsbt5onas72zqejbvwg3xicxve4qkpqnxswzapa6wt5y"
+    },
+    "child": {
+     "kind": "checkpoint",
+     "epoch": 3,
+     "parent": "bafyreiedtkjo5kzmebnyvae3whejssgelv2fgdumor6g5y6lyrmjy7duxi",
+     "state": "bafyreigewkjtqidqcilfubv6j3u6ejzeukv5tffqyhnonhnpri7tp22jka"
+    },
+    "votes": [
+     [
+      "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+      "3044022007091b5e70408e36446eca06e070a57a0c4769bfd88182618cae6d345ea1869e02201d65957280abbf984f9a334193661939783ab89c91d43e359c7ac079ccea980a"
+     ],
+     [
+      "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+      "30440220676da976e89dd10b9ab2def48fd70b57e0dfdab537173577ce680daa5eeb7c6a02203d9ebcf60989c56444907983f78531742ed15d9fe4bb8972e29ac7c443619711"
+     ],
+     [
+      "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+      "3045022100ce2aef33f722d4d71d3f90704066a9feda5e9bab02a897af3150563012af118702204c5565b85a06f714c0450e2bff46cdf733fc647aa50f9b1bc4b0e71ad3faed70"
+     ]
+    ],
+    "state": {
+     "kind": "checkpoint-state",
+     "root": "034d85160df2a3ee275fc47f7eb95d24af19362ca7020e2e61054c0c830d435f",
+     "length": 6
+    },
+    "item": {
+     "kind": "note",
+     "epoch": 2,
+     "i": 99
+    },
+    "index": 0,
+    "path": [
+     "43e74761e00bab40e407a8bf13e55ba4fb04f019477c4c26990440f39088d507",
+     "1f5cbc0e415f13120e0a5b1280f30d4d298f29168a834a6291ce1cd39c5e8b10",
+     "5f74d42cc33f4aead6e1e9b96960dfb4b74068e000ecc83e21fedf5494d3570c"
+    ]
+   },
+   "trusted_set": "bafyreice2g7dnr5fhdlsevojnmbiwgtqi3lojt2azea4d55qjk6zq3zupm",
+   "network": 1,
+   "min_epoch": 0,
+   "expect": "reject",
+   "reason": "bad-path"
+  },
+  {
+   "id": "finality_proofs/finality_proof/sibling-changed",
+   "op": "finality_proof",
+   "proof": {
+    "kind": "finality-proof",
+    "network": 1,
+    "witnesses": [
+     "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+     "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+     "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+     "03ba1f1ac3c099c26ebc1203694ea7682cc328dc25396bb66e1fb87cfe1b5fe9c8"
+    ],
+    "quorum": 3,
+    "checkpoint": {
+     "kind": "checkpoint",
+     "epoch": 2,
+     "parent": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi",
+     "state": "bafyreidd2r22lodsbt5onas72zqejbvwg3xicxve4qkpqnxswzapa6wt5y"
+    },
+    "child": {
+     "kind": "checkpoint",
+     "epoch": 3,
+     "parent": "bafyreiedtkjo5kzmebnyvae3whejssgelv2fgdumor6g5y6lyrmjy7duxi",
+     "state": "bafyreigewkjtqidqcilfubv6j3u6ejzeukv5tffqyhnonhnpri7tp22jka"
+    },
+    "votes": [
+     [
+      "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+      "3044022007091b5e70408e36446eca06e070a57a0c4769bfd88182618cae6d345ea1869e02201d65957280abbf984f9a334193661939783ab89c91d43e359c7ac079ccea980a"
+     ],
+     [
+      "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+      "30440220676da976e89dd10b9ab2def48fd70b57e0dfdab537173577ce680daa5eeb7c6a02203d9ebcf60989c56444907983f78531742ed15d9fe4bb8972e29ac7c443619711"
+     ],
+     [
+      "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+      "3045022100ce2aef33f722d4d71d3f90704066a9feda5e9bab02a897af3150563012af118702204c5565b85a06f714c0450e2bff46cdf733fc647aa50f9b1bc4b0e71ad3faed70"
+     ]
+    ],
+    "state": {
+     "kind": "checkpoint-state",
+     "root": "034d85160df2a3ee275fc47f7eb95d24af19362ca7020e2e61054c0c830d435f",
+     "length": 6
+    },
+    "item": {
+     "kind": "note",
+     "epoch": 2,
+     "i": 0
+    },
+    "index": 0,
+    "path": [
+     "43e74761e00bab40e407a8bf13e55ba4fb04f019477c4c26990440f39088d507",
+     "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881",
+     "5f74d42cc33f4aead6e1e9b96960dfb4b74068e000ecc83e21fedf5494d3570c"
+    ]
+   },
+   "trusted_set": "bafyreice2g7dnr5fhdlsevojnmbiwgtqi3lojt2azea4d55qjk6zq3zupm",
+   "network": 1,
+   "min_epoch": 0,
+   "expect": "reject",
+   "reason": "bad-path"
+  },
+  {
+   "id": "finality_proofs/finality_proof/path-too-short",
+   "op": "finality_proof",
+   "proof": {
+    "kind": "finality-proof",
+    "network": 1,
+    "witnesses": [
+     "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+     "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+     "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+     "03ba1f1ac3c099c26ebc1203694ea7682cc328dc25396bb66e1fb87cfe1b5fe9c8"
+    ],
+    "quorum": 3,
+    "checkpoint": {
+     "kind": "checkpoint",
+     "epoch": 2,
+     "parent": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi",
+     "state": "bafyreidd2r22lodsbt5onas72zqejbvwg3xicxve4qkpqnxswzapa6wt5y"
+    },
+    "child": {
+     "kind": "checkpoint",
+     "epoch": 3,
+     "parent": "bafyreiedtkjo5kzmebnyvae3whejssgelv2fgdumor6g5y6lyrmjy7duxi",
+     "state": "bafyreigewkjtqidqcilfubv6j3u6ejzeukv5tffqyhnonhnpri7tp22jka"
+    },
+    "votes": [
+     [
+      "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+      "3044022007091b5e70408e36446eca06e070a57a0c4769bfd88182618cae6d345ea1869e02201d65957280abbf984f9a334193661939783ab89c91d43e359c7ac079ccea980a"
+     ],
+     [
+      "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+      "30440220676da976e89dd10b9ab2def48fd70b57e0dfdab537173577ce680daa5eeb7c6a02203d9ebcf60989c56444907983f78531742ed15d9fe4bb8972e29ac7c443619711"
+     ],
+     [
+      "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+      "3045022100ce2aef33f722d4d71d3f90704066a9feda5e9bab02a897af3150563012af118702204c5565b85a06f714c0450e2bff46cdf733fc647aa50f9b1bc4b0e71ad3faed70"
+     ]
+    ],
+    "state": {
+     "kind": "checkpoint-state",
+     "root": "034d85160df2a3ee275fc47f7eb95d24af19362ca7020e2e61054c0c830d435f",
+     "length": 6
+    },
+    "item": {
+     "kind": "note",
+     "epoch": 2,
+     "i": 0
+    },
+    "index": 0,
+    "path": [
+     "43e74761e00bab40e407a8bf13e55ba4fb04f019477c4c26990440f39088d507",
+     "1f5cbc0e415f13120e0a5b1280f30d4d298f29168a834a6291ce1cd39c5e8b10"
+    ]
+   },
+   "trusted_set": "bafyreice2g7dnr5fhdlsevojnmbiwgtqi3lojt2azea4d55qjk6zq3zupm",
+   "network": 1,
+   "min_epoch": 0,
+   "expect": "reject",
+   "reason": "bad-path"
+  },
+  {
+   "id": "finality_proofs/finality_proof/index-past-the-end",
+   "op": "finality_proof",
+   "proof": {
+    "kind": "finality-proof",
+    "network": 1,
+    "witnesses": [
+     "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+     "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+     "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+     "03ba1f1ac3c099c26ebc1203694ea7682cc328dc25396bb66e1fb87cfe1b5fe9c8"
+    ],
+    "quorum": 3,
+    "checkpoint": {
+     "kind": "checkpoint",
+     "epoch": 2,
+     "parent": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi",
+     "state": "bafyreidd2r22lodsbt5onas72zqejbvwg3xicxve4qkpqnxswzapa6wt5y"
+    },
+    "child": {
+     "kind": "checkpoint",
+     "epoch": 3,
+     "parent": "bafyreiedtkjo5kzmebnyvae3whejssgelv2fgdumor6g5y6lyrmjy7duxi",
+     "state": "bafyreigewkjtqidqcilfubv6j3u6ejzeukv5tffqyhnonhnpri7tp22jka"
+    },
+    "votes": [
+     [
+      "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+      "3044022007091b5e70408e36446eca06e070a57a0c4769bfd88182618cae6d345ea1869e02201d65957280abbf984f9a334193661939783ab89c91d43e359c7ac079ccea980a"
+     ],
+     [
+      "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+      "30440220676da976e89dd10b9ab2def48fd70b57e0dfdab537173577ce680daa5eeb7c6a02203d9ebcf60989c56444907983f78531742ed15d9fe4bb8972e29ac7c443619711"
+     ],
+     [
+      "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+      "3045022100ce2aef33f722d4d71d3f90704066a9feda5e9bab02a897af3150563012af118702204c5565b85a06f714c0450e2bff46cdf733fc647aa50f9b1bc4b0e71ad3faed70"
+     ]
+    ],
+    "state": {
+     "kind": "checkpoint-state",
+     "root": "034d85160df2a3ee275fc47f7eb95d24af19362ca7020e2e61054c0c830d435f",
+     "length": 6
+    },
+    "item": {
+     "kind": "note",
+     "epoch": 2,
+     "i": 4
+    },
+    "index": 6,
+    "path": [
+     "939f09f24f89ba20eb1afecaef8318f7eaefbe82a798de8c9f0eda882cca77ef",
+     "1262bce03115d5642d89f2bc4466757703fc6442cf05d4ee892c04c101a28c16",
+     "fee75cea40b6f6f0f821dbc26b66fe31627be4cfb6c2d9a0a03f767a086d5268"
+    ]
+   },
+   "trusted_set": "bafyreice2g7dnr5fhdlsevojnmbiwgtqi3lojt2azea4d55qjk6zq3zupm",
+   "network": 1,
+   "min_epoch": 0,
+   "expect": "reject",
+   "reason": "bad-path",
+   "why": "the phantom twin of the last leaf"
+  },
+  {
+   "id": "finality_proofs/finality_proof/index-of-another-leaf",
+   "op": "finality_proof",
+   "proof": {
+    "kind": "finality-proof",
+    "network": 1,
+    "witnesses": [
+     "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+     "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+     "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+     "03ba1f1ac3c099c26ebc1203694ea7682cc328dc25396bb66e1fb87cfe1b5fe9c8"
+    ],
+    "quorum": 3,
+    "checkpoint": {
+     "kind": "checkpoint",
+     "epoch": 2,
+     "parent": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi",
+     "state": "bafyreidd2r22lodsbt5onas72zqejbvwg3xicxve4qkpqnxswzapa6wt5y"
+    },
+    "child": {
+     "kind": "checkpoint",
+     "epoch": 3,
+     "parent": "bafyreiedtkjo5kzmebnyvae3whejssgelv2fgdumor6g5y6lyrmjy7duxi",
+     "state": "bafyreigewkjtqidqcilfubv6j3u6ejzeukv5tffqyhnonhnpri7tp22jka"
+    },
+    "votes": [
+     [
+      "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+      "3044022007091b5e70408e36446eca06e070a57a0c4769bfd88182618cae6d345ea1869e02201d65957280abbf984f9a334193661939783ab89c91d43e359c7ac079ccea980a"
+     ],
+     [
+      "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+      "30440220676da976e89dd10b9ab2def48fd70b57e0dfdab537173577ce680daa5eeb7c6a02203d9ebcf60989c56444907983f78531742ed15d9fe4bb8972e29ac7c443619711"
+     ],
+     [
+      "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+      "3045022100ce2aef33f722d4d71d3f90704066a9feda5e9bab02a897af3150563012af118702204c5565b85a06f714c0450e2bff46cdf733fc647aa50f9b1bc4b0e71ad3faed70"
+     ]
+    ],
+    "state": {
+     "kind": "checkpoint-state",
+     "root": "034d85160df2a3ee275fc47f7eb95d24af19362ca7020e2e61054c0c830d435f",
+     "length": 6
+    },
+    "item": {
+     "kind": "note",
+     "epoch": 2,
+     "i": 0
+    },
+    "index": 1,
+    "path": [
+     "43e74761e00bab40e407a8bf13e55ba4fb04f019477c4c26990440f39088d507",
+     "1f5cbc0e415f13120e0a5b1280f30d4d298f29168a834a6291ce1cd39c5e8b10",
+     "5f74d42cc33f4aead6e1e9b96960dfb4b74068e000ecc83e21fedf5494d3570c"
+    ]
+   },
+   "trusted_set": "bafyreice2g7dnr5fhdlsevojnmbiwgtqi3lojt2azea4d55qjk6zq3zupm",
+   "network": 1,
+   "min_epoch": 0,
+   "expect": "reject",
+   "reason": "bad-path"
+  },
+  {
+   "id": "finality_proofs/finality_proof/odd-level-sibling-is-not-the-duplicate",
+   "op": "finality_proof",
+   "proof": {
+    "kind": "finality-proof",
+    "network": 1,
+    "witnesses": [
+     "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+     "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+     "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+     "03ba1f1ac3c099c26ebc1203694ea7682cc328dc25396bb66e1fb87cfe1b5fe9c8"
+    ],
+    "quorum": 3,
+    "checkpoint": {
+     "kind": "checkpoint",
+     "epoch": 2,
+     "parent": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi",
+     "state": "bafyreie6qn65dapyegk3jn3m7giq5fmds3j7jenktlu7e2gmw5dqmcd4uy"
+    },
+    "child": {
+     "kind": "checkpoint",
+     "epoch": 3,
+     "parent": "bafyreid7jlesnd2omloke5rsk7y2disye22ulok3d4ftosbnpjaibdbayu",
+     "state": "bafyreigewkjtqidqcilfubv6j3u6ejzeukv5tffqyhnonhnpri7tp22jka"
+    },
+    "votes": [
+     [
+      "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+      "3044022066364c6b2d0114dab1c3b4116e7b7653dd313f44b2b9f54d989cd5dd6badfefb02207b40026abb88dbb16d1a5c21b76877af77551916215ac98d668a6b0f1af71400"
+     ],
+     [
+      "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+      "3044022018211ef27485919ec26f0ab085125868e723ea537b558fb242e8f1879620bf9e02203e1053acfc933e15be605f78226b81e3ae0e9b852c02b98fbee4c620dedca7b8"
+     ],
+     [
+      "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+      "3045022100c5956ce7d2339a922d662ed3c39fc1ff3782d972b02453da74999ab200d8af8d02202909136d52afb6c77a99b65051fdbe9e7a6ad35725684e13e868cdd5d945db3b"
+     ]
+    ],
+    "state": {
+     "kind": "checkpoint-state",
+     "root": "63a7883118321f9df3f0a93fa123604f8e9d4154afaedf226d9c1115ef5efdf8",
+     "length": 3
+    },
+    "item": {
+     "kind": "note",
+     "epoch": 2,
+     "i": 2
+    },
+    "index": 2,
+    "path": [
+     "a1fce4363854ff888cff4b8e7875d600c2682390412a8cf79b37d0b11148b0fa",
+     "39fbc029a79681c1f30195e00cf0f107c6063f243c1741d179a7cfac1e21d4c8"
+    ]
+   },
+   "trusted_set": "bafyreice2g7dnr5fhdlsevojnmbiwgtqi3lojt2azea4d55qjk6zq3zupm",
+   "network": 1,
+   "min_epoch": 0,
+   "expect": "reject",
+   "reason": "bad-path"
+  },
+  {
+   "id": "finality_proofs/finality_proof/forged-feed-head",
+   "op": "finality_proof",
+   "proof": {
+    "kind": "finality-proof",
+    "network": 1,
+    "witnesses": [
+     "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+     "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+     "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+     "03ba1f1ac3c099c26ebc1203694ea7682cc328dc25396bb66e1fb87cfe1b5fe9c8"
+    ],
+    "quorum": 3,
+    "checkpoint": {
+     "kind": "checkpoint",
+     "epoch": 2,
+     "parent": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi",
+     "state": "bafyreicei2a2vu24tnsh3utr64uiaplopq75mjgpwu3ishhmylex7lj2cq"
+    },
+    "child": {
+     "kind": "checkpoint",
+     "epoch": 3,
+     "parent": "bafyreievaxl7zxwp5ygqycdzzezcc35vvide3ywcmhwu3a7ai6qvu2ghxu",
+     "state": "bafyreigewkjtqidqcilfubv6j3u6ejzeukv5tffqyhnonhnpri7tp22jka"
+    },
+    "votes": [
+     [
+      "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+      "3045022100fa3ac1a3760128194f510ebc30ad40e43dc987abb48cc8a3f38a75cde2259b0402201e96bce59cb6584d510564ec782560fb90aba1b7e0b66719c888a061cdf426bf"
+     ],
+     [
+      "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+      "3045022100a86378f9c33363b3a4a51aac189eb9e4053c819e97744991427bc916d6aaff9e0220386a2cd6de458faeb32b4ddec0a292c666bb9f3ea39730522ce69ec79e146e91"
+     ],
+     [
+      "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+      "3045022100dc966f7d6a293897e41a2ca78a5c00e6389c309c14722c0c8b85b110af60b7e7022054b2d2acdbd836a35cc548ee8af2518b1634c40405d1fa94d44fe478558d9ee8"
+     ]
+    ],
+    "state": {
+     "kind": "checkpoint-state",
+     "root": "88741fee71d83ce9ceb367dd837704df8746f22420c9e1516319f38c53fe7ac1",
+     "length": 3
+    },
+    "item": {
+     "feed": "0303be294e705e181862d65947f1e9c1e4b06c6d4b183233ba4110c5d8dd34a816",
+     "root": "39c39df36908a53818a7b587a2d728028e9fec0010ac34fc80d17f7d840dda9a",
+     "length": 12,
+     "fork": 0,
+     "sig": "304402206e7dfd188ec4acd06f9683af0ce776c6e39ff5b3692f0d63e43286014077ca0a02206c36ddcc71715ee47cc21401c87afe6107cf70d828043a30f618e1950dd37d20"
+    },
+    "index": 1,
+    "path": [
+     "0a03f8a1fa6c0fb3a34e7588690589760d23600ae791c09ab5d91b60339629f4",
+     "c12d5fb4b28716a9c012de8a5be17b58bf7216756a2f59843e1e3552dcdc35e6"
+    ]
+   },
+   "trusted_set": "bafyreice2g7dnr5fhdlsevojnmbiwgtqi3lojt2azea4d55qjk6zq3zupm",
+   "network": 1,
+   "min_epoch": 0,
+   "expect": "reject",
+   "reason": "bad-feed-head"
+  },
+  {
+   "id": "finality_proofs/finality_proof/votes-unsorted",
+   "op": "finality_proof",
+   "proof": {
+    "kind": "finality-proof",
+    "network": 1,
+    "witnesses": [
+     "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+     "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+     "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+     "03ba1f1ac3c099c26ebc1203694ea7682cc328dc25396bb66e1fb87cfe1b5fe9c8"
+    ],
+    "quorum": 3,
+    "checkpoint": {
+     "kind": "checkpoint",
+     "epoch": 2,
+     "parent": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi",
+     "state": "bafyreidd2r22lodsbt5onas72zqejbvwg3xicxve4qkpqnxswzapa6wt5y"
+    },
+    "child": {
+     "kind": "checkpoint",
+     "epoch": 3,
+     "parent": "bafyreiedtkjo5kzmebnyvae3whejssgelv2fgdumor6g5y6lyrmjy7duxi",
+     "state": "bafyreigewkjtqidqcilfubv6j3u6ejzeukv5tffqyhnonhnpri7tp22jka"
+    },
+    "votes": [
+     [
+      "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+      "3045022100ce2aef33f722d4d71d3f90704066a9feda5e9bab02a897af3150563012af118702204c5565b85a06f714c0450e2bff46cdf733fc647aa50f9b1bc4b0e71ad3faed70"
+     ],
+     [
+      "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+      "30440220676da976e89dd10b9ab2def48fd70b57e0dfdab537173577ce680daa5eeb7c6a02203d9ebcf60989c56444907983f78531742ed15d9fe4bb8972e29ac7c443619711"
+     ],
+     [
+      "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+      "3044022007091b5e70408e36446eca06e070a57a0c4769bfd88182618cae6d345ea1869e02201d65957280abbf984f9a334193661939783ab89c91d43e359c7ac079ccea980a"
+     ]
+    ],
+    "state": {
+     "kind": "checkpoint-state",
+     "root": "034d85160df2a3ee275fc47f7eb95d24af19362ca7020e2e61054c0c830d435f",
+     "length": 6
+    },
+    "item": {
+     "kind": "note",
+     "epoch": 2,
+     "i": 0
+    },
+    "index": 0,
+    "path": [
+     "43e74761e00bab40e407a8bf13e55ba4fb04f019477c4c26990440f39088d507",
+     "1f5cbc0e415f13120e0a5b1280f30d4d298f29168a834a6291ce1cd39c5e8b10",
+     "5f74d42cc33f4aead6e1e9b96960dfb4b74068e000ecc83e21fedf5494d3570c"
+    ]
+   },
+   "trusted_set": "bafyreice2g7dnr5fhdlsevojnmbiwgtqi3lojt2azea4d55qjk6zq3zupm",
+   "network": 1,
+   "min_epoch": 0,
+   "expect": "reject",
+   "reason": "bad-vote"
+  },
+  {
+   "id": "finality_proofs/finality_proof/vote-repeated",
+   "op": "finality_proof",
+   "proof": {
+    "kind": "finality-proof",
+    "network": 1,
+    "witnesses": [
+     "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+     "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+     "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+     "03ba1f1ac3c099c26ebc1203694ea7682cc328dc25396bb66e1fb87cfe1b5fe9c8"
+    ],
+    "quorum": 3,
+    "checkpoint": {
+     "kind": "checkpoint",
+     "epoch": 2,
+     "parent": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi",
+     "state": "bafyreidd2r22lodsbt5onas72zqejbvwg3xicxve4qkpqnxswzapa6wt5y"
+    },
+    "child": {
+     "kind": "checkpoint",
+     "epoch": 3,
+     "parent": "bafyreiedtkjo5kzmebnyvae3whejssgelv2fgdumor6g5y6lyrmjy7duxi",
+     "state": "bafyreigewkjtqidqcilfubv6j3u6ejzeukv5tffqyhnonhnpri7tp22jka"
+    },
+    "votes": [
+     [
+      "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+      "3044022007091b5e70408e36446eca06e070a57a0c4769bfd88182618cae6d345ea1869e02201d65957280abbf984f9a334193661939783ab89c91d43e359c7ac079ccea980a"
+     ],
+     [
+      "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+      "3044022007091b5e70408e36446eca06e070a57a0c4769bfd88182618cae6d345ea1869e02201d65957280abbf984f9a334193661939783ab89c91d43e359c7ac079ccea980a"
+     ],
+     [
+      "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+      "30440220676da976e89dd10b9ab2def48fd70b57e0dfdab537173577ce680daa5eeb7c6a02203d9ebcf60989c56444907983f78531742ed15d9fe4bb8972e29ac7c443619711"
+     ],
+     [
+      "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+      "3045022100ce2aef33f722d4d71d3f90704066a9feda5e9bab02a897af3150563012af118702204c5565b85a06f714c0450e2bff46cdf733fc647aa50f9b1bc4b0e71ad3faed70"
+     ]
+    ],
+    "state": {
+     "kind": "checkpoint-state",
+     "root": "034d85160df2a3ee275fc47f7eb95d24af19362ca7020e2e61054c0c830d435f",
+     "length": 6
+    },
+    "item": {
+     "kind": "note",
+     "epoch": 2,
+     "i": 0
+    },
+    "index": 0,
+    "path": [
+     "43e74761e00bab40e407a8bf13e55ba4fb04f019477c4c26990440f39088d507",
+     "1f5cbc0e415f13120e0a5b1280f30d4d298f29168a834a6291ce1cd39c5e8b10",
+     "5f74d42cc33f4aead6e1e9b96960dfb4b74068e000ecc83e21fedf5494d3570c"
+    ]
+   },
+   "trusted_set": "bafyreice2g7dnr5fhdlsevojnmbiwgtqi3lojt2azea4d55qjk6zq3zupm",
+   "network": 1,
+   "min_epoch": 0,
+   "expect": "reject",
+   "reason": "bad-vote"
+  },
+  {
+   "id": "finality_proofs/finality_proof/vote-from-outside-the-set",
+   "op": "finality_proof",
+   "proof": {
+    "kind": "finality-proof",
+    "network": 1,
+    "witnesses": [
+     "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+     "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+     "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+     "03ba1f1ac3c099c26ebc1203694ea7682cc328dc25396bb66e1fb87cfe1b5fe9c8"
+    ],
+    "quorum": 3,
+    "checkpoint": {
+     "kind": "checkpoint",
+     "epoch": 2,
+     "parent": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi",
+     "state": "bafyreidd2r22lodsbt5onas72zqejbvwg3xicxve4qkpqnxswzapa6wt5y"
+    },
+    "child": {
+     "kind": "checkpoint",
+     "epoch": 3,
+     "parent": "bafyreiedtkjo5kzmebnyvae3whejssgelv2fgdumor6g5y6lyrmjy7duxi",
+     "state": "bafyreigewkjtqidqcilfubv6j3u6ejzeukv5tffqyhnonhnpri7tp22jka"
+    },
+    "votes": [
+     [
+      "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+      "3044022007091b5e70408e36446eca06e070a57a0c4769bfd88182618cae6d345ea1869e02201d65957280abbf984f9a334193661939783ab89c91d43e359c7ac079ccea980a"
+     ],
+     [
+      "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+      "30440220676da976e89dd10b9ab2def48fd70b57e0dfdab537173577ce680daa5eeb7c6a02203d9ebcf60989c56444907983f78531742ed15d9fe4bb8972e29ac7c443619711"
+     ],
+     [
+      "032267f5d14d22442064b96b7883d267c877c45039b83d8d3e72df53b4ee1a22ff",
+      "3045022100d42fb5635d51b9a01e5ea072bda17e876a21389600354eeb6706163a28d88242022054dff4d6413416ed0c6f70d5d95a51c49682c1491b565aef364bafa6a0ad2eec"
+     ]
+    ],
+    "state": {
+     "kind": "checkpoint-state",
+     "root": "034d85160df2a3ee275fc47f7eb95d24af19362ca7020e2e61054c0c830d435f",
+     "length": 6
+    },
+    "item": {
+     "kind": "note",
+     "epoch": 2,
+     "i": 0
+    },
+    "index": 0,
+    "path": [
+     "43e74761e00bab40e407a8bf13e55ba4fb04f019477c4c26990440f39088d507",
+     "1f5cbc0e415f13120e0a5b1280f30d4d298f29168a834a6291ce1cd39c5e8b10",
+     "5f74d42cc33f4aead6e1e9b96960dfb4b74068e000ecc83e21fedf5494d3570c"
+    ]
+   },
+   "trusted_set": "bafyreice2g7dnr5fhdlsevojnmbiwgtqi3lojt2azea4d55qjk6zq3zupm",
+   "network": 1,
+   "min_epoch": 0,
+   "expect": "reject",
+   "reason": "bad-vote"
+  },
+  {
+   "id": "finality_proofs/finality_proof/vote-not-a-pair",
+   "op": "finality_proof",
+   "proof": {
+    "kind": "finality-proof",
+    "network": 1,
+    "witnesses": [
+     "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+     "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+     "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+     "03ba1f1ac3c099c26ebc1203694ea7682cc328dc25396bb66e1fb87cfe1b5fe9c8"
+    ],
+    "quorum": 3,
+    "checkpoint": {
+     "kind": "checkpoint",
+     "epoch": 2,
+     "parent": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi",
+     "state": "bafyreidd2r22lodsbt5onas72zqejbvwg3xicxve4qkpqnxswzapa6wt5y"
+    },
+    "child": {
+     "kind": "checkpoint",
+     "epoch": 3,
+     "parent": "bafyreiedtkjo5kzmebnyvae3whejssgelv2fgdumor6g5y6lyrmjy7duxi",
+     "state": "bafyreigewkjtqidqcilfubv6j3u6ejzeukv5tffqyhnonhnpri7tp22jka"
+    },
+    "votes": [
+     [
+      "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+      "3044022007091b5e70408e36446eca06e070a57a0c4769bfd88182618cae6d345ea1869e02201d65957280abbf984f9a334193661939783ab89c91d43e359c7ac079ccea980a"
+     ],
+     [
+      "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+      "30440220676da976e89dd10b9ab2def48fd70b57e0dfdab537173577ce680daa5eeb7c6a02203d9ebcf60989c56444907983f78531742ed15d9fe4bb8972e29ac7c443619711"
+     ],
+     [
+      "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+      "3045022100ce2aef33f722d4d71d3f90704066a9feda5e9bab02a897af3150563012af118702204c5565b85a06f714c0450e2bff46cdf733fc647aa50f9b1bc4b0e71ad3faed70",
+      "extra"
+     ]
+    ],
+    "state": {
+     "kind": "checkpoint-state",
+     "root": "034d85160df2a3ee275fc47f7eb95d24af19362ca7020e2e61054c0c830d435f",
+     "length": 6
+    },
+    "item": {
+     "kind": "note",
+     "epoch": 2,
+     "i": 0
+    },
+    "index": 0,
+    "path": [
+     "43e74761e00bab40e407a8bf13e55ba4fb04f019477c4c26990440f39088d507",
+     "1f5cbc0e415f13120e0a5b1280f30d4d298f29168a834a6291ce1cd39c5e8b10",
+     "5f74d42cc33f4aead6e1e9b96960dfb4b74068e000ecc83e21fedf5494d3570c"
+    ]
+   },
+   "trusted_set": "bafyreice2g7dnr5fhdlsevojnmbiwgtqi3lojt2azea4d55qjk6zq3zupm",
+   "network": 1,
+   "min_epoch": 0,
+   "expect": "reject",
+   "reason": "bad-vote"
+  },
+  {
+   "id": "finality_proofs/finality_proof/two-votes-of-four",
+   "op": "finality_proof",
+   "proof": {
+    "kind": "finality-proof",
+    "network": 1,
+    "witnesses": [
+     "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+     "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+     "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+     "03ba1f1ac3c099c26ebc1203694ea7682cc328dc25396bb66e1fb87cfe1b5fe9c8"
+    ],
+    "quorum": 3,
+    "checkpoint": {
+     "kind": "checkpoint",
+     "epoch": 2,
+     "parent": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi",
+     "state": "bafyreidd2r22lodsbt5onas72zqejbvwg3xicxve4qkpqnxswzapa6wt5y"
+    },
+    "child": {
+     "kind": "checkpoint",
+     "epoch": 3,
+     "parent": "bafyreiedtkjo5kzmebnyvae3whejssgelv2fgdumor6g5y6lyrmjy7duxi",
+     "state": "bafyreigewkjtqidqcilfubv6j3u6ejzeukv5tffqyhnonhnpri7tp22jka"
+    },
+    "votes": [
+     [
+      "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+      "3044022007091b5e70408e36446eca06e070a57a0c4769bfd88182618cae6d345ea1869e02201d65957280abbf984f9a334193661939783ab89c91d43e359c7ac079ccea980a"
+     ],
+     [
+      "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+      "30440220676da976e89dd10b9ab2def48fd70b57e0dfdab537173577ce680daa5eeb7c6a02203d9ebcf60989c56444907983f78531742ed15d9fe4bb8972e29ac7c443619711"
+     ]
+    ],
+    "state": {
+     "kind": "checkpoint-state",
+     "root": "034d85160df2a3ee275fc47f7eb95d24af19362ca7020e2e61054c0c830d435f",
+     "length": 6
+    },
+    "item": {
+     "kind": "note",
+     "epoch": 2,
+     "i": 0
+    },
+    "index": 0,
+    "path": [
+     "43e74761e00bab40e407a8bf13e55ba4fb04f019477c4c26990440f39088d507",
+     "1f5cbc0e415f13120e0a5b1280f30d4d298f29168a834a6291ce1cd39c5e8b10",
+     "5f74d42cc33f4aead6e1e9b96960dfb4b74068e000ecc83e21fedf5494d3570c"
+    ]
+   },
+   "trusted_set": "bafyreice2g7dnr5fhdlsevojnmbiwgtqi3lojt2azea4d55qjk6zq3zupm",
+   "network": 1,
+   "min_epoch": 0,
+   "expect": "reject",
+   "reason": "too-few-votes"
+  },
+  {
+   "id": "finality_proofs/finality_proof/signature-of-another-witness",
+   "op": "finality_proof",
+   "proof": {
+    "kind": "finality-proof",
+    "network": 1,
+    "witnesses": [
+     "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+     "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+     "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+     "03ba1f1ac3c099c26ebc1203694ea7682cc328dc25396bb66e1fb87cfe1b5fe9c8"
+    ],
+    "quorum": 3,
+    "checkpoint": {
+     "kind": "checkpoint",
+     "epoch": 2,
+     "parent": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi",
+     "state": "bafyreidd2r22lodsbt5onas72zqejbvwg3xicxve4qkpqnxswzapa6wt5y"
+    },
+    "child": {
+     "kind": "checkpoint",
+     "epoch": 3,
+     "parent": "bafyreiedtkjo5kzmebnyvae3whejssgelv2fgdumor6g5y6lyrmjy7duxi",
+     "state": "bafyreigewkjtqidqcilfubv6j3u6ejzeukv5tffqyhnonhnpri7tp22jka"
+    },
+    "votes": [
+     [
+      "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+      "3044022007091b5e70408e36446eca06e070a57a0c4769bfd88182618cae6d345ea1869e02201d65957280abbf984f9a334193661939783ab89c91d43e359c7ac079ccea980a"
+     ],
+     [
+      "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+      "30440220676da976e89dd10b9ab2def48fd70b57e0dfdab537173577ce680daa5eeb7c6a02203d9ebcf60989c56444907983f78531742ed15d9fe4bb8972e29ac7c443619711"
+     ],
+     [
+      "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+      "30440220676da976e89dd10b9ab2def48fd70b57e0dfdab537173577ce680daa5eeb7c6a02203d9ebcf60989c56444907983f78531742ed15d9fe4bb8972e29ac7c443619711"
+     ]
+    ],
+    "state": {
+     "kind": "checkpoint-state",
+     "root": "034d85160df2a3ee275fc47f7eb95d24af19362ca7020e2e61054c0c830d435f",
+     "length": 6
+    },
+    "item": {
+     "kind": "note",
+     "epoch": 2,
+     "i": 0
+    },
+    "index": 0,
+    "path": [
+     "43e74761e00bab40e407a8bf13e55ba4fb04f019477c4c26990440f39088d507",
+     "1f5cbc0e415f13120e0a5b1280f30d4d298f29168a834a6291ce1cd39c5e8b10",
+     "5f74d42cc33f4aead6e1e9b96960dfb4b74068e000ecc83e21fedf5494d3570c"
+    ]
+   },
+   "trusted_set": "bafyreice2g7dnr5fhdlsevojnmbiwgtqi3lojt2azea4d55qjk6zq3zupm",
+   "network": 1,
+   "min_epoch": 0,
+   "expect": "reject",
+   "reason": "bad-signature"
+  },
+  {
+   "id": "finality_proofs/finality_proof/votes-for-another-target",
+   "op": "finality_proof",
+   "proof": {
+    "kind": "finality-proof",
+    "network": 1,
+    "witnesses": [
+     "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+     "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+     "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+     "03ba1f1ac3c099c26ebc1203694ea7682cc328dc25396bb66e1fb87cfe1b5fe9c8"
+    ],
+    "quorum": 3,
+    "checkpoint": {
+     "kind": "checkpoint",
+     "epoch": 2,
+     "parent": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi",
+     "state": "bafyreidd2r22lodsbt5onas72zqejbvwg3xicxve4qkpqnxswzapa6wt5y"
+    },
+    "child": {
+     "kind": "checkpoint",
+     "epoch": 3,
+     "parent": "bafyreiedtkjo5kzmebnyvae3whejssgelv2fgdumor6g5y6lyrmjy7duxi",
+     "state": "bafyreigewkjtqidqcilfubv6j3u6ejzeukv5tffqyhnonhnpri7tp22jka"
+    },
+    "votes": [
+     [
+      "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+      "3044022001e2182ce30e0a1c22b2bd754b0fea883e5bc51faa313d2352f60159d0d5a02302206056cf3db70d9af20f2e304b30f4cbad94210d062c52dc6aa6bb4a0e67446b12"
+     ],
+     [
+      "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+      "3045022100b5c2cc341649fd3ec3e0e2a725d3c75227745ea6d7a9ca78536d8a70d305f3c002202083142854d5aab29c2dc9f9815f44db0ec950176c93bd5de61521c8e18f51c4"
+     ],
+     [
+      "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+      "304402200f6c4f9f09c7696ff469c56f0d7cb867bba811286fd8e94a1b2f5e710639b5080220198c25f476bb3fa5dc1c1efabf2b6d56976a18e51773eaf6dc1507974cab6db6"
+     ]
+    ],
+    "state": {
+     "kind": "checkpoint-state",
+     "root": "034d85160df2a3ee275fc47f7eb95d24af19362ca7020e2e61054c0c830d435f",
+     "length": 6
+    },
+    "item": {
+     "kind": "note",
+     "epoch": 2,
+     "i": 0
+    },
+    "index": 0,
+    "path": [
+     "43e74761e00bab40e407a8bf13e55ba4fb04f019477c4c26990440f39088d507",
+     "1f5cbc0e415f13120e0a5b1280f30d4d298f29168a834a6291ce1cd39c5e8b10",
+     "5f74d42cc33f4aead6e1e9b96960dfb4b74068e000ecc83e21fedf5494d3570c"
+    ]
+   },
+   "trusted_set": "bafyreice2g7dnr5fhdlsevojnmbiwgtqi3lojt2azea4d55qjk6zq3zupm",
+   "network": 1,
+   "min_epoch": 0,
+   "expect": "reject",
+   "reason": "bad-signature"
+  },
+  {
+   "id": "finality_proofs/finality_proof/missing-field",
+   "op": "finality_proof",
+   "proof": {
+    "kind": "finality-proof",
+    "network": 1,
+    "witnesses": [
+     "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+     "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+     "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+     "03ba1f1ac3c099c26ebc1203694ea7682cc328dc25396bb66e1fb87cfe1b5fe9c8"
+    ],
+    "quorum": 3,
+    "checkpoint": {
+     "kind": "checkpoint",
+     "epoch": 2,
+     "parent": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi",
+     "state": "bafyreidd2r22lodsbt5onas72zqejbvwg3xicxve4qkpqnxswzapa6wt5y"
+    },
+    "child": {
+     "kind": "checkpoint",
+     "epoch": 3,
+     "parent": "bafyreiedtkjo5kzmebnyvae3whejssgelv2fgdumor6g5y6lyrmjy7duxi",
+     "state": "bafyreigewkjtqidqcilfubv6j3u6ejzeukv5tffqyhnonhnpri7tp22jka"
+    },
+    "votes": [
+     [
+      "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+      "3044022007091b5e70408e36446eca06e070a57a0c4769bfd88182618cae6d345ea1869e02201d65957280abbf984f9a334193661939783ab89c91d43e359c7ac079ccea980a"
+     ],
+     [
+      "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+      "30440220676da976e89dd10b9ab2def48fd70b57e0dfdab537173577ce680daa5eeb7c6a02203d9ebcf60989c56444907983f78531742ed15d9fe4bb8972e29ac7c443619711"
+     ],
+     [
+      "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+      "3045022100ce2aef33f722d4d71d3f90704066a9feda5e9bab02a897af3150563012af118702204c5565b85a06f714c0450e2bff46cdf733fc647aa50f9b1bc4b0e71ad3faed70"
+     ]
+    ],
+    "state": {
+     "kind": "checkpoint-state",
+     "root": "034d85160df2a3ee275fc47f7eb95d24af19362ca7020e2e61054c0c830d435f",
+     "length": 6
+    },
+    "item": {
+     "kind": "note",
+     "epoch": 2,
+     "i": 0
+    },
+    "index": 0
+   },
+   "trusted_set": "bafyreice2g7dnr5fhdlsevojnmbiwgtqi3lojt2azea4d55qjk6zq3zupm",
+   "network": 1,
+   "min_epoch": 0,
+   "expect": "reject",
+   "reason": "malformed"
+  },
+  {
+   "id": "finality_proofs/finality_proof/witnesses-unsorted",
+   "op": "finality_proof",
+   "proof": {
+    "kind": "finality-proof",
+    "network": 1,
+    "witnesses": [
+     "03ba1f1ac3c099c26ebc1203694ea7682cc328dc25396bb66e1fb87cfe1b5fe9c8",
+     "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+     "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+     "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec"
+    ],
+    "quorum": 3,
+    "checkpoint": {
+     "kind": "checkpoint",
+     "epoch": 2,
+     "parent": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi",
+     "state": "bafyreidd2r22lodsbt5onas72zqejbvwg3xicxve4qkpqnxswzapa6wt5y"
+    },
+    "child": {
+     "kind": "checkpoint",
+     "epoch": 3,
+     "parent": "bafyreiedtkjo5kzmebnyvae3whejssgelv2fgdumor6g5y6lyrmjy7duxi",
+     "state": "bafyreigewkjtqidqcilfubv6j3u6ejzeukv5tffqyhnonhnpri7tp22jka"
+    },
+    "votes": [
+     [
+      "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+      "3044022007091b5e70408e36446eca06e070a57a0c4769bfd88182618cae6d345ea1869e02201d65957280abbf984f9a334193661939783ab89c91d43e359c7ac079ccea980a"
+     ],
+     [
+      "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+      "30440220676da976e89dd10b9ab2def48fd70b57e0dfdab537173577ce680daa5eeb7c6a02203d9ebcf60989c56444907983f78531742ed15d9fe4bb8972e29ac7c443619711"
+     ],
+     [
+      "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+      "3045022100ce2aef33f722d4d71d3f90704066a9feda5e9bab02a897af3150563012af118702204c5565b85a06f714c0450e2bff46cdf733fc647aa50f9b1bc4b0e71ad3faed70"
+     ]
+    ],
+    "state": {
+     "kind": "checkpoint-state",
+     "root": "034d85160df2a3ee275fc47f7eb95d24af19362ca7020e2e61054c0c830d435f",
+     "length": 6
+    },
+    "item": {
+     "kind": "note",
+     "epoch": 2,
+     "i": 0
+    },
+    "index": 0,
+    "path": [
+     "43e74761e00bab40e407a8bf13e55ba4fb04f019477c4c26990440f39088d507",
+     "1f5cbc0e415f13120e0a5b1280f30d4d298f29168a834a6291ce1cd39c5e8b10",
+     "5f74d42cc33f4aead6e1e9b96960dfb4b74068e000ecc83e21fedf5494d3570c"
+    ]
+   },
+   "trusted_set": "bafyreice2g7dnr5fhdlsevojnmbiwgtqi3lojt2azea4d55qjk6zq3zupm",
+   "network": 1,
+   "min_epoch": 0,
+   "expect": "reject",
+   "reason": "malformed"
+  },
+  {
+   "id": "finality_proofs/finality_proof/witness-key-upper-case",
+   "op": "finality_proof",
+   "proof": {
+    "kind": "finality-proof",
+    "network": 1,
+    "witnesses": [
+     "02D5AB582F7C765457ABC84D7328421811D9E55CFD68C05EA0590CC7A133326FEC",
+     "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+     "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+     "03ba1f1ac3c099c26ebc1203694ea7682cc328dc25396bb66e1fb87cfe1b5fe9c8"
+    ],
+    "quorum": 3,
+    "checkpoint": {
+     "kind": "checkpoint",
+     "epoch": 2,
+     "parent": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi",
+     "state": "bafyreidd2r22lodsbt5onas72zqejbvwg3xicxve4qkpqnxswzapa6wt5y"
+    },
+    "child": {
+     "kind": "checkpoint",
+     "epoch": 3,
+     "parent": "bafyreiedtkjo5kzmebnyvae3whejssgelv2fgdumor6g5y6lyrmjy7duxi",
+     "state": "bafyreigewkjtqidqcilfubv6j3u6ejzeukv5tffqyhnonhnpri7tp22jka"
+    },
+    "votes": [
+     [
+      "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+      "3044022007091b5e70408e36446eca06e070a57a0c4769bfd88182618cae6d345ea1869e02201d65957280abbf984f9a334193661939783ab89c91d43e359c7ac079ccea980a"
+     ],
+     [
+      "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+      "30440220676da976e89dd10b9ab2def48fd70b57e0dfdab537173577ce680daa5eeb7c6a02203d9ebcf60989c56444907983f78531742ed15d9fe4bb8972e29ac7c443619711"
+     ],
+     [
+      "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+      "3045022100ce2aef33f722d4d71d3f90704066a9feda5e9bab02a897af3150563012af118702204c5565b85a06f714c0450e2bff46cdf733fc647aa50f9b1bc4b0e71ad3faed70"
+     ]
+    ],
+    "state": {
+     "kind": "checkpoint-state",
+     "root": "034d85160df2a3ee275fc47f7eb95d24af19362ca7020e2e61054c0c830d435f",
+     "length": 6
+    },
+    "item": {
+     "kind": "note",
+     "epoch": 2,
+     "i": 0
+    },
+    "index": 0,
+    "path": [
+     "43e74761e00bab40e407a8bf13e55ba4fb04f019477c4c26990440f39088d507",
+     "1f5cbc0e415f13120e0a5b1280f30d4d298f29168a834a6291ce1cd39c5e8b10",
+     "5f74d42cc33f4aead6e1e9b96960dfb4b74068e000ecc83e21fedf5494d3570c"
+    ]
+   },
+   "trusted_set": "bafyreice2g7dnr5fhdlsevojnmbiwgtqi3lojt2azea4d55qjk6zq3zupm",
+   "network": 1,
+   "min_epoch": 0,
+   "expect": "reject",
+   "reason": "malformed"
+  },
+  {
+   "id": "finality_proofs/finality_proof/quorum-above-the-set",
+   "op": "finality_proof",
+   "proof": {
+    "kind": "finality-proof",
+    "network": 1,
+    "witnesses": [
+     "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+     "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+     "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+     "03ba1f1ac3c099c26ebc1203694ea7682cc328dc25396bb66e1fb87cfe1b5fe9c8"
+    ],
+    "quorum": 5,
+    "checkpoint": {
+     "kind": "checkpoint",
+     "epoch": 2,
+     "parent": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi",
+     "state": "bafyreidd2r22lodsbt5onas72zqejbvwg3xicxve4qkpqnxswzapa6wt5y"
+    },
+    "child": {
+     "kind": "checkpoint",
+     "epoch": 3,
+     "parent": "bafyreiedtkjo5kzmebnyvae3whejssgelv2fgdumor6g5y6lyrmjy7duxi",
+     "state": "bafyreigewkjtqidqcilfubv6j3u6ejzeukv5tffqyhnonhnpri7tp22jka"
+    },
+    "votes": [
+     [
+      "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+      "3044022007091b5e70408e36446eca06e070a57a0c4769bfd88182618cae6d345ea1869e02201d65957280abbf984f9a334193661939783ab89c91d43e359c7ac079ccea980a"
+     ],
+     [
+      "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+      "30440220676da976e89dd10b9ab2def48fd70b57e0dfdab537173577ce680daa5eeb7c6a02203d9ebcf60989c56444907983f78531742ed15d9fe4bb8972e29ac7c443619711"
+     ],
+     [
+      "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+      "3045022100ce2aef33f722d4d71d3f90704066a9feda5e9bab02a897af3150563012af118702204c5565b85a06f714c0450e2bff46cdf733fc647aa50f9b1bc4b0e71ad3faed70"
+     ]
+    ],
+    "state": {
+     "kind": "checkpoint-state",
+     "root": "034d85160df2a3ee275fc47f7eb95d24af19362ca7020e2e61054c0c830d435f",
+     "length": 6
+    },
+    "item": {
+     "kind": "note",
+     "epoch": 2,
+     "i": 0
+    },
+    "index": 0,
+    "path": [
+     "43e74761e00bab40e407a8bf13e55ba4fb04f019477c4c26990440f39088d507",
+     "1f5cbc0e415f13120e0a5b1280f30d4d298f29168a834a6291ce1cd39c5e8b10",
+     "5f74d42cc33f4aead6e1e9b96960dfb4b74068e000ecc83e21fedf5494d3570c"
+    ]
+   },
+   "trusted_set": "bafyreice2g7dnr5fhdlsevojnmbiwgtqi3lojt2azea4d55qjk6zq3zupm",
+   "network": 1,
+   "min_epoch": 0,
+   "expect": "reject",
+   "reason": "malformed"
+  },
+  {
+   "id": "finality_proofs/finality_proof/path-upper-case-hex",
+   "op": "finality_proof",
+   "proof": {
+    "kind": "finality-proof",
+    "network": 1,
+    "witnesses": [
+     "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+     "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+     "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+     "03ba1f1ac3c099c26ebc1203694ea7682cc328dc25396bb66e1fb87cfe1b5fe9c8"
+    ],
+    "quorum": 3,
+    "checkpoint": {
+     "kind": "checkpoint",
+     "epoch": 2,
+     "parent": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi",
+     "state": "bafyreidd2r22lodsbt5onas72zqejbvwg3xicxve4qkpqnxswzapa6wt5y"
+    },
+    "child": {
+     "kind": "checkpoint",
+     "epoch": 3,
+     "parent": "bafyreiedtkjo5kzmebnyvae3whejssgelv2fgdumor6g5y6lyrmjy7duxi",
+     "state": "bafyreigewkjtqidqcilfubv6j3u6ejzeukv5tffqyhnonhnpri7tp22jka"
+    },
+    "votes": [
+     [
+      "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+      "3044022007091b5e70408e36446eca06e070a57a0c4769bfd88182618cae6d345ea1869e02201d65957280abbf984f9a334193661939783ab89c91d43e359c7ac079ccea980a"
+     ],
+     [
+      "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+      "30440220676da976e89dd10b9ab2def48fd70b57e0dfdab537173577ce680daa5eeb7c6a02203d9ebcf60989c56444907983f78531742ed15d9fe4bb8972e29ac7c443619711"
+     ],
+     [
+      "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+      "3045022100ce2aef33f722d4d71d3f90704066a9feda5e9bab02a897af3150563012af118702204c5565b85a06f714c0450e2bff46cdf733fc647aa50f9b1bc4b0e71ad3faed70"
+     ]
+    ],
+    "state": {
+     "kind": "checkpoint-state",
+     "root": "034d85160df2a3ee275fc47f7eb95d24af19362ca7020e2e61054c0c830d435f",
+     "length": 6
+    },
+    "item": {
+     "kind": "note",
+     "epoch": 2,
+     "i": 0
+    },
+    "index": 0,
+    "path": [
+     "43E74761E00BAB40E407A8BF13E55BA4FB04F019477C4C26990440F39088D507",
+     "1F5CBC0E415F13120E0A5B1280F30D4D298F29168A834A6291CE1CD39C5E8B10",
+     "5F74D42CC33F4AEAD6E1E9B96960DFB4B74068E000ECC83E21FEDF5494D3570C"
+    ]
+   },
+   "trusted_set": "bafyreice2g7dnr5fhdlsevojnmbiwgtqi3lojt2azea4d55qjk6zq3zupm",
+   "network": 1,
+   "min_epoch": 0,
+   "expect": "reject",
+   "reason": "malformed"
+  },
+  {
+   "id": "finality_proofs/finality_proof/checkpoint-without-parent",
+   "op": "finality_proof",
+   "proof": {
+    "kind": "finality-proof",
+    "network": 1,
+    "witnesses": [
+     "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+     "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+     "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+     "03ba1f1ac3c099c26ebc1203694ea7682cc328dc25396bb66e1fb87cfe1b5fe9c8"
+    ],
+    "quorum": 3,
+    "checkpoint": {
+     "kind": "checkpoint",
+     "epoch": 2,
+     "parent": null,
+     "state": "bafyreidd2r22lodsbt5onas72zqejbvwg3xicxve4qkpqnxswzapa6wt5y"
+    },
+    "child": {
+     "kind": "checkpoint",
+     "epoch": 3,
+     "parent": "bafyreiedtkjo5kzmebnyvae3whejssgelv2fgdumor6g5y6lyrmjy7duxi",
+     "state": "bafyreigewkjtqidqcilfubv6j3u6ejzeukv5tffqyhnonhnpri7tp22jka"
+    },
+    "votes": [
+     [
+      "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+      "3044022007091b5e70408e36446eca06e070a57a0c4769bfd88182618cae6d345ea1869e02201d65957280abbf984f9a334193661939783ab89c91d43e359c7ac079ccea980a"
+     ],
+     [
+      "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+      "30440220676da976e89dd10b9ab2def48fd70b57e0dfdab537173577ce680daa5eeb7c6a02203d9ebcf60989c56444907983f78531742ed15d9fe4bb8972e29ac7c443619711"
+     ],
+     [
+      "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+      "3045022100ce2aef33f722d4d71d3f90704066a9feda5e9bab02a897af3150563012af118702204c5565b85a06f714c0450e2bff46cdf733fc647aa50f9b1bc4b0e71ad3faed70"
+     ]
+    ],
+    "state": {
+     "kind": "checkpoint-state",
+     "root": "034d85160df2a3ee275fc47f7eb95d24af19362ca7020e2e61054c0c830d435f",
+     "length": 6
+    },
+    "item": {
+     "kind": "note",
+     "epoch": 2,
+     "i": 0
+    },
+    "index": 0,
+    "path": [
+     "43e74761e00bab40e407a8bf13e55ba4fb04f019477c4c26990440f39088d507",
+     "1f5cbc0e415f13120e0a5b1280f30d4d298f29168a834a6291ce1cd39c5e8b10",
+     "5f74d42cc33f4aead6e1e9b96960dfb4b74068e000ecc83e21fedf5494d3570c"
+    ]
+   },
+   "trusted_set": "bafyreice2g7dnr5fhdlsevojnmbiwgtqi3lojt2azea4d55qjk6zq3zupm",
+   "network": 1,
+   "min_epoch": 0,
+   "expect": "reject",
+   "reason": "malformed"
+  },
+  {
+   "id": "finality_proofs/finality_proof/state-root-not-hex",
+   "op": "finality_proof",
+   "proof": {
+    "kind": "finality-proof",
+    "network": 1,
+    "witnesses": [
+     "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+     "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+     "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+     "03ba1f1ac3c099c26ebc1203694ea7682cc328dc25396bb66e1fb87cfe1b5fe9c8"
+    ],
+    "quorum": 3,
+    "checkpoint": {
+     "kind": "checkpoint",
+     "epoch": 2,
+     "parent": "bafyreifuw2uomwhncb67usbxee4szg6swjbrvj5kbqlsed5uoqdxh5zepi",
+     "state": "bafyreidd2r22lodsbt5onas72zqejbvwg3xicxve4qkpqnxswzapa6wt5y"
+    },
+    "child": {
+     "kind": "checkpoint",
+     "epoch": 3,
+     "parent": "bafyreiedtkjo5kzmebnyvae3whejssgelv2fgdumor6g5y6lyrmjy7duxi",
+     "state": "bafyreigewkjtqidqcilfubv6j3u6ejzeukv5tffqyhnonhnpri7tp22jka"
+    },
+    "votes": [
+     [
+      "02d5ab582f7c765457abc84d7328421811d9e55cfd68c05ea0590cc7a133326fec",
+      "3044022007091b5e70408e36446eca06e070a57a0c4769bfd88182618cae6d345ea1869e02201d65957280abbf984f9a334193661939783ab89c91d43e359c7ac079ccea980a"
+     ],
+     [
+      "0314bc1d72e563f0bbb3fd3227fe2dc15c844b9f1c422e142875c84e28cba86d8d",
+      "30440220676da976e89dd10b9ab2def48fd70b57e0dfdab537173577ce680daa5eeb7c6a02203d9ebcf60989c56444907983f78531742ed15d9fe4bb8972e29ac7c443619711"
+     ],
+     [
+      "034426d21dd2b1aeed542a8ce6f1e7506a2a97c2dc6eca30554815a4511b66bf1f",
+      "3045022100ce2aef33f722d4d71d3f90704066a9feda5e9bab02a897af3150563012af118702204c5565b85a06f714c0450e2bff46cdf733fc647aa50f9b1bc4b0e71ad3faed70"
+     ]
+    ],
+    "state": {
+     "kind": "checkpoint-state",
+     "root": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+     "length": 6
+    },
+    "item": {
+     "kind": "note",
+     "epoch": 2,
+     "i": 0
+    },
+    "index": 0,
+    "path": [
+     "43e74761e00bab40e407a8bf13e55ba4fb04f019477c4c26990440f39088d507",
+     "1f5cbc0e415f13120e0a5b1280f30d4d298f29168a834a6291ce1cd39c5e8b10",
+     "5f74d42cc33f4aead6e1e9b96960dfb4b74068e000ecc83e21fedf5494d3570c"
+    ]
+   },
+   "trusted_set": "bafyreice2g7dnr5fhdlsevojnmbiwgtqi3lojt2azea4d55qjk6zq3zupm",
+   "network": 1,
+   "min_epoch": 0,
+   "expect": "reject",
+   "reason": "malformed"
+  },
+  {
+   "id": "finality_proofs/finality_proof/not-a-proof",
+   "op": "finality_proof",
+   "proof": {
+    "kind": "checkpoint",
+    "epoch": 1
+   },
+   "trusted_set": "bafyreice2g7dnr5fhdlsevojnmbiwgtqi3lojt2azea4d55qjk6zq3zupm",
+   "network": 1,
+   "min_epoch": 0,
+   "expect": "reject",
+   "reason": "malformed"
+  }
+ ]
+}

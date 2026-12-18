@@ -999,8 +999,161 @@ def build_v2() -> dict[str, dict]:
     return {"limits.json": s.document(2)}
 
 
-BUILDERS = {"v1": build_v1, "v2": build_v2}
-CAPABILITIES_BY_VERSION = {"v1": CAPABILITIES, "v2": {}}
+def ref_merkle(leaves: list[bytes]) -> list[list[bytes]]:
+    """Duplicate-last SHA-256 levels (``crypto.merkle_root``), from hashlib only; last is [root]."""
+    levels = [list(leaves)]
+    while len(levels[-1]) > 1:
+        level = levels[-1] + ([levels[-1][-1]] if len(levels[-1]) % 2 else [])
+        levels.append([hashlib.sha256(level[i] + level[i + 1]).digest() for i in range(0, len(level), 2)])
+    return levels
+
+
+def ref_state(items: list[dict]) -> tuple[list[dict], list[list[bytes]], dict]:
+    """A checkpoint state: items sorted by leaf, the Merkle levels and the ``checkpoint-state`` record."""
+    items = sorted(items, key=lambda item: hashlib.sha256(ref_encode(item)).digest())
+    levels = ref_merkle([hashlib.sha256(ref_encode(item)).digest() for item in items])
+    return items, levels, {"kind": "checkpoint-state", "root": levels[-1][0].hex(), "length": len(items)}
+
+
+def ref_path(levels: list[list[bytes]], index: int) -> list[str]:
+    path, pos = [], index
+    for level in levels[:-1]:
+        sibling = pos ^ 1
+        path.append((level[sibling] if sibling < len(level) else level[pos]).hex())
+        pos //= 2
+    return path
+
+
+def feed_head(author: Key, root: str, length: int, fork: int = 0) -> dict:
+    body = {"ns": "knit-feed:v1", "feed": author.pub, "root": root, "length": length, "fork": fork}
+    return {"feed": author.pub, "root": root, "length": length, "fork": fork, "sig": author.sign(ref_encode(body))}
+
+
+def witness_set_id(network: int, keys: list[str], quorum: int) -> str:
+    return ref_cid(ref_encode({"kind": "witness-set", "network": network, "witnesses": sorted(keys), "quorum": quorum}))
+
+
+def build_finality_proofs() -> Suite:
+    """Light-client finality proofs (#453): ``fabric.finality_proof.verify_proof`` and its JS twin."""
+    s = Suite("finality_proofs", "Light-client finality proofs: a quorum of the pinned witness set signed the "
+              "link from a checkpoint to its direct child, and a Merkle path puts the item under its state.")
+    keys = [Key(f"witness-{i}") for i in range(4)]
+    by_pub = {k.pub: k for k in keys}
+    pubs = sorted(by_pub)
+    quorum, network = 3, 1
+    trusted = witness_set_id(network, pubs, quorum)
+    author, outsider = Key("feed-author"), Key("outsider")
+
+    head = feed_head(author, hashlib.sha256(b"entries").hexdigest(), 12)
+    notes = [{"kind": "note", "epoch": 2, "i": i} for i in range(5)]
+    items, levels, state = ref_state(notes + [head])
+
+    g = checkpoint(0, None, ref_cid(ref_encode({"state": "genesis"})))
+    c1 = checkpoint(1, ref_cid(ref_encode(g)), ref_cid(ref_encode({"state": 1})))
+
+    def signed(cp: dict, child: dict, signers) -> list[list[str]]:
+        return [[k.pub, k.sign(ref_encode(vote(cp, child, k.address, network)))]
+                for k in sorted(signers, key=lambda k: k.pub)]
+
+    def proof(leaf: dict, *, at: dict = None, child: dict = None, st=None, signers=None, **over) -> dict:
+        its, lv, rec = st or (items, levels, state)
+        cp = at or checkpoint(2, ref_cid(ref_encode(c1)), ref_cid(ref_encode(rec)))
+        child = child or checkpoint(cp["epoch"] + 1, ref_cid(ref_encode(cp)), ref_cid(ref_encode({"state": "next"})))
+        signers = [by_pub[p] for p in pubs[:quorum]] if signers is None else signers
+        index = its.index(leaf) if leaf in its else 0
+        body = {"kind": "finality-proof", "network": network, "witnesses": pubs, "quorum": quorum,
+                "checkpoint": cp, "child": child, "votes": signed(cp, child, signers), "state": rec,
+                "item": leaf, "index": index, "path": ref_path(lv, index)}
+        body.update(over)
+        return body
+
+    def add(name, body, expect, reason, *, trusted_set=trusted, net=network, min_epoch=0, why=None):
+        assert ref_encode(body) == canonical.encode(body), name   # the second encoder agrees
+        case = s.add("finality_proof", name, proof=tag(body), trusted_set=trusted_set, network=net,
+                     min_epoch=min_epoch, expect=expect, reason=reason)
+        if expect == "accept":
+            item = body["item"]
+            case.update(epoch=body["checkpoint"]["epoch"], cid=ref_cid(ref_encode(item)),
+                        kind="feed-head" if set(item) == {"feed", "root", "length", "fork", "sig"} else "record")
+        if why:
+            case["why"] = why
+
+    note = next(i for i in items if i.get("kind") == "note")
+    base = proof(note)
+    add("record-final-at-epoch-2", base, "accept", "ok")
+    add("feed-head-final-at-epoch-2", proof(head), "accept", "ok")
+    last = items[-1]          # 6 leaves: index 5; the level above has 3 nodes, so it pairs with itself there
+    add("last-leaf-pairs-with-itself-above", proof(last), "accept", "ok")
+    single = ref_state([{"kind": "note", "only": True}])
+    add("single-leaf-state-empty-path", proof(single[0][0], st=single), "accept", "ok")
+    add("fresh-enough", base, "accept", "ok", min_epoch=2)
+    add("every-witness-signed", proof(note, signers=keys), "accept", "ok")
+    odd = ref_state(notes[:3])   # 3 leaves: index 2 pairs with itself at the leaf level
+    add("odd-level-duplicate", proof(odd[0][2], st=odd), "accept", "ok")
+
+    add("stale", base, "reject", "stale", min_epoch=3, why="the client requires final at epoch 3 or later")
+    add("wrong-network", base, "reject", "wrong-network", net=2)
+    add("untrusted-set", base, "reject", "untrusted-set",
+        trusted_set=witness_set_id(network, [k.pub for k in keys[:3]] + [outsider.pub], quorum))
+    weak = proof(note, quorum=2)
+    add("quorum-at-two-thirds", weak, "reject", "weak-quorum", trusted_set=witness_set_id(network, pubs, 2),
+        why="2 of 4 is not above 2/3")
+    cp2 = base["checkpoint"]
+    declares = checkpoint(3, ref_cid(ref_encode(cp2)), ref_cid(ref_encode({"state": "next"})), pubs[:3])
+    add("child-declares-a-witness-set", proof(note, child=declares), "reject", "set-change")
+    skip = checkpoint(4, ref_cid(ref_encode(cp2)), ref_cid(ref_encode({"state": "next"})))
+    add("child-skips-an-epoch", proof(note, child=skip), "reject", "not-a-child")
+    other_parent = checkpoint(3, ref_cid(ref_encode(c1)), ref_cid(ref_encode({"state": "next"})))
+    add("child-of-another-checkpoint", proof(note, child=other_parent), "reject", "not-a-child")
+    add("state-not-the-checkpoints", proof(note, state=dict(state, length=7)), "reject", "state-mismatch")
+    add("item-is-a-list", proof(note, item=[note]), "reject", "not-a-record")
+    add("item-not-in-the-state", proof(note, item={"kind": "note", "epoch": 2, "i": 99}), "reject", "bad-path")
+    path = list(base["path"])
+    path[1] = hashlib.sha256(b"x").hexdigest()
+    add("sibling-changed", proof(note, path=path), "reject", "bad-path")
+    add("path-too-short", proof(note, path=base["path"][:-1]), "reject", "bad-path")
+    add("index-past-the-end", proof(last, index=len(items)), "reject", "bad-path",
+        why="the phantom twin of the last leaf")
+    add("index-of-another-leaf", proof(note, index=items.index(note) ^ 1), "reject", "bad-path")
+    twin = list(proof(odd[0][2], st=odd)["path"])
+    twin[0] = hashlib.sha256(b"y").hexdigest()
+    add("odd-level-sibling-is-not-the-duplicate", proof(odd[0][2], st=odd, path=twin), "reject", "bad-path")
+
+    forged = dict(head, root=hashlib.sha256(b"other entries").hexdigest())   # a head its author never signed
+    fst = ref_state(notes[:2] + [forged])
+    add("forged-feed-head", proof(forged, st=fst), "reject", "bad-feed-head")
+
+    v = base["votes"]
+    add("votes-unsorted", proof(note, votes=v[::-1]), "reject", "bad-vote")
+    add("vote-repeated", proof(note, votes=[v[0], v[0], v[1], v[2]]), "reject", "bad-vote")
+    stranger = [[outsider.pub, outsider.sign(ref_encode(vote(cp2, base["child"], outsider.address, network)))]]
+    add("vote-from-outside-the-set", proof(note, votes=sorted(v[:2] + stranger)), "reject", "bad-vote")
+    add("vote-not-a-pair", proof(note, votes=[v[0], v[1], v[2] + ["extra"]]), "reject", "bad-vote")
+    add("two-votes-of-four", proof(note, votes=v[:2]), "reject", "too-few-votes")
+    add("signature-of-another-witness", proof(note, votes=[v[0], v[1], [v[2][0], v[1][1]]]), "reject", "bad-signature")
+    wrong_child = signed(cp2, other_parent, [by_pub[p] for p in pubs[:quorum]])
+    add("votes-for-another-target", proof(note, votes=wrong_child), "reject", "bad-signature")
+
+    bad = dict(base)
+    del bad["path"]
+    add("missing-field", bad, "reject", "malformed")
+    add("witnesses-unsorted", proof(note, witnesses=pubs[::-1]), "reject", "malformed")
+    add("witness-key-upper-case", proof(note, witnesses=sorted([pubs[0].upper()] + pubs[1:])), "reject", "malformed")
+    add("quorum-above-the-set", proof(note, quorum=5), "reject", "malformed")
+    add("path-upper-case-hex", proof(note, path=[h.upper() for h in base["path"]]), "reject", "malformed")
+    add("checkpoint-without-parent", proof(note, checkpoint=dict(cp2, parent=None)), "reject", "malformed")
+    add("state-root-not-hex", proof(note, state=dict(state, root="zz" * 32)), "reject", "malformed")
+    add("not-a-proof", {"kind": "checkpoint", "epoch": 1}, "reject", "malformed")
+    return s
+
+
+def build_v3() -> dict[str, dict]:
+    """New in v3: light-client finality proofs (#453). ``v1`` and ``v2`` are untouched."""
+    return {"finality_proofs.json": build_finality_proofs().document(3)}
+
+
+BUILDERS = {"v1": build_v1, "v2": build_v2, "v3": build_v3}
+CAPABILITIES_BY_VERSION = {"v1": CAPABILITIES, "v2": {}, "v3": {}}
 
 
 def render(document: dict) -> bytes:
