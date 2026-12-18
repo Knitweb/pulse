@@ -97,7 +97,7 @@ class BootstrapRegistry:
                     self._entries = [
                         e for e in loaded
                         if isinstance(e, dict)
-                        and isinstance(e.get("last_seen_ms"), int)
+                        and _is_int(e.get("last_seen_ms"))
                     ]
             except (OSError, json.JSONDecodeError):
                 pass
