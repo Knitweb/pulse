@@ -12,7 +12,7 @@ import asyncio
 
 from ..core import canonical
 from ..fabric.attest import Attestation
-from ..fabric.equivocation import EquivocationReport
+from ..fabric.equivocation import EquivocationReport, VoteSlashing
 from ..fabric.feed import FeedHead
 from ..fabric.feed_multiproof import RangeMultiProof
 from ..ledger.knit import Knit
@@ -32,6 +32,7 @@ __all__ = [
     "knit_from_record",
     "equivocation_report_to_record",
     "equivocation_report_from_record",
+    "vote_slashing_from_record",
     "read_frame",
     "write_frame",
     "read_frame_bytes",
@@ -291,6 +292,29 @@ def equivocation_report_from_record(record: dict) -> EquivocationReport:
         feed=_require_str(record, "feed"),
         head_a=_require_head_fields(record, "head_a"),
         head_b=_require_head_fields(record, "head_b"),
+        reporter=_require_str(record, "reporter"),
+    )
+
+
+def _require_signed_vote(record: dict, key: str) -> dict:
+    vote = _require_dict(record.get(key))
+    return {"record": _require_dict(vote.get("record")), "sig": _require_str(vote, "sig")}
+
+
+def vote_slashing_from_record(record: dict) -> VoteSlashing:
+    """Parse a gossiped ``vote-slashing`` evidence map.
+
+    Structural validation only. The receiver re-runs
+    :func:`knitweb.fabric.equivocation.verify_vote_slashing` before any consequence.
+    """
+    record = _require_dict(record)
+    if record.get("kind") != "vote-slashing":
+        raise WireError("not a vote-slashing record")
+    return VoteSlashing(
+        author_pub=_require_str(record, "author_pub"),
+        offence=_require_str(record, "offence"),
+        vote_a=_require_signed_vote(record, "vote_a"),
+        vote_b=_require_signed_vote(record, "vote_b"),
         reporter=_require_str(record, "reporter"),
     )
 

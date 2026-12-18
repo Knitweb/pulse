@@ -19,6 +19,16 @@ Honest authorship is untouched: a legitimate truncate-and-rewrite **bumps the fo
 two embedded heads are stored in a canonical order (by root) so the same equivocation yields one
 content-addressed report regardless of which head was seen first. No floats, integer/​hex only;
 introduces a new ``equivocation-report`` record kind (additive — no existing record changes).
+
+**Checkpoint votes** (:mod:`knitweb.fabric.checkpoint`) get the same treatment. A witness that
+signs two ``checkpoint-vote`` records breaking one of the two FFG rules is objectively slashable:
+
+* **double vote** — two different votes for the same target epoch;
+* **surround vote** — one vote's source/target span strictly contains the other's
+  (``s1 < s2`` and ``t2 < t1``).
+
+A :class:`VoteSlashing` record embeds both signed votes and is verified from its own bytes, like
+an :class:`EquivocationReport`. The conditions are Ethereum's ``is_slashable_attestation_data``.
 """
 
 from __future__ import annotations
@@ -27,12 +37,21 @@ from dataclasses import dataclass
 from typing import Optional
 
 from ..core import canonical
+from .attest import Attestation
 from .feed import FeedHead, check_conflict
 
 __all__ = [
     "EquivocationReport",
     "prove_equivocation",
     "verify_equivocation_report",
+    "VOTE_KIND",
+    "DOUBLE_VOTE",
+    "SURROUND_VOTE",
+    "VoteSlashing",
+    "vote_epochs",
+    "slashable_offence",
+    "prove_vote_slashing",
+    "verify_vote_slashing",
 ]
 
 _HEAD_FIELDS = ("root", "length", "fork", "sig")
@@ -105,3 +124,143 @@ def verify_equivocation_report(report: EquivocationReport) -> bool:
     except (KeyError, TypeError):
         return False
     return check_conflict(a, b)
+
+
+# -- checkpoint votes ---------------------------------------------------------------------------
+
+VOTE_KIND = "checkpoint-vote"
+DOUBLE_VOTE = "double-vote"
+SURROUND_VOTE = "surround-vote"
+_OFFENCES = (DOUBLE_VOTE, SURROUND_VOTE)
+
+
+def _is_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _endpoint(record: dict, key: str) -> Optional[tuple[int, str]]:
+    end = record.get(key)
+    if not isinstance(end, dict) or set(end) != {"epoch", "cid"}:
+        return None
+    epoch, cid = end["epoch"], end["cid"]
+    if not _is_int(epoch) or epoch < 0 or not isinstance(cid, str) or not cid:
+        return None
+    return epoch, cid
+
+
+def vote_epochs(record) -> Optional[tuple[int, int]]:
+    """``(source_epoch, target_epoch)`` of a well-formed ``checkpoint-vote`` record, else None.
+
+    Structural only: the signature is checked separately. A vote record is
+    ``{kind, network, source: {epoch, cid}, target: {epoch, cid}, witness}``.
+    """
+    if not isinstance(record, dict) or record.get("kind") != VOTE_KIND:
+        return None
+    if set(record) != {"kind", "network", "source", "target", "witness"}:
+        return None
+    if not _is_int(record["network"]) or not isinstance(record["witness"], str):
+        return None
+    source, target = _endpoint(record, "source"), _endpoint(record, "target")
+    if source is None or target is None:
+        return None
+    return source[0], target[0]
+
+
+def slashable_offence(a: dict, b: dict) -> Optional[str]:
+    """The offence two vote records by one witness prove, or None.
+
+    Both records must be well-formed votes by the same ``witness`` on the same ``network`` and
+    differ in content. Then a shared target epoch is a :data:`DOUBLE_VOTE`, and a span that
+    strictly contains the other is a :data:`SURROUND_VOTE`. Content is compared through the
+    canonical bytes, never through signatures (a re-signed identical vote is not an offence).
+    """
+    ea, eb = vote_epochs(a), vote_epochs(b)
+    if ea is None or eb is None:
+        return None
+    if a["witness"] != b["witness"] or a["network"] != b["network"]:
+        return None
+    if canonical.encode(a) == canonical.encode(b):
+        return None
+    (sa, ta), (sb, tb) = ea, eb
+    if ta == tb:
+        return DOUBLE_VOTE
+    if (sa < sb and tb < ta) or (sb < sa and ta < tb):
+        return SURROUND_VOTE
+    return None
+
+
+@dataclass(frozen=True)
+class VoteSlashing:
+    """Portable evidence that the witness ``author_pub`` signed two slashable checkpoint votes."""
+
+    author_pub: str    # the offending witness key (compressed secp256k1 pubkey hex)
+    offence: str       # DOUBLE_VOTE or SURROUND_VOTE
+    vote_a: dict       # {"record", "sig"}; vote_a/vote_b are sorted by record CID (canonical)
+    vote_b: dict
+    reporter: str      # who submitted the evidence
+
+    def to_record(self) -> dict:
+        record = {
+            "kind": "vote-slashing",
+            "offence": self.offence,
+            "author_pub": self.author_pub,
+            "vote_a": {"record": self.vote_a["record"], "sig": self.vote_a["sig"]},
+            "vote_b": {"record": self.vote_b["record"], "sig": self.vote_b["sig"]},
+            "reporter": self.reporter,
+        }
+        canonical.encode(record)  # fail fast on any non-canonical content
+        return record
+
+    @property
+    def cid(self) -> str:
+        return canonical.cid(self.to_record())
+
+    @property
+    def offender(self) -> str:
+        """The witness key that is slashable for these two votes."""
+        return self.author_pub
+
+    @property
+    def network(self) -> int:
+        return self.vote_a["record"]["network"]
+
+
+def prove_vote_slashing(
+    vote_a: Attestation, vote_b: Attestation, reporter: str
+) -> Optional[VoteSlashing]:
+    """Build evidence iff the two signed votes prove a double or surround vote by one key.
+
+    Returns ``None`` for votes by different keys, an unsigned or forged vote, identical content,
+    or a pair that breaks neither rule, so a witness that follows the voting rules can never be
+    reported. The votes are stored sorted by record CID, so one pair yields one record.
+    """
+    if vote_a.author_pub != vote_b.author_pub:
+        return None
+    offence = slashable_offence(vote_a.record, vote_b.record)   # cheap check first
+    if offence is None:
+        return None
+    if not (vote_a.verify(author_field="witness") and vote_b.verify(author_field="witness")):
+        return None
+    a = {"record": vote_a.record, "sig": vote_a.sig}
+    b = {"record": vote_b.record, "sig": vote_b.sig}
+    if canonical.cid(b["record"]) < canonical.cid(a["record"]):
+        a, b = b, a
+    return VoteSlashing(vote_a.author_pub, offence, a, b, reporter)
+
+
+def verify_vote_slashing(evidence: VoteSlashing) -> bool:
+    """True iff the evidence, on its own, proves ``evidence.offence`` by ``evidence.author_pub``.
+
+    Trustless: both signatures are re-checked against the embedded key and the offence is
+    recomputed from the two records, so a forged, tampered or mislabelled record fails.
+    """
+    try:
+        if evidence.offence not in _OFFENCES:
+            return False
+        a = Attestation(evidence.vote_a["record"], evidence.author_pub, evidence.vote_a["sig"])
+        b = Attestation(evidence.vote_b["record"], evidence.author_pub, evidence.vote_b["sig"])
+    except (KeyError, TypeError):
+        return False
+    if not (a.verify(author_field="witness") and b.verify(author_field="witness")):
+        return False
+    return slashable_offence(a.record, b.record) == evidence.offence

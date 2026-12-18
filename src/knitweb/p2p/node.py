@@ -15,8 +15,16 @@ from dataclasses import dataclass
 from ..core import crypto
 from .anti_entropy import SyncRound
 from .base_node import BaseNode
+from ..fabric.checkpoint import (
+    VOTE_KIND,
+    Checkpoint,
+    CheckpointError,
+    CheckpointWitness,
+    FinalityGadget,
+)
 from ..fabric.equivocation import (
     EquivocationReport,
+    VoteSlashing,
     prove_equivocation,
     verify_equivocation_report,
 )
@@ -59,6 +67,7 @@ from .wire import (
     knit_to_record,
     multiproof_from_record,
     multiproof_to_record,
+    vote_slashing_from_record,
 )
 
 __all__ = [
@@ -135,6 +144,7 @@ class AsyncioP2PNode(BaseNode):
         transport: Transport | None = None,
         extra_transports: list[Transport] | None = None,
         treasury=None,
+        gadget: FinalityGadget | None = None,
     ) -> None:
         super().__init__(
             host=host,
@@ -146,6 +156,9 @@ class AsyncioP2PNode(BaseNode):
         # A ``token.mint.Treasury`` whose escrowed rewards this node releases on work
         # attestations (None: this node holds no escrow).
         self.treasury = treasury
+        # A ``fabric.checkpoint.FinalityGadget`` fed by ``checkpoint-vote`` attestations (None:
+        # this node tracks no checkpoints). With one, the account's witness set follows it.
+        self.gadget = gadget
         # This node's signed ``node-profile`` and its owner's ``node-delegation``
         # (:mod:`knitweb.p2p.owner`), sent along with the attestations it pushes.
         self.profile: dict | None = None
@@ -183,6 +196,7 @@ class AsyncioP2PNode(BaseNode):
         self.addrbook = AddrBook(self._addrbook_secret())
         for peer in self.peers.known():
             self.addrbook.add_new(peer, source=None)
+        self._sync_witness_policy()
 
     def _addrbook_secret(self) -> bytes:
         """Per-node, off-record salt for AddrBook bucket placement.
@@ -755,15 +769,21 @@ class AsyncioP2PNode(BaseNode):
         self.owner_records[address] = (profile, delegation)
         return owner
 
-    async def send_attestation(self, peer: PeerAddress, att) -> str:
-        """Push a signed witness or work attestation to ``peer``; return the ack status.
+    async def send_attestation(
+        self, peer: PeerAddress, att, *, checkpoints: "list[Checkpoint] | tuple" = ()
+    ) -> str:
+        """Push a signed witness, work or checkpoint attestation to ``peer``; return the ack status.
 
         The status is ``"pending"`` (kept, not enough yet), ``"duplicate"`` (this attester
         was already counted for the subject), ``"confirmed"`` (a pending credit became
-        spendable) or ``"released"`` (an escrowed reward was paid out). When this node has a
-        ``profile`` and ``delegation``, they ride along so the receiver can resolve its owner.
+        spendable) or ``"released"`` (an escrowed reward was paid out). A ``checkpoint-vote``
+        returns ``"kept"``, ``"duplicate"`` or ``"slashable"``; ``checkpoints`` carries the
+        checkpoint records it needs, oldest first. When this node has a ``profile`` and
+        ``delegation``, they ride along so the receiver can resolve its owner.
         """
         msg = {"kind": "attestation", "attestation": attestation_to_record(att)}
+        if checkpoints:
+            msg["checkpoints"] = [cp.to_record() for cp in checkpoints]
         if self.profile is not None and self.delegation is not None:
             msg["profile"] = self.profile
             msg["delegation"] = self.delegation
@@ -789,6 +809,8 @@ class AsyncioP2PNode(BaseNode):
         kind = att.record.get("kind")
         if kind == DEBIT_KIND:
             return self._keep_debit_attestation(att)
+        if kind == VOTE_KIND:
+            return self._keep_checkpoint_vote(att, msg)
         from ..token.mint import WORK_ATTESTATION_KIND  # deferred: token.mint imports p2p
 
         if kind == WORK_ATTESTATION_KIND:
@@ -841,6 +863,73 @@ class AsyncioP2PNode(BaseNode):
             status = "released"
         return {"kind": "attestation-ack", "subject": cid, "status": status}
 
+    # -- checkpoints and finality -----------------------------------------
+
+    def _sync_witness_policy(self) -> None:
+        """Count received debits against the witness set of the latest finalised checkpoint."""
+        if self.gadget is not None and self.account is not None:
+            self.account.finality = self.gadget.policy()
+
+    def _keep_checkpoint_vote(self, att: Attestation, msg: dict) -> dict:
+        """Feed a pushed ``checkpoint-vote`` (and the checkpoints it carries) to the gadget.
+
+        Every vote is kept, including a second, conflicting one: that pair is the evidence.
+        """
+        gadget = self.gadget
+        if gadget is None:
+            return self._error("unknown-subject", "this node tracks no checkpoints")
+        records = msg.get("checkpoints", [])
+        if not isinstance(records, list):
+            return self._error("bad-attestation", "checkpoints must be a list")
+        try:
+            checkpoints = [Checkpoint.from_record(r) for r in records]
+            status = gadget.add_vote(att, checkpoints, reporter=self._reporter_id)
+        except CheckpointError as exc:
+            return self._error("bad-attestation", str(exc))
+        self._sync_witness_policy()
+        return {"kind": "attestation-ack", "subject": att.record["target"]["cid"],
+                "status": status}
+
+    async def cast_checkpoint_vote(
+        self, witness: CheckpointWitness, target: Checkpoint, peers: "list[PeerAddress]"
+    ) -> Attestation:
+        """Vote for ``target`` from its highest justified ancestor and push the vote to ``peers``.
+
+        This is one epoch's step for a witness: the vote is checked by ``witness``'s slashing
+        protection, counted locally, then sent with the target record to each peer.
+        """
+        gadget = self.gadget
+        if gadget is None:
+            raise P2PError("node has no finality gadget")
+        gadget.add_checkpoint(target)
+        vote = witness.vote(gadget.source_for(target), target)
+        gadget.add_vote(vote, reporter=self._reporter_id)
+        self._sync_witness_policy()
+        for peer in peers:
+            await self.send_attestation(peer, vote, checkpoints=[target])
+        return vote
+
+    async def gossip_slashing_evidence(self, peer: PeerAddress, evidence: VoteSlashing) -> bool:
+        """Send verified double or surround vote evidence to ``peer``; return its accept ack."""
+        msg = await self._roundtrip(
+            peer, {"kind": "slashing-evidence", "evidence": evidence.to_record()}
+        )
+        if msg.get("kind") == "error":
+            raise P2PError(f"{msg.get('code')}: {msg.get('message')}")
+        return msg.get("kind") == "slashing-ack"
+
+    def _handle_slashing_evidence(self, msg: dict) -> dict:
+        """Verify gossiped vote evidence from its own bytes, then slash the key in the gadget."""
+        if self.gadget is None:
+            return self._error("unknown-subject", "this node tracks no checkpoints")
+        try:
+            evidence = vote_slashing_from_record(msg.get("evidence"))
+        except WireError as exc:
+            return self._error("bad-evidence", str(exc))
+        if not self.gadget.add_evidence(evidence):
+            return self._error("unverified-evidence", "evidence does not prove a slashable vote")
+        return {"kind": "slashing-ack", "witness": evidence.author_pub}
+
     # -- transport --------------------------------------------------------
 
     def _id_signing_key(self) -> "str | None":
@@ -862,7 +951,8 @@ class AsyncioP2PNode(BaseNode):
         return await self.dialer.dial(peer, self._stamp_id_proof(msg))
 
     def _route(self, kind, msg: dict, source_id: "str | None" = None) -> dict:
-        """Asyncio routing table: feed sync, Knit handshake, equivocation, attestations, PEX.
+        """Asyncio routing table: feed sync, Knit handshake, equivocation, attestations, PEX,
+        slashing evidence.
 
         ``source_id`` is the carrier id of the sender (``tcp:<ip>`` / ``relay:<mailbox>``),
         threaded from :meth:`_dispatch` so PEX can key learned addresses on *who advertised
@@ -878,6 +968,8 @@ class AsyncioP2PNode(BaseNode):
             return self._handle_equivocation_report(msg)
         elif kind == "attestation":
             return self._handle_attestation(msg)
+        elif kind == "slashing-evidence":
+            return self._handle_slashing_evidence(msg)
         elif kind == PEER_EXCHANGE_KIND:
             return self._handle_peer_exchange(msg, source_id)
         return self._error("unknown-kind", str(kind))
