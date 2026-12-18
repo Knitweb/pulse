@@ -1,0 +1,2 @@
+# Map whose key is a map: decode raised TypeError (unhashable) instead of CanonicalError.
+a1a000

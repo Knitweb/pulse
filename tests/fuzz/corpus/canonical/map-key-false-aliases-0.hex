@@ -1,0 +1,2 @@
+# Keys 0 and false: decode accepted it as {0: 0}, a second byte string for one value.
+a20000f400

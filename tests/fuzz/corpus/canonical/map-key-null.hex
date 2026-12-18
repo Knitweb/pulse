@@ -1,0 +1,2 @@
+# Map with a null key: decode accepted a key encode() refuses, so it did not re-encode.
+a1f600
