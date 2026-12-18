@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from urllib.parse import urlparse
 
 import pytest
 
@@ -16,8 +17,10 @@ def test_bootstrap_announce_and_nearest_basic():
     reg.announce("https://us-east.example.com", "pub2", "us-east")
 
     result = reg.nearest_relays("eu-west", n=2)
-    assert "https://eu-west.example.com" in result
     assert len(result) <= 2
+    first = urlparse(result[0])
+    assert first.scheme == "https"
+    assert first.hostname == "eu-west.example.com"
 
 
 @pytest.mark.property
@@ -52,9 +55,8 @@ def test_bootstrap_prune_removes_stale(tmp_path):
     reg.announce("https://fresh.example.com", "freshpub", "eu")
     removed = reg.prune(older_than_ms=1_000_000_000_000)  # prune anything older than 1B ms from now
     assert removed == 1
-    urls = [e["relay_url"] for e in reg.all_entries()]
-    assert "https://old.example.com" not in urls
-    assert "https://fresh.example.com" in urls
+    hosts = {urlparse(e["relay_url"]).hostname for e in reg.all_entries()}
+    assert hosts == {"fresh.example.com"}
 
 
 @pytest.mark.property
