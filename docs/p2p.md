@@ -238,6 +238,10 @@ sync, equivocation gossip, PEX, and a two-party Knit (payment) handshake.
     node for a record's state (`record-state`: `received`, `sampled`, `final` or
     `rejected`, with `risk_ppm`). See
     [`COOPERATIVE_VERIFICATION.md`](COOPERATIVE_VERIFICATION.md).
+  - `coop-beacon` (#431): only on a node with a `coop` verifier that has a beacon
+    committee. One committee member's share of an epoch: a commit to its next
+    secret and the reveal of an earlier one. The status is `"kept"`,
+    `"duplicate"` or `"own"`.
 
   A repeated or re-signed attestation returns `"duplicate"` and counts once.
   How a witness learns of a debit is unchanged (`DebitWitness`).

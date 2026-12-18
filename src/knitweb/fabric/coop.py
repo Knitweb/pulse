@@ -12,11 +12,16 @@ Without it every node runs the full check of every record (one ECDSA verify in
 It signs the assigned records it checked in one ``records-verified`` batch attestation. For the
 rest it counts the batches of the record's assigned verifiers. Each record moves through states:
 
-* ``received``: integrity only, the CID was recomputed;
+* ``received``: integrity only, the CID was recomputed (with a beacon, the record also waits
+  here until the beacon of its epoch places it);
 * ``sampled``: ``k`` assigned verifiers attested it, or this node's own check passed. The
   status carries an estimated risk (:func:`undetected_risk`, ``docs/COOPERATIVE_VERIFICATION.md``);
 * ``final``: sampled, and the record arrived before an epoch whose checkpoint is finalised;
 * ``rejected``: a full check failed, or verified fraud evidence names the record.
+
+With a ``committee``, the slot of a record also depends on a commit-reveal **beacon** of the
+epoch in which this node first saw it (:meth:`CoopVerifier.share`), which nobody knows when the
+record is made, so an author cannot grind a record onto byzantine verifiers.
 
 A batch that attests a record failing the full check is slashable: it becomes a
 ``vote-slashing`` record with offence ``false-attestation``
@@ -50,6 +55,8 @@ from .equivocation import (
 
 __all__ = [
     "RECORDS_VERIFIED_KIND",
+    "BEACON_KIND",
+    "BEACON_DELAY",
     "RECEIVED",
     "SAMPLED",
     "FINAL",
@@ -72,6 +79,8 @@ __all__ = [
 ]
 
 RECORDS_VERIFIED_KIND = "records-verified"
+BEACON_KIND = "coop-beacon"
+BEACON_DELAY = 2   # a member reveals its secret for epoch e at epoch e + BEACON_DELAY
 # The domain tag fabric authors sign records under (``fabric.node._RECORD_TAG``; a test pins it).
 RECORD_TAG = b"knitweb/fabric-record/v1\x00"
 SLOTS = 4096       # CID slots that rendezvous hashing assigns (one hash per record, not per node)
@@ -139,9 +148,11 @@ def batch_entries(record) -> Optional[list[str]]:
 # -- who verifies what ----------------------------------------------------------------------------
 
 
-def slot_of(cid: str) -> int:
-    """The slot of a record CID: one SHA-256, uniform over :data:`SLOTS`."""
-    digest = hashlib.sha256(b"knitweb-coop-slot:v1|" + cid.encode()).digest()
+def slot_of(cid: str, beacon: Optional[bytes] = None) -> int:
+    """The slot of a record CID: one SHA-256, uniform over :data:`SLOTS`. With the ``beacon`` of
+    the record's epoch, nobody can choose a CID for a slot before the beacon exists."""
+    tag = b"knitweb-coop-slot:v1|" if beacon is None else b"knitweb-coop-slot:v2|" + beacon + b"|"
+    digest = hashlib.sha256(tag + cid.encode()).digest()
     return int.from_bytes(digest[:8], "big") % SLOTS
 
 
@@ -169,9 +180,9 @@ class Assignment:
             self._slots[slot] = got
         return got
 
-    def __call__(self, cid: str) -> frozenset[str]:
-        """The keys assigned to verify the record with this CID."""
-        return self.of_slot(slot_of(cid))
+    def __call__(self, cid: str, beacon: Optional[bytes] = None) -> frozenset[str]:
+        """The keys assigned to verify the record with this CID (under ``beacon``, if any)."""
+        return self.of_slot(slot_of(cid, beacon))
 
     def without(self, keys: Iterable[str]) -> "Assignment":
         """The assignment over the live set minus ``keys``, keeping every cached slot none of
@@ -186,6 +197,23 @@ class Assignment:
 def assignment(peers: frozenset, r: int) -> Assignment:
     """A shared :class:`Assignment` per (live set, r), so nodes in one process share the cache."""
     return Assignment(peers, r)
+
+
+def _commit(secret: bytes) -> str:
+    return hashlib.sha256(b"knitweb-coop-beacon-commit:v1|" + secret).hexdigest()
+
+
+def _is_hex32(value) -> bool:
+    return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+
+
+def _is_share(record) -> bool:
+    return (isinstance(record, dict)
+            and set(record) == {"kind", "network", "witness", "epoch", "commit", "reveal"}
+            and record["kind"] == BEACON_KIND and _is_int(record["network"])
+            and _is_int(record["epoch"]) and record["epoch"] >= 0
+            and _is_hex32(record["commit"])
+            and (record["reveal"] == "" or _is_hex32(record["reveal"])))
 
 
 # -- risk -----------------------------------------------------------------------------------------
@@ -288,9 +316,10 @@ class UsePolicy:
 class _Record:
     __slots__ = ("cid", "slot", "epoch", "checked", "attesters", "envelope")
 
-    def __init__(self, cid: str, epoch: int, envelope: tuple[str, dict, str]) -> None:
+    def __init__(self, cid: str, epoch: int, envelope: tuple[str, dict, str],
+                 slot: Optional[int]) -> None:
         self.cid = cid
-        self.slot = slot_of(cid)
+        self.slot = slot                      # None: waiting for the beacon of its epoch
         self.epoch = epoch
         self.checked: Optional[bool] = None   # None: not checked here; else the check's verdict
         self.attesters: set[str] = set()      # assigned verifiers whose valid batch names it
@@ -313,7 +342,11 @@ class CoopVerifier:
     Evidence goes to ``gadget.add_evidence`` when a finality gadget is given (its ``on_slash``
     hook fires once per key), else to ``on_slash``. ``epoch`` is the current epoch; the caller
     advances it. ``stats`` counts the work: ``cids`` recomputed, ``record_checks`` (full checks),
-    ``batch_checks`` (batch signatures), ``evidence_checks`` (two signatures each) and ``signs``.
+    ``batch_checks`` (batch signatures), ``evidence_checks`` (two signatures each),
+    ``share_checks`` (beacon shares) and ``signs``.
+
+    ``committee`` (default None: slots from the CID alone, as in #423) turns on the beacon: the
+    keys whose secrets make it, every one of them needed (see :meth:`share`).
     """
 
     def __init__(
@@ -325,6 +358,7 @@ class CoopVerifier:
         seed: Optional[bytes] = None,
         gadget=None,
         on_slash: Optional[Callable[[VoteSlashing], None]] = None,
+        committee: Optional[Iterable[str]] = None,
     ) -> None:
         self.priv = priv
         self.pub = crypto.public_from_private(priv)
@@ -346,6 +380,14 @@ class CoopVerifier:
         self._claims: dict[str, list[_Batch]] = {}      # envelope id -> batches naming it
         self._seen: set[tuple] = set()                  # batches already taken
         self._by_slot: dict[int, list[str]] = {}        # slot -> envelope ids received in it
+        self.committee = None if committee is None else frozenset(committee)
+        if self.committee is not None and not self.committee:
+            raise CoopError("a beacon committee needs at least one key")
+        self.beacons: dict[int, bytes] = {}             # epoch -> beacon, once complete
+        self._commits: dict[int, dict[str, str]] = {}   # epoch -> member -> commit
+        self._reveals: dict[int, dict[str, str]] = {}   # epoch -> member -> secret
+        self._waiting: dict[int, list[str]] = {}        # epoch -> envelope ids without a slot
+        self._shares: set[tuple] = set()                # shares already taken
         self.set_peers(peers)
 
     def set_peers(self, peers: Iterable[str]) -> None:
@@ -394,10 +436,21 @@ class CoopVerifier:
         eid = envelope_id(computed, author, sig)
         rec = self.records.get(eid)
         if rec is None:
-            rec = self.records[eid] = _Record(computed, self.epoch, (author, record, sig))
+            slot = None
+            if self.committee is None:
+                slot = slot_of(computed)
+            elif self.epoch in self.beacons:
+                # Late: its beacon was known before it arrived, so its author could have picked
+                # the verifiers. Nobody else's attestation counts here; check it.
+                slot, force = slot_of(computed, self.beacons[self.epoch]), True
+            rec = self.records[eid] = _Record(computed, self.epoch, (author, record, sig), slot)
             self.by_cid.setdefault(computed, []).append(eid)
-            self._by_slot.setdefault(rec.slot, []).append(eid)
-            force = force or self.pub in self.assign.of_slot(rec.slot) or self._spot(eid)
+            if slot is None:
+                self._waiting.setdefault(self.epoch, []).append(eid)
+                force = force or self._spot(eid)
+            else:
+                self._by_slot.setdefault(slot, []).append(eid)
+                force = force or self.pub in self.assign.of_slot(slot) or self._spot(eid)
         if force and rec.checked is None:
             self._check(eid, rec, author, record, sig)
         elif rec.checked is None:
@@ -417,7 +470,7 @@ class CoopVerifier:
         if rec.checked:
             # Only assigned checks are attested: nobody counts a spot check, so publishing it
             # would only make every node check more batch signatures.
-            if self.pub in self.assign.of_slot(rec.slot):
+            if rec.slot is not None and self.pub in self.assign.of_slot(rec.slot):
                 self._pending.append(eid)
             return
         self.rejected.add(eid)
@@ -489,7 +542,7 @@ class CoopVerifier:
 
     def _absorb(self, eid: str, rec: _Record) -> None:
         """Count assigned verifiers' batches for ``eid`` until ``quorum`` of them are valid."""
-        if eid in self.rejected or self._live(rec) >= self.config.quorum:
+        if eid in self.rejected or rec.slot is None or self._live(rec) >= self.config.quorum:
             return
         assigned = self.assign.of_slot(rec.slot)
         for batch in self._claims.get(eid, ()):
@@ -551,6 +604,107 @@ class CoopVerifier:
             self.on_slash(evidence)
         self._reassign()   # the key no longer counts and no longer verifies
 
+    # -- beacon -----------------------------------------------------------------------------
+
+    def _settled(self, rec: _Record) -> bool:
+        """Whether a record's verifiers had their chance: always without a beacon; with one,
+        once its beacon could exist (``BEACON_DELAY`` epochs) and one batch round more."""
+        return self.committee is None or rec.epoch + BEACON_DELAY + 1 < self.epoch
+
+    def _secret(self, epoch: int) -> bytes:
+        # Derived, not stored: a restarted member still reveals what it committed to.
+        return hmac.new(self.priv.encode(), b"knitweb-coop-beacon-secret:v1|%d" % epoch,
+                        hashlib.sha256).digest()
+
+    def share(self) -> Optional[Attestation]:
+        """This epoch's beacon share, if this key is in the committee (else None).
+
+        At epoch ``t`` a member commits to its secret for ``t + 1`` and reveals its secret for
+        ``t − BEACON_DELAY``. A commit counts only if it arrives before its epoch begins, and a
+        reveal only if it matches the commit. The beacon of an epoch is the hash of every
+        member's secret, so nobody knows it while records of that epoch arrive, and nobody can
+        steer it: a member that withholds its secret voids the beacon, and then each node checks
+        the records of that epoch itself, as without cooperative verification.
+        """
+        if self.committee is None or self.pub not in self.committee:
+            return None
+        t, old = self.epoch, self.epoch - BEACON_DELAY
+        record = {
+            "kind": BEACON_KIND,
+            "network": self.config.network,
+            "witness": self.address,
+            "epoch": t,
+            "commit": _commit(self._secret(t + 1)),
+            "reveal": self._secret(old).hex() if old >= 0 else "",
+        }
+        self.stats["signs"] += 1
+        self._take_share(self.pub, record)
+        return Attestation(record, self.pub, crypto.sign(self.priv, canonical.encode(record)))
+
+    def add_share(self, att: Attestation) -> str:
+        """Take a committee member's beacon share: ``"kept"``, ``"duplicate"`` or ``"own"``.
+
+        Raises :class:`CoopError` for a malformed share, another web, a key outside the committee
+        or a bad signature.
+        """
+        record = att.record
+        if self.committee is None:
+            raise CoopError("this node runs no beacon")
+        if not _is_share(record):
+            raise CoopError("not a beacon share")
+        if record["network"] != self.config.network:
+            raise CoopError("share is for another web")
+        if att.author_pub == self.pub:
+            return "own"
+        if att.author_pub not in self.committee:
+            raise CoopError("share is not from a committee member")
+        key = (att.author_pub, record["epoch"], record["commit"], record["reveal"])
+        if key in self._shares:
+            return "duplicate"
+        self.stats["share_checks"] += 1
+        if not att.verify(author_field="witness"):
+            raise CoopError("bad share signature")
+        self._shares.add(key)
+        self._take_share(att.author_pub, record)
+        return "kept"
+
+    def _take_share(self, key: str, record: dict) -> None:
+        t = record["epoch"]
+        if t + 1 > self.epoch:   # the commit arrived before its epoch began here
+            self._commits.setdefault(t + 1, {}).setdefault(key, record["commit"])
+        e = t - BEACON_DELAY
+        if record["reveal"] and e >= 0 and e not in self.beacons:
+            secret = bytes.fromhex(record["reveal"])
+            if self._commits.get(e, {}).get(key) == _commit(secret):
+                self._reveals.setdefault(e, {})[key] = record["reveal"]
+                self._complete(e)
+
+    def _complete(self, epoch: int) -> None:
+        """Make the beacon of ``epoch`` once every member revealed, and place its records."""
+        reveals = self._reveals.get(epoch, {})
+        if not self.committee <= reveals.keys():
+            return
+        material = b"".join(b"%s=%s;" % (k.encode(), reveals[k].encode())
+                            for k in sorted(self.committee))
+        beacon = hashlib.sha256(b"knitweb-coop-beacon:v1|%d|" % epoch + material).digest()
+        self.beacons[epoch] = beacon
+        self._commits.pop(epoch, None)
+        self._reveals.pop(epoch, None)
+        for eid in self._waiting.pop(epoch, ()):
+            rec = self.records[eid]
+            rec.slot = slot_of(rec.cid, beacon)
+            self._by_slot.setdefault(rec.slot, []).append(eid)
+            if eid in self.rejected:
+                continue
+            mine = self.pub in self.assign.of_slot(rec.slot)
+            if rec.checked is None:
+                if mine and rec.envelope is not None:
+                    self._check(eid, rec, *rec.envelope)
+                else:
+                    self._absorb(eid, rec)
+            elif rec.checked and mine:
+                self._pending.append(eid)   # a spot check that turned out to be its share
+
     # -- states -----------------------------------------------------------------------------
 
     def finalise(self, epoch: int) -> None:
@@ -564,8 +718,10 @@ class CoopVerifier:
         self.final_epoch = max(self.final_epoch, epoch)
         for eid in [e for e in self._claims if e not in self.records]:
             del self._claims[eid]
+        # With a beacon, a record's verifiers are known BEACON_DELAY epochs late and attest one
+        # epoch after that: until then its window stays open, or every node checks everything.
         for eid, rec in self.records.items():
-            if rec.envelope is None or rec.epoch >= self._final_epoch():
+            if rec.envelope is None or rec.epoch >= self._final_epoch() or not self._settled(rec):
                 continue
             if rec.checked is None and eid not in self.rejected and self._live(rec) < self.config.quorum:
                 self._check(eid, rec, *rec.envelope)
@@ -590,7 +746,7 @@ class CoopVerifier:
             risk = to_ppm(Fraction(cfg.byzantine_bps, BPS) ** attesters) if attesters else PPM
         if not sampled:
             return RecordStatus(RECEIVED, risk, attesters, checked)
-        if rec.epoch < self._final_epoch():
+        if rec.epoch < self._final_epoch() and self._settled(rec):
             if not rec.checked:
                 risk = to_ppm(undetected_risk(len(self.peers), cfg.byzantine_bps,
                                               cfg.replication, cfg.spot_bps))

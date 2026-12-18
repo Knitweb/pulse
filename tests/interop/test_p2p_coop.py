@@ -149,7 +149,8 @@ def test_a_coop_daemon_answers_record_state(tmp_path):
         await asyncio.wait_for(ready.wait(), timeout=5)
         daemon = live[0]
         good = _envelope(4)
-        assert daemon.coop.receive(*good).state == coop.SAMPLED    # its own share: one node
+        assert daemon.coop.receive(*good).state == coop.RECEIVED   # waits for the beacon (#431)
+        assert daemon.coop.receive(*good, force=True).state == coop.SAMPLED
         async with AsyncioP2PNode() as client:
             state = await client.query_record_state(daemon.address, canonical.cid(good[1]))
         assert state == {"state": "sampled", "risk_ppm": 0, "attesters": 0, "checked": True}
@@ -160,5 +161,42 @@ def test_a_coop_daemon_answers_record_state(tmp_path):
         cli.cmd_wallet_new(other, genesis=0)
         with pytest.raises(ValueError, match="witness set"):
             await cli.run_node(other, ("127.0.0.1", 0), config=config)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.interop
+def test_daemons_exchange_beacon_shares_and_check_only_their_share():
+    """#431: with the witness set as beacon committee, the epoch duty sends each daemon's beacon
+    share; records seen in epoch 1 get their verifiers from the beacon of epoch 1 (complete at
+    epoch 3) and are sampled one batch round later, each checked by its r verifiers only."""
+    async def scenario():
+        privs = [_priv(i) for i in range(4)]
+        pubs = [crypto.public_from_private(p) for p in privs]
+        nodes = []
+        for p in privs:
+            gadget = FinalityGadget(Checkpoint(0, None, "genesis"), pubs)
+            verifier = CoopVerifier(p, pubs, CONFIG, gadget=gadget, committee=pubs)
+            nodes.append(AsyncioP2PNode(account=AccountNode(p, crypto.public_from_private(p)),
+                                        gadget=gadget, coop=verifier))
+        async with nodes[0], nodes[1], nodes[2], nodes[3]:
+            for n in nodes:
+                n.checkpoint_peers = [m.address for m in nodes if m is not n]
+            duties = [CheckpointDuty(n, genesis_ms=0, epoch_ms=100) for n in nodes]
+            envs = [_envelope(100 + i) for i in range(12)]
+            for t in range(0, 5):
+                for duty in duties:
+                    await duty.tick(t * 100 + 50)
+                if t == 1:
+                    for n in nodes:
+                        for env in envs:
+                            assert n.coop.receive(*env).state == coop.RECEIVED
+                if t == 3:
+                    assert len({n.coop.beacons[1] for n in nodes}) == 1
+            for n in nodes:
+                for env in envs:
+                    assert n.coop.status(canonical.cid(env[1])).state == coop.SAMPLED
+            checks = sum(n.coop.stats["record_checks"] for n in nodes)
+            assert checks == len(envs) * CONFIG.replication
 
     asyncio.run(scenario())

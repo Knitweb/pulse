@@ -485,7 +485,9 @@ class NodeConfig:
       ``coop_replication`` (``--coop-replication``, ``PULSE_COOP_REPLICATION``; default 3),
       ``coop_quorum`` (``--coop-quorum``, ``PULSE_COOP_QUORUM``; default 2) and
       ``coop_spot_bps`` (``--coop-spot-bps``, ``PULSE_COOP_SPOT_BPS``; default 500). The node
-      answers ``record-state`` and sends each epoch's batch to the checkpoint peers.
+      answers ``record-state`` and sends each epoch's batch to the checkpoint peers. The
+      witnesses are also the beacon committee (#431): each sends a beacon share per epoch,
+      and a record's verifiers follow from the beacon of the epoch it arrived in.
 
     Invalid values raise ``ValueError`` here, so the daemon does not start with them.
     """
@@ -806,7 +808,8 @@ async def run_node(
     if config.coop:   # the verifiers are the witness keys, so this key must be one
         if node.pub not in config.witnesses:
             raise ValueError("cooperative verification needs the wallet key in the witness set")
-        p2p.coop = CoopVerifier(node.priv, config.witnesses, config.coop_config(), gadget=gadget)
+        p2p.coop = CoopVerifier(node.priv, config.witnesses, config.coop_config(), gadget=gadget,
+                                committee=config.witnesses)   # the beacon of #431
     p2p.personhood_scope = config.personhood_scope
     p2p.personhood_verifiers = frozenset(config.personhood_verifiers)
     p2p.witness_peers = [_checkpoint_peer(peer) for peer in config.witness_peers]
