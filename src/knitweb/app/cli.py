@@ -624,7 +624,8 @@ def complete_job(
     (``AsyncioP2PNode.send_attestation``). ``consumer_owner`` is the consumer's
     ``(profile, delegation)``, plus its anchor in personhood mode; without a known consumer
     owner nothing pays out. With an attester committee, it is drawn here, from the owners
-    the daemon knows now (``Treasury.draw_committee``). The daemon's autosave persists the
+    the daemon knows now (``Treasury.draw_committee``); both owners must then be known, or
+    nothing settles (``ValueError``). The daemon's autosave persists the
     escrow; persisting ``consumer`` is up to the caller.
     """
     if consumer_owner is not None:
@@ -633,6 +634,11 @@ def complete_job(
         if (profile.get("node_id") != did_key(consumer.pub)
                 or p2p.learn_owner(profile, delegation, anchor=anchor) is None):
             raise ValueError("consumer profile and delegation do not resolve to the consumer")
+    if p2p.treasury.committee_size is not None and not (
+        p2p.owner_of.get(consumer.address) and p2p.owner_of.get(p2p.account.address)
+    ):
+        # Without both owners no committee can be drawn, and the reward would never pay out.
+        raise ValueError("an attester committee needs the consumer's and this node's owner")
     issuance = p2p.treasury.reward_verified_work(
         consumer, p2p.account, escrow, job, proof, timestamp
     )
@@ -711,6 +717,8 @@ async def run_node(
         p2p.learn_owner(profile, delegation, anchor=rest[0] if rest else None)
     owner = (_attach_owner(p2p, config.delegation, config.anchor)
              if config.delegation else None)
+    for cid in treasury.pending_rewards:  # escrow from before --attester-committee
+        treasury.draw_committee(cid, p2p.owner_of)
     await p2p.start()
     print(f"knitweb node {node.address} listening on {p2p.host}:{p2p.port}")
     relays = None

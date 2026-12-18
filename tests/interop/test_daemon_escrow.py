@@ -266,3 +266,54 @@ def test_personhood_committee_survives_a_restart_and_a_member_releases(tmp_path)
             await _stop(hub_stop, hub_task)
 
     asyncio.run(scenario())
+
+
+@pytest.mark.interop
+def test_committee_mode_refuses_a_job_without_owners_and_draws_for_restored_escrow(tmp_path):
+    hub_path, att_path = str(tmp_path / "hub.cbor"), str(tmp_path / "attester.cbor")
+    consumer_path = str(tmp_path / "consumer.cbor")
+    cli.cmd_wallet_new(hub_path)
+    cli.cmd_wallet_new(att_path)
+    cli.cmd_wallet_new(consumer_path, genesis=100)
+    owner_1, owner_2, owner_3 = (crypto.generate_keypair()[0] for _ in range(3))
+    delegation = _delegation_file(tmp_path, "hub", owner_1, hub_path)
+    att_config = NodeConfig(delegation=_delegation_file(tmp_path, "att", owner_2, att_path))
+    job, proof = _job()
+
+    async def scenario():
+        # Committee mode, consumer owner unknown: refused before anything settles.
+        hub, stop, task = await _start(hub_path, NodeConfig(delegation=delegation,
+                                                            attester_committee=1))
+        try:
+            consumer = store.load_node(consumer_path)
+            with pytest.raises(ValueError, match="committee needs"):
+                cli.complete_job(hub, consumer, job, proof, escrow=10, timestamp=1)
+            assert consumer.balance(NATIVE) == 100 and hub.treasury.pending_rewards == {}
+        finally:
+            await _stop(stop, task)
+
+        # Escrowed without a committee, by a daemon that knows the attester's owner ...
+        hub, stop, task = await _start(hub_path, NodeConfig(delegation=delegation))
+        try:
+            assert hub.learn_owner(*_owned_by(store.load_node(att_path), owner_2))
+            consumer = store.load_node(consumer_path)
+            iss = cli.complete_job(hub, consumer, job, proof, escrow=10, timestamp=1,
+                                   consumer_owner=_owned_by(consumer, owner_3))
+            assert hub.treasury.committee(iss.cid) is None
+            await asyncio.sleep(0.05)
+        finally:
+            await _stop(stop, task)
+
+        # ... gets one when the daemon restarts with --attester-committee, and pays out.
+        hub, hub_stop, hub_task = await _start(hub_path, NodeConfig(delegation=delegation,
+                                                                    attester_committee=1))
+        attester, att_stop, att_task = await _start(att_path, att_config)
+        try:
+            assert hub.treasury.committee(iss.cid) == (hub.owner_of[attester.account.address],)
+            att = attest_useful_work(job, proof, iss, attester.account.priv)
+            assert await attester.send_attestation(hub.address, att) == "released"
+        finally:
+            await _stop(att_stop, att_task)
+            await _stop(hub_stop, hub_task)
+
+    asyncio.run(scenario())

@@ -105,7 +105,7 @@ By default an owner is the `did:key` that signed a node's delegation, and the wo
 - it is valid now (Unix seconds);
 - its `holder_pairwise` is the delegation's owner key. So a person cannot lend their anchor to another owner, and a person who runs several nodes is one owner.
 
-In this mode the consumer, the worker and the attesters all resolve this way, so independence is judged between persons. A node without an anchor keeps running and keeps its jobs; only the payouts that need its owner wait.
+In this mode the consumer, the worker and the attesters all resolve this way, so independence is judged between persons. Other nodes without an anchor keep running and keep their jobs; only the payouts that need their owner wait. A daemon whose own `--delegation` and `--anchor` do not resolve stops at start, as an expired delegation already does.
 
 **Drawn committee** (`--attester-committee m`; `Treasury(committee_size=m)`). When `complete_job` escrows a reward, `Treasury.draw_committee` draws m owners from the owners the daemon knows at that moment, without the consumer's and the worker's owner. It uses `pouw.committee.select_committee`, seeded with `committee_seed(issuance CID)`. The committee is kept with the escrow entry and survives a restart. `release` then counts only attestations from its members, still k of them.
 
@@ -380,11 +380,12 @@ These are proposed follow-up changes and are not implemented here. Each keeps th
    - Colluding *distinct* persons keep a smaller lead (85.3% for the pair at k=5, m=7): a committee only dilutes them, because a partner is drawn now and then and then always attests.
    - The model's draw cannot be ground. The code's default seed can (§4.1).
    - On its own it leaves the non-useful share at its level, so it needs R1.
-4. **R4: pay and bond attesters.** Add a verification fee, paid at release and sized to k times the cost of sampled re-execution, instead of a full recompilation. Attesters post a bond, slashed through the finality slashing hook planned in #403 when a `useful` attestation provably fails re-execution. With a bond, burn on exposure also reaches attester keys. This addresses G4.
+4. **R4: pay and bond attesters.** Add a verification fee, paid at release and sized to k times the cost of sampled re-execution, instead of a full recompilation. Attesters post a bond, forfeited when a `useful` attestation provably fails re-execution. With a bond, burn on exposure also reaches attester keys. This addresses G4.
+   - **Open question (#412).** The finality slashing path (`on_slash`, #407 and #419) takes evidence of two conflicting records by one witness key. A false work attestation is one record, proven false by re-execution, and attester keys are not witnesses. Where the bond lives and how it is forfeited is still to be decided.
    - Measured with no altruism: honest rewards released go from 0.0% to 100.0% with 5% re-execution and a 10% fee at k=1.
    - Full re-execution cannot be funded from the mint.
    - **Sizing rule.** A paid attester covers its cost when `fee_bps >= k * reexec_bps * compute_cost / (rate * price)`. For k=3, 5% re-execution and 800/500 this gives 24%, hence the 25% below.
-   - R1, R3 and R4 together at k=3 with a 25% fee release 100.0% of honest rewards, with useful mint at 100.7% of the honest run.
+   - R1, R3 and R4 together at k=3 with a 25% fee release 100.0% of honest rewards, with useful mint at 99.2% of the honest run.
 5. **R5: clamp the standing bonus to the escrow.** Done in #413. This fixes the first item of G10: at rate 1/1, an escrow of 1,000 now mints 1,000 instead of 1,250. There is no change at the default rate of 1/2.
 
 **Not measured, still open:**
