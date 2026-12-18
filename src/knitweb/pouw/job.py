@@ -33,7 +33,7 @@ from knitweb_knitfield import (
     verification_policy,
 )
 
-from ..core import canonical
+from ..core import canonical, crypto
 from ..synaptic import bytecode as _bc
 from ..synaptic.origintrail import resolve_asset
 
@@ -43,6 +43,7 @@ __all__ = [
     "execute",
     "verify",
     "job_record_contradicts",
+    "unit_output",
     # IL-105: distill as a PoUW job class with split verification.
     "VERIFICATION_UNIFORM",
     "VERIFICATION_SPLIT",
@@ -92,6 +93,45 @@ class SynapticCompileJob:
         }
 
 
+_COMPILED: dict[str, bytes] = {}   # job CID -> compiled bundle, the last few jobs only
+_COMPILED_MAX = 32
+
+
+def _compile_record(job_record: dict) -> "bytes | None":
+    """The bundle a synaptic-compile job record compiles to, or ``None`` if malformed."""
+    try:
+        if not isinstance(job_record, dict) or job_record.get("kind") != "synaptic-compile-job":
+            return None
+        key = canonical.cid(job_record)
+        if key in _COMPILED:
+            return _COMPILED[key]
+        asset_id, originator = job_record["asset_id"], job_record["originator"]
+        if not isinstance(asset_id, str) or not isinstance(originator, str):
+            return None
+        relations = [_bc.Relation(**r) for r in job_record["relations"]]
+        data = _bc.compile_bundle(asset_id, originator, relations)
+    except (KeyError, TypeError, ValueError):
+        return None
+    if len(_COMPILED) >= _COMPILED_MAX:
+        _COMPILED.pop(next(iter(_COMPILED)))
+    _COMPILED[key] = data
+    return data
+
+
+def unit_output(job_record: dict, index: int) -> "bytes | None":
+    """Unit ``index`` of a synaptic-compile job: a ``UNIT_BYTES`` slice of its bundle (#448).
+
+    Past the last unit it is empty. The bundle is compiled once per job and kept for the last
+    few jobs, because this job class cannot produce one slice alone (term interning is global).
+    """
+    from .units import UNIT_BYTES
+
+    data = _compile_record(job_record)
+    if data is None or not isinstance(index, int) or isinstance(index, bool) or index < 0:
+        return None
+    return data[index * UNIT_BYTES:(index + 1) * UNIT_BYTES]
+
+
 def job_record_contradicts(job_record: dict, digest: str) -> bool:
     """True iff re-executing ``job_record`` provably does *not* produce ``digest``.
 
@@ -99,16 +139,21 @@ def job_record_contradicts(job_record: dict, digest: str) -> bool:
     a bundle digest that differs from ``digest`` proves that an attestation claiming ``digest``
     for this job is false. A malformed record proves nothing and returns ``False``. This is the
     ``work_check`` of :func:`knitweb.fabric.equivocation.verify_vote_slashing` (#412).
+
+    A ``work-unit`` record (:func:`knitweb.pouw.units.unit_record`, #448) names one unit of a
+    job and ``digest`` is that unit's leaf digest. It is contradicted when re-executing only
+    that unit gives other bytes or another weight.
     """
-    try:
-        if not isinstance(job_record, dict) or job_record.get("kind") != "synaptic-compile-job":
+    from .units import UNIT_KIND
+
+    if isinstance(job_record, dict) and job_record.get("kind") == UNIT_KIND:
+        block = unit_output(job_record.get("job"), job_record.get("index"))
+        weight = job_record.get("weight")
+        if block is None or not isinstance(digest, str):
             return False
-        asset_id, originator = job_record["asset_id"], job_record["originator"]
-        if not isinstance(asset_id, str) or not isinstance(originator, str):
-            return False
-        relations = [_bc.Relation(**r) for r in job_record["relations"]]
-        data = _bc.compile_bundle(asset_id, originator, relations)
-    except (KeyError, TypeError, ValueError):
+        return (len(block), crypto.sha256_hex(block)) != (weight, digest)
+    data = _compile_record(job_record)
+    if data is None:
         return False
     return isinstance(digest, str) and _bc.bundle_digest(data) != digest
 

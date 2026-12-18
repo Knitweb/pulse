@@ -45,6 +45,7 @@ Stdlib only, integer PLS-wei for every amount, one seeded ``random.Random`` per 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import random
 from dataclasses import asdict, dataclass, field, replace
@@ -90,6 +91,39 @@ def standing_reward(escrow: int, weight_bps: int, *, rate_num: int = 1, rate_den
 
 
 # --------------------------------------------------------------------------- witness quorum
+
+
+def sample_draw(salt: bytes, n: int, k: int) -> list[int]:
+    """``pouw.challenge.sample_indices``, the draw of a sampled attester (#448), in the stdlib."""
+    out: list[int] = []
+    counter = 0
+    while len(out) < min(k, n):
+        h = hashlib.sha256(salt + counter.to_bytes(8, "big")).digest()
+        idx = int.from_bytes(h[:8], "big") % n
+        counter += 1
+        if idx not in out:
+            out.append(idx)
+    return out
+
+
+def detection_predicted(n: int, bad: int, s: int, k: int) -> Fraction:
+    """Chance that at least one of ``k`` attesters, each drawing its own ``s`` of ``n`` units,
+    draws one of ``bad`` false units: ``1 - (C(n - bad, s) / C(n, s)) ** k``."""
+    s = min(s, n)
+    return 1 - Fraction(comb(n - bad, s), comb(n, s)) ** k
+
+
+def detection_measured(n: int, bad: int, s: int, k: int, trials: int, seed: int) -> Fraction:
+    """The same, drawn: each trial places ``bad`` false units at random and gives each attester
+    its own salt, as ``pouw.units.unit_sample`` does with the beacon seed and its key."""
+    rng = random.Random(seed)
+    hits = 0
+    for _ in range(trials):
+        false_units = set(rng.sample(range(n), bad))
+        if any(false_units.intersection(sample_draw(rng.randbytes(32), n, s))
+               for _ in range(k)):
+            hits += 1
+    return Fraction(hits, trials)
 
 
 def bft_quorum(n: int) -> int:
@@ -170,6 +204,8 @@ class Params:
     altruism_bps: int = 3_000  # chance an honest attester re-executes a job it is not paid for
     solicit: int = 4  # attesters a worker asks per pending reward per epoch
     reexec_bps: int = BPS  # share of the job an attester re-executes (pouw.job.verify: all)
+    sample_blocks: int | None = None  # sampled re-execution (#448): blocks per attester per job
+    blocks_per_unit: int = 16  # output blocks (pouw.units) per work unit, for sample_blocks
     attester_fee_bps: int = 0  # share of each released mint paid to the k counted attesters
     # protocol parameters
     k: int = 1  # Treasury(attestations_required=k)
@@ -372,7 +408,11 @@ class Sim:
         p = self.p
         if a.ally is not None and a.ally == r.group:
             return True  # an ally signs without re-executing
-        cost = r.units * p.compute_cost * p.reexec_bps // BPS  # PLS-wei-equivalent
+        if p.sample_blocks is not None:  # #448: s of the job's blocks, all of a smaller one
+            cost = min(p.sample_blocks, r.units * p.blocks_per_unit) * p.compute_cost \
+                // p.blocks_per_unit
+        else:
+            cost = r.units * p.compute_cost * p.reexec_bps // BPS  # PLS-wei-equivalent
         paid = (r.amount * p.attester_fee_bps // BPS) // p.k >= cost
         if not a.honest:
             if paid:  # an attacker's attester farms fees on other jobs
@@ -663,6 +703,36 @@ def report(seed: int = 400, epochs: int = 52) -> str:
         s = run(replace(base, reexec_bps=reexec, attester_fee_bps=fee, altruism_bps=alt))["summary"]
         out.append(f"| {_pct(reexec)} | {_pct(fee)} | {_pct(alt)} | {_pct(s['honest_release_bps'])} "
                    f"| {s['fees_paid']} |")
+
+    n_units, sizes = 64, (1, 2, 4, 8, 16, 64)
+    out += ["", f"### Sampled re-execution (#448): detection of false units in a {n_units}-unit job",
+            "", "Chance that a false `units` claim is caught, predicted "
+            "`1 - (C(n - bad, s) / C(n, s)) ** k` (measured over 4000 draws with the protocol's "
+            "draw, `pouw.challenge.sample_indices`). One false unit is the smallest lie; 7 false "
+            "units inflate the job by about 10%.", "",
+            "| units re-executed per attester s | compute per attester | 1 false unit, k = 1 "
+            "| 1 false unit, k = 3 | 7 false units, k = 1 | 7 false units, k = 3 |",
+            "|---|---|---|---|---|---|"]
+    for s_ in sizes:
+        cells = []
+        for bad, k_ in ((1, 1), (1, 3), (7, 1), (7, 3)):
+            pred = detection_predicted(n_units, bad, s_, k_)
+            meas = detection_measured(n_units, bad, s_, k_, 4000, seed + 31 * s_ + bad + k_)
+            cells.append(f"{float(pred) * 100:.1f}% ({float(meas) * 100:.1f}%)")
+        out.append(f"| {s_} | {_pct(min(s_, n_units) * BPS // n_units)} | " + " | ".join(cells)
+                   + " |")
+    bpu = base.blocks_per_unit
+    out += ["", "### Sampled re-execution (#448): honest rewards released at a 10% attester fee",
+            "", f"Honest economy, k = {base.k}, no altruism. A job of u work units has {bpu}·u "
+            f"blocks ({bpu}–{bpu * base.max_units}); an attester re-executes s of them, all of a "
+            "smaller job, and attests when the fee covers that compute.", "",
+            "| blocks re-executed per attester s | honest released | fees paid |",
+            "|---|---|---|"]
+    for label, kw in (("all", {}), ("16", dict(sample_blocks=16)), ("8", dict(sample_blocks=8)),
+                      ("4", dict(sample_blocks=4)), ("2", dict(sample_blocks=2)),
+                      ("1", dict(sample_blocks=1))):
+        s = run(replace(base, attester_fee_bps=1_000, altruism_bps=0, **kw))["summary"]
+        out.append(f"| {label} | {_pct(s['honest_release_bps'])} | {s['fees_paid']} |")
 
     out += ["", "### Attester fees captured by sybil owners "
             "(metered mint, committee, k=1, fee 10%, 5% re-execution)", "",

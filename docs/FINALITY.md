@@ -186,6 +186,29 @@ other than the attested `job_digest`.
 - Nothing registers attesters yet. The registry and the bond it forfeits need a lock that no
   single party can spend (#412, R2 #410).
 
+**False units over a sampled unit (#448).** A sampled work attestation (`attest_sampled_work`)
+also signs `units_root`, the worker's Merkle-sum commitment to its units, and `sample`
+(`epoch`, `size`, `blocks`). Its `false-work` evidence has a `work-unit` record as `vote_b`:
+the job record, one unit's index, weight, digest and path, and the beacon seed of the epoch.
+
+- It verifies when the unit opens the signed root, the index lies in that attester's own sample
+  (`pouw.units.unit_sample` from the seed, the job, the key and the root), and either the root's
+  total differs from the signed `units` or re-executing that unit (`work_check` on the unit
+  record) contradicts the leaf. An attestation without `sample` vouched for every unit.
+- The seed must be the beacon's: `verify_vote_slashing(..., beacon=...)` and
+  `FinalityGadget(unit_beacon=...)` take `seed(epoch) -> bytes | None`. Without one, such
+  evidence does not verify, and a sampled attestation does not count toward k
+  (`counted_attestations(beacon=..., sample_size=...)`, `Treasury.unit_beacon` and
+  `unit_sample_size`). It also counts only if it re-executed at least the web's sample size.
+- The epoch is not yet fixed by the protocol: the attestation names it. The detection numbers
+  hold only for an epoch whose seed was unknown when the root and the attesters were fixed,
+  for example the first beacon epoch after the escrow, with a freshness window at the
+  witnesses. That rule comes with wiring the beacon of #438.
+- An honest attester re-executed every unit of its sample before it signed, and nobody can open
+  another leaf under the same root, so it is never reported. An attester whose sample missed a
+  false unit is not reportable over it.
+- The v1 evidence shape (the job record as `vote_b`) is unchanged.
+
 **False attestation (#423).** A fifth offence comes from cooperative verification
 ([`COOPERATIVE_VERIFICATION.md`](COOPERATIVE_VERIFICATION.md)): a signed `records-verified` batch
 that names a record envelope whose author signature fails. `vote_a` is the batch; `vote_b` is the

@@ -215,6 +215,7 @@ class FinalityGadget:
         on_slash: Optional[Callable[[VoteSlashing], None]] = None,
         work_check: Optional[Callable[[dict, str], bool]] = None,
         min_attester_bond: int = 1,
+        unit_beacon: Optional[Callable[[int], Optional[bytes]]] = None,
     ) -> None:
         if genesis.epoch != 0:
             raise CheckpointError("genesis must be the epoch-0 checkpoint")
@@ -226,6 +227,9 @@ class FinalityGadget:
         # False-work evidence (#412): re-execution, injected from above the fabric layer
         # (``pouw.job.job_record_contradicts``), and the attester keys it may name.
         self.work_check = work_check
+        # The seed of an epoch's work samples (#448): false work over a sampled unit verifies
+        # only against it. None: such evidence does not verify here.
+        self.unit_beacon = unit_beacon
         self.attesters: set[str] = set()
         if not isinstance(min_attester_bond, int) or isinstance(min_attester_bond, bool) \
                 or min_attester_bond < 1:
@@ -495,7 +499,8 @@ class FinalityGadget:
         of the caller. A slashed witness leaves the set as usual; other keys only reach
         ``on_slash``.
         """
-        if not verify_vote_slashing(evidence, work_check=self.work_check):
+        if not verify_vote_slashing(evidence, work_check=self.work_check,
+                                    beacon=self.unit_beacon):
             return False
         key = evidence.author_pub
         if evidence.offence == FALSE_WORK:
