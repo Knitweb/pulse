@@ -103,7 +103,7 @@ deterministic, integer carrier-level knobs bound it against floods (PRs #41):
   - Either way it raises `TimeoutError`. That is an `OSError`, so every caller that
     already skips an unreachable peer also skips a silent one.
   - A timed-out connection is aborted, not flushed.
-  - A `FabricNode` then backs off from that peer. It skips the peer for 1 s, then
+  - A `FabricNode` then backs off from that peer. It skips the peer for at least 1 s, then
     doubles per consecutive timeout up to 30 s (`PEER_BACKOFF_MIN_S` /
     `PEER_BACKOFF_MAX_S`). One answered request clears the backoff.
   - `reconcile_tick` reconciles its peers concurrently. A silent peer then costs a

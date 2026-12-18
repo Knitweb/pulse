@@ -57,6 +57,7 @@ best-effort reconcile misses is still re-pulled by the periodic full sync.
 from __future__ import annotations
 
 import asyncio
+import math
 import random as _random_mod
 import time
 from typing import Callable
@@ -101,7 +102,7 @@ DEFAULT_DIFFUSE_MAX_MS = 10
 DEFAULT_AE_NEIGHBOURS = 8
 DEFAULT_AE_FANOUT = 3
 # #405: a peer whose dial timed out (silent: blackholed, hung, or partitioned without a
-# refusal) is skipped for PEER_BACKOFF_MIN_S seconds, doubling per consecutive timeout
+# refusal) is skipped for at least PEER_BACKOFF_MIN_S seconds, doubling per consecutive timeout
 # up to PEER_BACKOFF_MAX_S. One answered request clears it. A refused connection fails
 # fast and costs nothing, so it is not backed off.
 PEER_BACKOFF_MIN_S = 1
@@ -1119,17 +1120,20 @@ class FabricNode(BaseNode):
         # so reconcile, announce, gossip and sync all pass over a silent peer at
         # once instead of each paying a dial deadline per call.
         key = peer.uri()
-        now = int(self._peer_clock())
+        now = self._peer_clock()
         strikes, until = self._peer_backoff.get(key, (0, 0))
         if now < until:
             self.metrics.incr("dials_skipped")
-            raise FabricNodeError(f"peer {key} timed out; backing off for {until - now}s")
+            raise FabricNodeError(
+                f"peer {key} timed out; backing off for {math.ceil(until - now)}s"
+            )
         try:
             resp = await self.dialer.dial(peer, self._stamp_id_proof(msg))
         except TimeoutError:
             self.metrics.incr("dial_timeouts")
             pause = min(PEER_BACKOFF_MAX_S, PEER_BACKOFF_MIN_S << min(strikes, 16))
-            self._peer_backoff[key] = (strikes + 1, int(self._peer_clock()) + pause)
+            # Rounded up, so the skip lasts at least ``pause`` seconds.
+            self._peer_backoff[key] = (strikes + 1, math.ceil(self._peer_clock()) + pause)
             raise
         self._peer_backoff.pop(key, None)
         return resp
