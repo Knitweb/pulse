@@ -14,8 +14,10 @@ reproducibility, not physical completeness.
 
 from __future__ import annotations
 
+import ast
 import cmath
 import math
+import operator
 import random
 import re
 
@@ -29,15 +31,50 @@ MAX_QUBITS = 16  # 2^16 amplitudes; guards against accidental blow-ups
 # --------------------------------------------------------------------------- #
 _ANGLE = {"pi": math.pi}
 
+# Angle expressions are tiny ('pi/2', '-3*pi/4', '0.785398...'); anything longer
+# is not a real circuit parameter and evaluates to 0.0 like any malformed angle.
+MAX_ANGLE_EXPR_LEN = 128
+
+# Whitelisted arithmetic: numbers, + - * /, unary +/- and parentheses. No
+# exponentiation, so evaluation cost stays proportional to the expression size.
+_ANGLE_BINOPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+}
+_ANGLE_UNARYOPS = {ast.USub: operator.neg, ast.UAdd: operator.pos}
+
+
+def _eval_angle_node(node: ast.AST) -> float:
+    if isinstance(node, ast.Expression):
+        return _eval_angle_node(node.body)
+    if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+        return node.value
+    if isinstance(node, ast.BinOp) and type(node.op) in _ANGLE_BINOPS:
+        return _ANGLE_BINOPS[type(node.op)](
+            _eval_angle_node(node.left), _eval_angle_node(node.right)
+        )
+    if isinstance(node, ast.UnaryOp) and type(node.op) in _ANGLE_UNARYOPS:
+        return _ANGLE_UNARYOPS[type(node.op)](_eval_angle_node(node.operand))
+    raise ValueError(f"unsupported angle expression: {type(node).__name__}")
+
 
 def _angle(expr: str) -> float:
-    """Evaluate a simple QASM angle expression like 'pi/2', '-pi/4', '0.5'."""
+    """Evaluate a simple QASM angle expression like 'pi/2', '-pi/4', '0.5'.
+
+    Parsed with Python's own expression grammar (so precedence and float results
+    match plain arithmetic) and evaluated over a small whitelist of nodes; any
+    other construct, or a malformed/oversized expression, yields 0.0.
+    """
+    if len(expr) > MAX_ANGLE_EXPR_LEN:
+        return 0.0
     e = expr.strip().replace("pi", str(math.pi))
-    # only digits, operators, dot, spaces, parens — safe to eval numerically
+    # only digits, operators, dot, spaces, parens
     if not re.fullmatch(r"[-+*/(). 0-9eE]*", e):
         return 0.0
     try:
-        return float(eval(e, {"__builtins__": {}}, {}))  # noqa: S307 - sanitised above
+        return float(_eval_angle_node(ast.parse(e, mode="eval")))
     except Exception:
         return 0.0
 
