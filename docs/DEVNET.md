@@ -50,7 +50,8 @@ autosave_s = 2.0           # daemon autosave poll (the pulse node default)
 reconcile_s = 1            # reconcile cadence, seconds
 anti_entropy = false       # full-sync backstop
 coop = false               # cooperative verification in each fabric
-coop_epoch_s = 5           # its epoch: batches go out once per epoch
+coop_epoch_s = 5           # its epoch (wall clock): shares and batches go out once per epoch
+coop_committee = 4         # nodes whose secrets make the beacon (#440); 0: no beacon
 dial_timeout_s = 2         # connect and reply deadline of each fabric dial (#405)
 plugins = []               # modules each node imports first (see "Adding a check")
 ```

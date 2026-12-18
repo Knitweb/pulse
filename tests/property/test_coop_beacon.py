@@ -1,8 +1,9 @@
 """The commit-reveal beacon of cooperative verification (#431, docs/COOPERATIVE_VERIFICATION.md).
 
 Every committee member commits to its secret for an epoch before the epoch begins and reveals
-it ``BEACON_DELAY`` epochs later. The beacon is the hash of all secrets; a record's slot depends
-on the beacon of the epoch it arrived in, so its author cannot pick its verifiers.
+it ``BEACON_DELAY`` epochs later. The beacon is the hash of the revealed secrets (all, or at the
+deadline at least ``beacon_quorum``, #440); a record's slot depends on the beacon of the epoch
+it arrived in, so its author cannot pick its verifiers.
 """
 
 import hashlib
@@ -81,22 +82,81 @@ def test_records_wait_for_the_beacon_then_only_their_verifiers_check():
     assert sum(node.stats["record_checks"] for node in nodes) == checks   # nobody re-checked
 
 
-def test_a_withheld_secret_voids_the_beacon_and_nodes_check_themselves():
-    nodes = _nodes(4)
+def _withhold_run(n_quiet: int):
+    nodes = _nodes(4)                                          # beacon_quorum 3 of 4
     envs = _envelopes(10)
-    quiet = nodes[3].pub
+    quiet = {node.pub for node in nodes[4 - n_quiet:]}
     _tick(nodes, 0)
     _tick(nodes, 1)
     for env in envs:
         for node in nodes:
             node.receive(*env)
     for t in range(2, 8):
-        _tick(nodes, t, withhold=(quiet,) if t == 1 + BEACON_DELAY else ())
+        _tick(nodes, t, withhold=quiet if t == 1 + BEACON_DELAY else ())
     cids = [canonical.cid(env[1]) for env in envs]
     for node in nodes:
-        assert 1 not in node.beacons
         assert all(node.status(cid).state == FINAL for cid in cids)
+    return nodes, envs
+
+
+def test_one_withheld_secret_does_not_void_the_beacon():
+    """#440: at the deadline the beacon is made from the reveals in hand (3 of 4)."""
+    nodes, envs = _withhold_run(1)
+    assert len({node.beacons[1] for node in nodes}) == 1
+    checks = sum(node.stats["record_checks"] for node in nodes)
+    assert checks == len(envs) * CONFIG.replication             # only the assigned checked
+
+
+def test_too_many_withheld_secrets_void_the_beacon_and_nodes_check_themselves():
+    nodes, envs = _withhold_run(2)
+    for node in nodes:
+        assert 1 not in node.beacons
         assert node.stats["record_checks"] == len(envs)          # safe: as without coop
+
+
+def test_a_split_view_of_the_reveals_never_makes_a_record_final_unchecked():
+    """A member that reveals to some nodes only splits the beacon. Each node then counts only
+    the batches of the verifiers it assigns itself, and a record without a quorum of those is
+    checked by the node at the end of its window: never final unchecked, never lost."""
+    nodes = _nodes(4)
+    envs = _envelopes(12)
+    bad_pub, bad_record, _ = _envelopes(1, "bad")[0]
+    bad = (bad_pub, bad_record, crypto.sign(_key(5), canonical.encode(bad_record)))
+    split = nodes[3]
+    for t in range(0, 8):
+        for node in nodes:
+            node.epoch = t
+        for sender in nodes:
+            att = sender.share()
+            for node in nodes:
+                if sender is split and t == 1 + BEACON_DELAY and node in nodes[2:3]:
+                    continue                                   # node 2 misses the reveal
+                node.add_share(att)
+        for node in nodes:
+            node.finalise(max(0, t - 2))
+        if t == 1:
+            for env in envs + [bad]:
+                for node in nodes:
+                    node.receive(*env)
+        batches = [att for node in nodes for att in node.flush()]
+        for att in batches:
+            for node in nodes:
+                node.add_attestation(att)
+    assert nodes[0].beacons[1] == nodes[1].beacons[1] == nodes[3].beacons[1]
+    assert nodes[2].beacons[1] != nodes[0].beacons[1]          # 3 of 4 at the deadline
+    cids = [canonical.cid(env[1]) for env in envs]
+    for node in nodes:
+        assert all(node.status(cid).state == FINAL for cid in cids)
+        assert node.status(canonical.cid(bad_record)).state == coop.REJECTED
+
+
+def test_beacon_quorum_bounds():
+    privs = [_key(i) for i in range(3)]
+    pubs = [crypto.public_from_private(p) for p in privs]
+    assert CoopVerifier(privs[0], pubs, committee=pubs).beacon_quorum == 2
+    assert CoopVerifier(privs[0], pubs, committee=pubs[:1]).beacon_quorum == 1
+    with pytest.raises(CoopError, match="beacon_quorum"):
+        CoopVerifier(privs[0], pubs, committee=pubs, beacon_quorum=4)
 
 
 def test_a_record_arriving_after_its_beacon_is_checked_here():

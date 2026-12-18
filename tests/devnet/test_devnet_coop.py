@@ -17,6 +17,7 @@ import time
 
 import pytest
 
+from knitweb.fabric.coop import BEACON_DELAY
 from tools.devnet import Devnet, DevnetConfig
 
 pytestmark = [
@@ -32,6 +33,9 @@ RECORDS = int(os.environ.get("PULSE_DEVNET_COOP_RECORDS", "50"))
 def _run(base, coop: bool) -> dict:
     config = DevnetConfig(nodes=NODES, relays=0, autosave_s=0.5, coop=coop)
     with Devnet(config, base) as d:
+        # Both runs wait as long before the first record: with the beacon, the committee's
+        # first commits must be out (a record of an epoch without commits is checked by all).
+        time.sleep(2 * config.coop_epoch_s)
         start = time.monotonic()
         for i in range(RECORDS):
             for name in d.names:
@@ -42,9 +46,10 @@ def _run(base, coop: bool) -> dict:
                      timeout=60 + total // 5, what="every record on every node")
         d.settle(timeout=60)
         seconds = time.monotonic() - start
-        # Both runs idle as long (two coop epochs): the forged record waits until its window
-        # closes and is dropped, and the idle reconcile rounds cost the same in both runs.
-        time.sleep(2 * config.coop_epoch_s + 1)
+        # Both runs idle as long: the forged record waits for the beacon of its epoch
+        # (BEACON_DELAY epochs) and two epochs more until its window closes and it is dropped,
+        # and the idle reconcile rounds cost the same in both runs.
+        time.sleep((BEACON_DELAY + 2) * config.coop_epoch_s + 1)
         if coop:
             d.wait_until(lambda: not any(s["fabric"]["parked"] for s in d.snapshot().values()),
                          timeout=60, what="no parked records")
@@ -64,6 +69,7 @@ def test_coop_cuts_ecdsa_checks_per_node(tmp_path):
         stats = b["coop"]
         record_off = a["fabric"]["metrics"].get("record_sig_checks", 0)
         record_on = (stats.get("record_checks", 0) + stats.get("batch_checks", 0)
+                     + stats.get("share_checks", 0)
                      + 2 * stats.get("evidence_checks", 0)
                      + b["fabric"]["metrics"].get("record_sig_checks", 0))
         rows.append((name, a["ecdsa"], b["ecdsa"], record_off, record_on))

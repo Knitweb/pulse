@@ -88,7 +88,7 @@ from ..p2p.wire import (
     multiproof_to_record,
     vote_slashing_from_record,
 )
-from .coop import RECEIVED, REJECTED, CoopError, envelope_id as coop_envelope_id
+from .coop import BEACON_KIND, RECEIVED, REJECTED, CoopError, envelope_id as coop_envelope_id
 from .equivocation import FALSE_ATTESTATION, EquivocationReport
 from .feed import FeedHead, _head_signable
 from .feed_multiproof import _leaf, _levels, prove_range, verify_range_multiproof
@@ -361,6 +361,10 @@ class FabricNode(BaseNode):
         self._parked: dict[str, tuple[str, dict, bool]] = {}
         self._max_parked = self._max_gossiped
         self._coop_task: "asyncio.Task | None" = None
+        # With a beacon committee (#440) the epoch is the wall clock over ``coop_epoch_s``, so
+        # every node stamps a record with the same epoch and computes the same beacon.
+        self.coop_epoch_s = 5
+        self._coop_clock: Callable[[], float] = time.time
         # One gossipsub mesh for the single web topic (#67 activated on top of the
         # #75 inv->getdata propagation). It is purely a TARGET SELECTOR: it decides
         # WHICH peers a weave eager-pushes to (the bounded <=D mesh) and WHICH get
@@ -1434,6 +1438,7 @@ class FabricNode(BaseNode):
         """True if the record may be woven now. A record this node found bad raises like a
         forged signature; one that is not ``sampled`` yet (or an edge whose endpoints are not
         woven yet) is parked."""
+        self._coop_sync_epoch()
         try:
             status = self.coop.receive(author, record, sig)
         except CoopError as exc:
@@ -1492,10 +1497,16 @@ class FabricNode(BaseNode):
         """
         coop = self.coop
         if coop.gadget is None:
-            coop.epoch += 1
+            if coop.committee is None:
+                coop.epoch += 1
+            else:
+                self._coop_sync_epoch()
             coop.finalise(coop.epoch - 1)
+        # The beacon share goes first: its commit must arrive before the next epoch (#440).
+        share = coop.share()
+        atts = ([share] if share is not None else []) + coop.flush()
         msgs = [{"kind": "attestation", "attestation": attestation_to_record(att)}
-                for att in coop.flush()]
+                for att in atts]
         msgs += [{"kind": "slashing-evidence", "evidence": ev.to_record()} for ev in coop.outbox]
         coop.outbox.clear()
         peers = list(self.peerbook.all().values())
@@ -1510,10 +1521,17 @@ class FabricNode(BaseNode):
             await asyncio.gather(*(send(peer, msg) for peer in peers for msg in msgs))
         return self.admit_sampled()
 
+    def _coop_sync_epoch(self) -> None:
+        """With a beacon committee and no gadget, move the epoch up to the wall-clock epoch."""
+        coop = self.coop
+        if coop.committee is not None and coop.gadget is None:
+            coop.epoch = max(coop.epoch, int(self._coop_clock()) // self.coop_epoch_s)
+
     def start_coop(self, *, interval: int = 1, sleep=None) -> "asyncio.Task":
         """Run :meth:`coop_tick` every ``interval`` (opt-in, like :meth:`start_reconcile`)."""
         if self.coop is None:
             raise FabricNodeError("this node has no cooperative verifier")
+        self.coop_epoch_s = interval
         if self._coop_task is None or self._coop_task.done():
             self._coop_task = asyncio.ensure_future(
                 self._gossip_run(self.coop_tick, interval, sleep or self._gossip_sleep)
@@ -1531,12 +1549,16 @@ class FabricNode(BaseNode):
             pass
 
     def _serve_coop(self, kind: str, msg: dict) -> dict:
-        """A peer's ``records-verified`` batch or ``false-attestation`` evidence."""
+        """A peer's ``records-verified`` batch, ``coop-beacon`` share or ``false-attestation``
+        evidence."""
         if self.coop is None:
             return {"kind": "error", "code": "unknown-kind", "message": str(kind)}
         try:
             if kind == "attestation":
-                status = self.coop.add_attestation(attestation_from_record(msg.get("attestation")))
+                att = attestation_from_record(msg.get("attestation"))
+                if att.record.get("kind") == BEACON_KIND:
+                    return {"kind": "attestation-ack", "status": self.coop.add_share(att)}
+                status = self.coop.add_attestation(att)
                 self.admit_sampled()
                 return {"kind": "attestation-ack", "status": status}
             evidence = vote_slashing_from_record(msg.get("evidence"))
