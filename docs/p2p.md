@@ -194,8 +194,24 @@ sync, equivocation gossip, PEX, and a two-party Knit (payment) handshake.
   it to the Braid once a quorum of trusted witnesses (`ledger/finality.py`:
   `FinalityPolicy`, default quorum `⌊2n/3⌋ + 1`) has signed `knit-debit`
   attestations. A `DebitWitness` attests at most one Knit per sender nonce and
-  only when its view of the sender's balance covers the amount. Witness
-  attestations are not yet carried by a wire message; callers pass them in.
+  only when its view of the sender's balance covers the amount.
+- **Attestations** — `send_attestation(peer, att)` pushes one signed envelope
+  `{record, author_pub, sig}` as an `attestation` message; the reply is
+  `attestation-ack` with a `status`. `_handle_attestation` keeps it only for a
+  subject the node holds pending, once per attester key, after checking it:
+  - `knit-debit` (witness): the Knit id must be in `account.pending` and the key
+    in its `FinalityPolicy`. At quorum the credit is confirmed (`"confirmed"`).
+  - `pls-work-attestation` (re-execution): the issuance CID must be escrowed in
+    the node's `treasury`. The record names the job CID, the result digest and the
+    verdict `"useful"`. The attester's owner comes from the signed `node-profile`
+    and owner `node-delegation` that ride along (`p2p/owner.py`, the same record
+    types as `web/lightnode.js`, with a secp256k1 node key); without them the
+    owner is unknown and the attestation is refused. At `attestations_required`
+    distinct foreign owners the reward is paid out (`"released"`). Browser and
+    BT nodes (Ed25519 or P-256 keys) cannot sign work attestations yet.
+
+  A repeated or re-signed attestation returns `"duplicate"` and counts once.
+  How a witness learns of a debit is unchanged (`DebitWitness`).
 
 ### FabricNode (`fabric/node.py`)
 

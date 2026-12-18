@@ -9,6 +9,7 @@ and a two-party Knit exchange over localhost.
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import dataclass
 
 from ..core import crypto
@@ -26,8 +27,10 @@ from ..fabric.feed import (
     check_prefix_conflict,
     verify_entries,
 )
+from ..fabric.attest import Attestation
 from ..fabric.feed_multiproof import prove_range, verify_range_multiproof
 from ..ledger import knitweb as kw
+from ..ledger.finality import DEBIT_KIND, count_confirmations
 from ..ledger.knit import Knit
 from ..ledger.node import AccountNode
 from .addrbook import AddrBook
@@ -40,11 +43,14 @@ from .discovery import (
     learn_peers,
     peers_from_records,
 )
+from .owner import resolve_owner
 from .policing import police_equivocation_report
 from .reputation import Offense
 from .transport import PeerAddress, Transport
 from .wire import (
     WireError,
+    attestation_from_record,
+    attestation_to_record,
     equivocation_report_from_record,
     equivocation_report_to_record,
     feed_head_from_record,
@@ -128,6 +134,7 @@ class AsyncioP2PNode(BaseNode):
         port: int = 0,
         transport: Transport | None = None,
         extra_transports: list[Transport] | None = None,
+        treasury=None,
     ) -> None:
         super().__init__(
             host=host,
@@ -136,6 +143,17 @@ class AsyncioP2PNode(BaseNode):
             extra_transports=extra_transports,
         )
         self.account = account
+        # A ``token.mint.Treasury`` whose escrowed rewards this node releases on work
+        # attestations (None: this node holds no escrow).
+        self.treasury = treasury
+        # This node's signed ``node-profile`` and its owner's ``node-delegation``
+        # (:mod:`knitweb.p2p.owner`), sent along with the attestations it pushes.
+        self.profile: dict | None = None
+        self.delegation: dict | None = None
+        # Attester PLS address -> owner DID, from verified profiles and delegations.
+        self.owner_of: dict[str, str] = {}
+        # Valid attestations per pending subject (Knit id or issuance CID), one per attester key.
+        self.attestations: dict[str, dict[str, Attestation]] = {}
         self.feeds: dict[str, Feed] = {}
         self.replicas: dict[str, FeedReplica] = {}
         self.frozen_feeds: dict[str, str] = {}
@@ -715,6 +733,111 @@ class AsyncioP2PNode(BaseNode):
         if not crypto.verify(knit.from_pub, knit.signing_bytes, knit.from_sig):
             raise ValueError("invalid sender signature")
 
+    # -- attestations -----------------------------------------------------
+
+    def learn_owner(
+        self, profile: dict, delegation: dict, *, now_ms: int | None = None
+    ) -> str | None:
+        """Record the owner DID of the node behind ``profile`` if both records verify.
+
+        Returns the owner DID, or ``None`` when the records do not verify (the owner stays
+        unknown). ``now_ms`` defaults to the current time in milliseconds.
+        """
+        if now_ms is None:
+            now_ms = time.time_ns() // 1_000_000
+        resolved = resolve_owner(profile, delegation, now_ms)
+        if resolved is None:
+            return None
+        address, owner = resolved
+        self.owner_of[address] = owner
+        return owner
+
+    async def send_attestation(self, peer: PeerAddress, att) -> str:
+        """Push a signed witness or work attestation to ``peer``; return the ack status.
+
+        The status is ``"pending"`` (kept, not enough yet), ``"duplicate"`` (this attester
+        was already counted for the subject), ``"confirmed"`` (a pending credit became
+        spendable) or ``"released"`` (an escrowed reward was paid out). When this node has a
+        ``profile`` and ``delegation``, they ride along so the receiver can resolve its owner.
+        """
+        msg = {"kind": "attestation", "attestation": attestation_to_record(att)}
+        if self.profile is not None and self.delegation is not None:
+            msg["profile"] = self.profile
+            msg["delegation"] = self.delegation
+        reply = await self._roundtrip(peer, msg)
+        if reply.get("kind") == "error":
+            raise P2PError(f"{reply.get('code')}: {reply.get('message')}")
+        if reply.get("kind") != "attestation-ack":
+            raise P2PError(f"unexpected response kind: {reply.get('kind')!r}")
+        return reply.get("status")
+
+    def _handle_attestation(self, msg: dict) -> dict:
+        """Keep a pushed attestation for a subject this node holds pending, then settle.
+
+        A ``knit-debit`` attestation counts toward the quorum that confirms a pending
+        received Knit. A ``pls-work-attestation`` counts toward releasing an escrowed
+        reward. Only verified attestations are kept, at most one per attester key and
+        subject, so a repeated or re-signed attestation never counts twice.
+        """
+        try:
+            att = attestation_from_record(msg.get("attestation"))
+        except WireError as exc:
+            return self._error("bad-attestation", str(exc))
+        kind = att.record.get("kind")
+        if kind == DEBIT_KIND:
+            return self._keep_debit_attestation(att)
+        from ..token.mint import WORK_ATTESTATION_KIND  # deferred: token.mint imports p2p
+
+        if kind == WORK_ATTESTATION_KIND:
+            return self._keep_work_attestation(att, msg)
+        return self._error("bad-attestation", f"unknown attestation kind: {kind!r}")
+
+    def _keep(self, subject: str, att: Attestation) -> str:
+        kept = self.attestations.setdefault(subject, {})
+        if att.author_pub in kept:
+            return "duplicate"
+        kept[att.author_pub] = att
+        return "pending"
+
+    def _keep_debit_attestation(self, att: Attestation) -> dict:
+        knit_id = att.record.get("knit")
+        account = self.account
+        knit = None
+        if account is not None and isinstance(knit_id, str):
+            knit = account.pending.get(knit_id)
+        if knit is None:
+            return self._error("unknown-subject", "no pending knit with this id")
+        policy = account.finality
+        if policy is None or count_confirmations(knit, [att], policy) != 1:
+            return self._error("bad-attestation", "not a trusted witness attestation for this knit")
+        status = self._keep(knit_id, att)
+        kept = self.attestations[knit_id].values()
+        if status == "pending" and count_confirmations(knit, kept, policy) >= policy.required:
+            account.confirm_received(knit_id, kept)
+            del self.attestations[knit_id]
+            status = "confirmed"
+        return {"kind": "attestation-ack", "subject": knit_id, "status": status}
+
+    def _keep_work_attestation(self, att: Attestation, msg: dict) -> dict:
+        cid = att.record.get("issuance")
+        treasury = self.treasury
+        if treasury is None or not isinstance(cid, str) or cid not in treasury.pending_rewards:
+            return self._error("unknown-subject", "no escrowed reward for this issuance")
+        profile, delegation = msg.get("profile"), msg.get("delegation")
+        if isinstance(profile, dict) and isinstance(delegation, dict):
+            self.learn_owner(profile, delegation)
+        attester = att.record.get("attester")
+        if not isinstance(attester, str) or attester not in self.owner_of:
+            return self._error("unknown-owner", "the attester's owner is not known")
+        if not att.verify(author_field="attester"):
+            return self._error("bad-attestation", "attestation is not signed by its attester")
+        status = self._keep(cid, att)
+        kept = self.attestations[cid].values()
+        if status == "pending" and treasury.release(cid, kept, self.owner_of) is not None:
+            del self.attestations[cid]
+            status = "released"
+        return {"kind": "attestation-ack", "subject": cid, "status": status}
+
     # -- transport --------------------------------------------------------
 
     def _id_signing_key(self) -> "str | None":
@@ -736,7 +859,7 @@ class AsyncioP2PNode(BaseNode):
         return await self.dialer.dial(peer, self._stamp_id_proof(msg))
 
     def _route(self, kind, msg: dict, source_id: "str | None" = None) -> dict:
-        """Asyncio routing table: feed sync, Knit handshake, equivocation, PEX.
+        """Asyncio routing table: feed sync, Knit handshake, equivocation, attestations, PEX.
 
         ``source_id`` is the carrier id of the sender (``tcp:<ip>`` / ``relay:<mailbox>``),
         threaded from :meth:`_dispatch` so PEX can key learned addresses on *who advertised
@@ -750,6 +873,8 @@ class AsyncioP2PNode(BaseNode):
             return self._handle_knit_finalize(msg)
         elif kind == "equivocation-report":
             return self._handle_equivocation_report(msg)
+        elif kind == "attestation":
+            return self._handle_attestation(msg)
         elif kind == PEER_EXCHANGE_KIND:
             return self._handle_peer_exchange(msg, source_id)
         return self._error("unknown-kind", str(kind))

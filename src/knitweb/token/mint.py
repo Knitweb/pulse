@@ -55,6 +55,7 @@ __all__ = [
 
 NATIVE = "PLS"
 WORK_ATTESTATION_KIND = "pls-work-attestation"
+USEFUL = "useful"  # the verdict of a work attestation: re-execution reproduced the result
 
 
 @dataclass(frozen=True)
@@ -155,16 +156,19 @@ def attest_useful_work(
 ) -> Attestation:
     """Re-execute ``job`` and, only if the proof verifies, sign a work attestation.
 
-    The attestation binds the attester's address to ``issuance`` (by CID) and the proof
-    digest. Raises ``ValueError`` when the work does not verify, so no attestation exists
-    for a job that did not produce useful data.
+    The attestation binds the attester's address to ``issuance`` (by CID), the job (by
+    :attr:`~knitweb.pouw.job.SynapticCompileJob.cid`), the result digest and the verdict
+    ``"useful"``. Raises ``ValueError`` when the work does not verify, so no attestation
+    exists for a job that did not produce useful data.
     """
     if issuance.job_digest != proof.digest or not verify(job, proof):
         raise ValueError("work does not verify: nothing to attest")
     record = {
         "kind": WORK_ATTESTATION_KIND,
         "issuance": issuance.cid,
+        "job": job.cid,
         "job_digest": proof.digest,
+        "verdict": USEFUL,
         "attester": crypto.address(crypto.public_from_private(attester_priv)),
     }
     return attest(record, attester_priv, author_field="attester")
@@ -175,6 +179,7 @@ class _EscrowedReward:
     issuance: Issuance
     worker: AccountNode
     consumer_address: str
+    job_cid: str
 
 
 class Treasury:
@@ -275,6 +280,7 @@ class Treasury:
                 raise ValueError("consumer balance is below escrow")
         if not verify(job, proof):
             return None
+        job_cid = job.cid  # before any state change: attestations must name this job
 
         # 3. settle escrow consumer -> worker (conservation-preserving)
         if escrow > 0:
@@ -315,7 +321,9 @@ class Treasury:
             epoch=epoch,
         )
         if amount > 0:
-            self._escrowed[issuance.cid] = _EscrowedReward(issuance, worker, consumer.address)
+            self._escrowed[issuance.cid] = _EscrowedReward(
+                issuance, worker, consumer.address, job_cid
+            )
             self.total_pending += amount
             self.total_minted += amount
             if epoch is not None:
@@ -339,8 +347,8 @@ class Treasury:
 
         ``owner_of`` maps a PLS address to its owner id (for example a personhood subject
         digest, as in ``pouw.committee.select_committee(subject_of=...)``). An attestation
-        counts when it is validly signed by its ``attester``, names this issuance and its job
-        digest, and the attester has a known owner that differs from the consumer's and the
+        counts when it is validly signed by its ``attester``, names this issuance, its job CID
+        and job digest with the verdict ``"useful"``, and the attester has a known owner that differs from the consumer's and the
         worker's owner. Attestations are counted per distinct owner; malformed ones are skipped.
         Nothing is paid out while the consumer's or the worker's owner is unknown. Returns the
         issuance when paid out, else ``None`` (it stays escrowed).
@@ -361,7 +369,9 @@ class Treasury:
                 if (
                     record.get("kind") != WORK_ATTESTATION_KIND
                     or record.get("issuance") != issuance_cid
+                    or record.get("job") != entry.job_cid
                     or record.get("job_digest") != issuance.job_digest
+                    or record.get("verdict") != USEFUL
                 ):
                     continue
                 owner = owner_of.get(record.get("attester"))
