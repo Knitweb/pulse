@@ -447,7 +447,9 @@ it live (`p2p/catchup.py`).
   2. The peer answers `checkpoint-chain` with every checkpoint from there up to its last
      justified one, and its slashing evidence. For each justified checkpoint it adds one
      quorum of the votes of a link that justifies it (`FinalityGadget.justifying_votes`: the
-     parent link first, and only as many keys as the quorum needs, not every vote). A reply
+     parent link first, and only as many keys as the requester needs, not every vote). The
+     quorum is sized for the requester's view: above its last finalised checkpoint a declared
+     set has not been handed over yet, so the old set must co-sign there. A reply
      holds at most 64 justified checkpoints; `more` says another page follows.
   3. The daemon checks the evidence from its own bytes, adds the checkpoints, and replays the
      votes through `add_vote`. That checks each signature, the witness sets (including the

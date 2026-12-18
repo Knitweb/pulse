@@ -11,6 +11,7 @@ import time
 
 import pytest
 
+from knitweb import store
 from knitweb.app import cli
 from knitweb.app.cli import NodeConfig
 from knitweb.p2p.node import BOND_MARGIN
@@ -121,15 +122,24 @@ def test_a_witness_that_missed_a_claim_fetches_the_credit_from_its_peers(tmp_pat
             hub = await web.restart("hub")
             assert hub._claims == {}
 
+            priv = store.load_node(web.paths["w4"]).priv
+            saved = store.load_debit_witness(cli._debit_witness_path(web.paths["w4"]), priv)
+            assert saved.issued(iss1.cid) is None   # it was down for the first claim
             w4 = await web.start("w4")
-            assert w4.debit_witness.issued(iss1.cid) is None
             # The consumer's next job: its settlement is the consumer's next nonce, which the
             # late witness cannot attest without the first credit, so it fetches that first.
             iss2 = web.complete(job2, proof2, ts=2)
-            status = await att.send_attestation(
-                hub.address, attest_useful_work(job2, proof2, iss2, att.account.priv))
-            assert status == "released"
+            work2 = attest_useful_work(job2, proof2, iss2, att.account.priv)
+            # The short bond may be between renewals while the worker restarts: resend, as the
+            # attester's daemon would, until the attestation carries a live bond.
+            for _ in range(200):
+                if iss2.cid not in hub.treasury.pending_rewards or \
+                        await att.send_attestation(hub.address, work2) == "released":
+                    break
+                await asyncio.sleep(0.05)
+            assert iss2.cid not in hub.treasury.pending_rewards
             await _until(lambda: w4.debit_witness.issued(iss1.cid) is not None, timeout=30)
+            assert w4._credit_asked   # it came by a fetch: nobody resends the first claim
             await _until(lambda: all(web[n].debit_witness.minted == iss1.amount + iss2.amount
                                      for n in NAMES), timeout=30)
             consumer = web.consumer.pub

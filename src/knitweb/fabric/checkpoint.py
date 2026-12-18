@@ -404,26 +404,46 @@ class FinalityGadget:
             self._update()
         return status
 
-    def justifying_votes(self, cid: str) -> list[Attestation]:
+    def justifying_votes(self, cid: str, since: Optional[str] = None) -> list[Attestation]:
         """Votes of one quorum link that justifies checkpoint ``cid`` (empty if none does).
 
         The link is from a justified source, the parent first (that link also finalises the
-        parent), and the votes are a smallest prefix (by key) that still makes a quorum of every
-        live set. A peer replaying them with :meth:`add_vote` justifies ``cid`` as well, and
-        checks every signature and the quorum itself.
+        parent). The votes are a smallest prefix (by key) that makes a quorum of every set a
+        peer whose last finalised checkpoint is ``since`` needs for that link: the set in force
+        at ``since`` and every set declared above it up to the source. That peer has not
+        finalised a hand-over yet, so the old set must co-sign it there even where this gadget
+        needs only the new one. If no prefix does, all the link's votes are returned. A peer
+        replaying them with :meth:`add_vote` justifies ``cid`` as well, and checks every
+        signature and the quorum itself.
         """
         cp = self.checkpoints.get(cid)
         parent = cp.parent if cp is not None else None
         for source in sorted(self.sources.get(cid, ()), key=lambda s: (s != parent, s)):
             if source not in self.justified:
                 continue
+            sets = self._sets_since(source, since)
             votes = self.link_votes.get((source, cid), {})
             chosen: set[str] = set()
             for key in sorted(votes):
                 chosen.add(key)
-                if self._supermajority(source, chosen):
+                if all(len(chosen & p.witnesses) >= p.required for p in sets):
                     return [votes[k] for k in sorted(chosen)]
+            if votes:
+                return [votes[k] for k in sorted(votes)]
         return []
+
+    def _sets_since(self, source: str, since: Optional[str]) -> list[FinalityPolicy]:
+        """The sets a link from ``source`` needs at a peer whose last finalised is ``since``."""
+        anchor = self.checkpoints.get(since) if since is not None else None
+        if anchor is None or not self.is_ancestor(anchor.cid, source):
+            return self._live_sets(source)
+        pending: list[FinalityPolicy] = []
+        cp = self.checkpoints[source]
+        while cp.epoch > anchor.epoch:
+            if cp.cid in self.declared:
+                pending.append(self.declared[cp.cid])
+            cp = self.checkpoints[cp.parent]
+        return [self._set_in_force(anchor.cid), *reversed(pending)]
 
     def observe_debit(
         self, attestation: Attestation, *, index: bool, reporter: str = ""

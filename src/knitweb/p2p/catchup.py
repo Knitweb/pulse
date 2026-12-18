@@ -91,7 +91,8 @@ def sync_reply(gadget: FinalityGadget, msg: dict) -> dict:
             break
         checkpoints.append(cp.to_record())
         if cp.cid in gadget.justified:
-            votes += [attestation_to_record(v) for v in gadget.justifying_votes(cp.cid)]
+            votes += [attestation_to_record(v)
+                      for v in gadget.justifying_votes(cp.cid, since=base.cid)]
             justified += 1
     evidence = [ev.to_record() for ev in list(gadget.evidence.values())[:MAX_SYNC_EVIDENCE]]
     return {"kind": CHAIN_KIND, "checkpoints": checkpoints, "votes": votes,

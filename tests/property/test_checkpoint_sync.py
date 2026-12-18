@@ -213,3 +213,37 @@ def test_malformed_replies_change_nothing(bad):
     reply = {**_ask(server, client), **bad}
     assert catchup.apply_chain(client, reply) == 0
     assert client.last_justified.epoch == 0
+
+
+def test_a_chain_across_a_witness_set_change_replays_with_the_old_set_handing_over():
+    # Five keys: the old quorum is 4, the declared set of four keeps a quorum of 3. The slashed
+    # key sorts last, so a prefix that is a quorum of the new set alone misses the old one.
+    privs = sorted((_priv(f"five{i}") for i in range(5)),
+                   key=lambda p: crypto.public_from_private(p))
+    keys = [crypto.public_from_private(p) for p in privs]
+    genesis = genesis_checkpoint(1, keys, None, 0, 100)
+    server = FinalityGadget(genesis, keys, network=1)
+    _finalise(server, 3, privs=privs)
+    g = server.genesis
+    ev = prove_vote_slashing(sign_vote(privs[4], g, g.child("a"), 1),
+                             sign_vote(privs[4], g, g.child("b"), 1), reporter="r")
+    assert server.add_evidence(ev)
+    witnesses = [CheckpointWitness(p, network=1) for p in privs[:4]]
+    for w, last in zip(witnesses, [(2, 3)] * 4):
+        w.last = last
+    for epoch in range(4, 10):
+        source = server.last_justified
+        target = server.propose(source, epoch_state(1, epoch))
+        server.add_checkpoint(target)
+        for w in witnesses:
+            server.add_vote(w.vote(source, target))
+    assert server.last_finalised.epoch == 8
+    assert any(cp.witnesses for cp in server.checkpoints.values())   # a set was declared
+    client = FinalityGadget(genesis, keys, network=1)
+    while True:
+        before = client.last_finalised.epoch
+        catchup.apply_chain(client, _ask(server, client))
+        if client.last_finalised.epoch == before:
+            break
+    assert client.last_finalised.cid == server.last_finalised.cid
+    assert client.policy().witnesses == frozenset(keys[:4])
