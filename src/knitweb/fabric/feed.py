@@ -99,7 +99,10 @@ class Feed:
 
     def __init__(self, priv: str, fork: int = 0) -> None:
         self._priv = priv
-        self.feed = crypto.public_from_private(priv)
+        # The parsed key is held here, on the object that holds ``priv``, so each head is
+        # signed without deriving the key again (and without any global key cache).
+        self._signer = crypto.Signer(priv)
+        self.feed = self._signer.public_hex
         self.fork = fork
         self._entries: list[dict] = []
         # Cache each entry's Merkle leaf so root() is O(n) merkle over precomputed
@@ -134,7 +137,7 @@ class Feed:
     def head(self) -> FeedHead:
         """Mint a signed head over the current state."""
         root = self.root()
-        sig = crypto.sign(self._priv, _head_signable(self.feed, root, self.length, self.fork))
+        sig = crypto.sign(self._signer, _head_signable(self.feed, root, self.length, self.fork))
         return FeedHead(feed=self.feed, root=root, length=self.length, fork=self.fork, sig=sig)
 
     def append(self, entry: dict) -> FeedHead:
@@ -252,7 +255,12 @@ def check_prefix_conflict(
         return False
     if not (short.verify() and longer.verify()):
         return False
-    if not verify_entries(longer, longer_entries):
+    # Same checks as ``verify_entries(longer, ...)``, but each entry is encoded and hashed
+    # once: the leaves that prove the longer root also give the prefix root.
+    if len(longer_entries) != longer.length:
         return False
-    prefix_root = _root(longer_entries[: short.length])
+    leaves = [_leaf(e) for e in longer_entries]
+    if crypto.merkle_root(leaves).hex() != longer.root:
+        return False
+    prefix_root = crypto.merkle_root(leaves[: short.length]).hex()
     return prefix_root != short.root

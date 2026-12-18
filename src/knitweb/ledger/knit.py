@@ -20,6 +20,7 @@ free-form fields beyond what the Knitweb validates.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from functools import cached_property
 
 from ..core import canonical, crypto
 
@@ -55,14 +56,19 @@ class Knit:
             "network": self.network,
         }
 
-    @property
+    # Both are derived from fields that are immutable (str / int) and fixed at construction,
+    # and are read several times per Knit (both signatures, the id as a pending and a braid
+    # key, the finality count), so each is computed once per instance. ``cached_property``
+    # writes the instance ``__dict__`` directly, which a frozen dataclass allows; ``replace``
+    # builds a new instance, so a re-signed copy never inherits a stale value.
+    @cached_property
     def signing_bytes(self) -> bytes:
         return canonical.encode(self.to_record())
 
-    @property
+    @cached_property
     def id(self) -> str:
         """Content id over the signed record (excludes signatures)."""
-        return canonical.cid(self.to_record())
+        return canonical.cid_of_encoded(self.signing_bytes)
 
 
 def build(

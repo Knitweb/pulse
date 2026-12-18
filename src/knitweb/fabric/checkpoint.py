@@ -42,6 +42,7 @@ from ..ledger.finality import FinalityPolicy
 from ..ledger.knit import MAINNET
 from .attest import Attestation
 from .equivocation import (
+    FALSE_WORK,
     VOTE_KIND,
     VoteSlashing,
     debit_slot,
@@ -199,7 +200,8 @@ class FinalityGadget:
     declared by a checkpoint always uses the default quorum. ``on_slash(evidence)`` is called once
     per offending key when evidence first verifies; it is the hook for an economic penalty, which
     this module does not apply. ``evidence`` is a :class:`~.equivocation.VoteSlashing`;
-    ``evidence.offence`` is ``"double-vote"``, ``"surround-vote"`` or ``"double-debit"``.
+    ``evidence.offence`` is ``"double-vote"``, ``"surround-vote"``, ``"double-debit"`` or
+    ``"false-work"`` (a registered attester, #412; the signature is unchanged).
     """
 
     def __init__(
@@ -210,6 +212,7 @@ class FinalityGadget:
         *,
         network: int = MAINNET,
         on_slash: Optional[Callable[[VoteSlashing], None]] = None,
+        work_check: Optional[Callable[[dict, str], bool]] = None,
     ) -> None:
         if genesis.epoch != 0:
             raise CheckpointError("genesis must be the epoch-0 checkpoint")
@@ -218,6 +221,10 @@ class FinalityGadget:
         self.genesis = genesis
         self.network = network
         self.on_slash = on_slash
+        # False-work evidence (#412): re-execution, injected from above the fabric layer
+        # (``pouw.job.job_record_contradicts``), and the attester keys it may name.
+        self.work_check = work_check
+        self.attesters: set[str] = set()
         self.initial = FinalityPolicy(frozenset(witnesses), quorum)
         self.checkpoints: dict[str, Checkpoint] = {genesis.cid: genesis}
         # Every stored vote per witness key, by record CID (kept for evidence and recounting).
@@ -413,11 +420,19 @@ class FinalityGadget:
             self._slash(evidence)
         return evidence
 
+    def register_attester(self, pub: str) -> None:
+        """Make ``pub`` a key whose false-work evidence this gadget accepts (#412)."""
+        self.attesters.add(pub)
+
     def add_evidence(self, evidence: VoteSlashing) -> bool:
-        """Accept evidence from elsewhere. True iff it verifies for a witness of this web."""
-        if not verify_vote_slashing(evidence):
+        """Accept evidence from elsewhere. True iff it verifies for a witness of this web,
+        or, for false work, for a registered attester (with a ``work_check``)."""
+        if not verify_vote_slashing(evidence, work_check=self.work_check):
             return False
-        if evidence.network != self.network or evidence.author_pub not in self.known_keys:
+        if evidence.offence == FALSE_WORK:
+            if evidence.author_pub not in self.attesters:
+                return False
+        elif evidence.network != self.network or evidence.author_pub not in self.known_keys:
             return False
         self._slash(evidence)
         return True

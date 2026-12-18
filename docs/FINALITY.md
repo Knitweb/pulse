@@ -169,6 +169,23 @@ Knits.
   `on_slash`.
 - Until the removal is finalised, the key still counts for other Knits.
 
+**False work (#412).** A fourth offence, `false-work`, is proven by one signed record and a
+re-execution, not by two signatures. `vote_a` is a `pls-work-attestation` with verdict `useful`,
+signed under author field `attester`. `vote_b` is the full job record (`SynapticCompileJob.to_record`,
+`sig` empty), whose CID the attestation names. It is an offence when that job compiles to a digest
+other than the attested `job_digest`.
+
+- Re-execution lives above the fabric, so `verify_vote_slashing(evidence, work_check=...)` and
+  `FinalityGadget(work_check=...)` take it injected (`pouw.job.job_record_contradicts`). Without
+  a `work_check`, false-work evidence does not verify.
+- An honest attester only attests work that reproduces, so it is never reported
+  (`prove_false_work` returns `None`).
+- The gadget accepts it only for a key registered with `register_attester`, not for witnesses
+  by default, and ignores `network` (a work attestation is not bound to one web). The witness
+  set is unaffected.
+- Nothing registers attesters yet. The registry and the bond it forfeits need a lock that no
+  single party can spend (#412, R2 #410).
+
 A slashed key faces two consequences:
 
 1. **Removal from the witness set.** `FinalityGadget.propose(parent, state)` builds the next
@@ -179,9 +196,9 @@ A slashed key faces two consequences:
    verifies. This is the place for a PLS penalty. The economics are escrow and release by
    independent attestation, with no cap. This module only calls the hook.
    - `evidence` is always a `VoteSlashing`.
-   - `evidence.offence` is `double-vote`, `surround-vote` or `double-debit`; a penalty (such as
-     the attester bond of #412) can switch on it.
-   - `evidence.offender` is the witness key.
+   - `evidence.offence` is `double-vote`, `surround-vote`, `double-debit` or `false-work`; a
+     penalty (such as the attester bond of #412) can switch on it.
+   - `evidence.offender` is the witness key, or the attester key for `false-work`.
 
 ## Credits
 

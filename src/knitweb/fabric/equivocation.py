@@ -33,12 +33,19 @@ an :class:`EquivocationReport`. The conditions are Ethereum's ``is_slashable_att
 The same record carries a third offence, **double debit**: two ``knit-debit`` attestations
 (:mod:`knitweb.ledger.finality`) by one witness for the same ``(from, network, from_nonce)`` that
 name different Knits. An honest ``DebitWitness`` attests at most one Knit per sender nonce.
+
+A fourth offence, **false work** (#412), is proven by one signed record and a re-execution: a
+``pls-work-attestation`` with verdict ``useful`` (author field ``attester``) whose job, given in
+full as ``vote_b["record"]`` (unsigned, ``sig`` empty) with the CID the attestation names,
+compiles to a digest other than the attested ``job_digest``. Re-execution lives above this layer,
+so :func:`verify_vote_slashing` takes it as ``work_check(job_record, job_digest)``; without one,
+false-work evidence does not verify.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional
+from typing import Callable, Optional
 
 from ..core import canonical
 from .attest import Attestation
@@ -52,7 +59,9 @@ __all__ = [
     "DOUBLE_VOTE",
     "SURROUND_VOTE",
     "DOUBLE_DEBIT",
+    "FALSE_WORK",
     "debit_slot",
+    "prove_false_work",
     "VoteSlashing",
     "vote_epochs",
     "slashable_offence",
@@ -139,7 +148,10 @@ DEBIT_KIND = "knit-debit"   # as knitweb.ledger.finality.DEBIT_KIND
 DOUBLE_VOTE = "double-vote"
 SURROUND_VOTE = "surround-vote"
 DOUBLE_DEBIT = "double-debit"
-_OFFENCES = (DOUBLE_VOTE, SURROUND_VOTE, DOUBLE_DEBIT)
+FALSE_WORK = "false-work"   # one signed work attestation that re-execution contradicts (#412)
+WORK_KIND = "pls-work-attestation"   # as knitweb.token.mint.WORK_ATTESTATION_KIND
+_OFFENCES = (DOUBLE_VOTE, SURROUND_VOTE, DOUBLE_DEBIT, FALSE_WORK)
+WorkCheck = Callable[[dict, str], bool]   # (job record, attested digest) -> contradicted
 _DEBIT_FIELDS = {"kind", "knit", "from", "network", "from_nonce", "witness"}
 
 
@@ -227,7 +239,7 @@ class VoteSlashing:
     """
 
     author_pub: str    # the offending witness key (compressed secp256k1 pubkey hex)
-    offence: str       # DOUBLE_VOTE, SURROUND_VOTE or DOUBLE_DEBIT
+    offence: str       # DOUBLE_VOTE, SURROUND_VOTE, DOUBLE_DEBIT or FALSE_WORK
     vote_a: dict       # {"record", "sig"}; vote_a/vote_b are sorted by record CID (canonical)
     vote_b: dict
     reporter: str      # who submitted the evidence
@@ -254,8 +266,9 @@ class VoteSlashing:
         return self.author_pub
 
     @property
-    def network(self) -> int:
-        return self.vote_a["record"]["network"]
+    def network(self) -> Optional[int]:
+        """The web the records belong to; ``None`` for false work (not bound to one web)."""
+        return self.vote_a["record"].get("network")
 
 
 def prove_vote_slashing(
@@ -285,12 +298,52 @@ def prove_vote_slashing(
     return VoteSlashing(vote_a.author_pub, offence, a, b, reporter)
 
 
-def verify_vote_slashing(evidence: VoteSlashing) -> bool:
+def _false_work_attestation(record, job_record) -> bool:
+    """The attestation shape a false-work offence needs, naming ``job_record`` by CID."""
+    return (isinstance(record, dict) and record.get("kind") == WORK_KIND
+            and record.get("verdict") == "useful" and isinstance(record.get("job_digest"), str)
+            and isinstance(job_record, dict) and record.get("job") == canonical.cid(job_record))
+
+
+def prove_false_work(
+    attestation: Attestation, job_record: dict, reporter: str, *, work_check: WorkCheck
+) -> Optional[VoteSlashing]:
+    """Build false-work evidence iff ``attestation`` is a signed ``useful`` work attestation for
+    ``job_record`` (by CID) and ``work_check`` shows that re-execution contradicts its digest.
+
+    An honest attester, which only attests work that reproduces, can never be reported.
+    """
+    attestation = Attestation(attestation.record, attestation.author_pub, attestation.sig)
+    record = attestation.record
+    if not _false_work_attestation(record, job_record):
+        return None
+    if not attestation.verify(author_field="attester"):
+        return None
+    if not work_check(job_record, record["job_digest"]):
+        return None
+    return VoteSlashing(attestation.author_pub, FALSE_WORK,
+                        {"record": record, "sig": attestation.sig},
+                        {"record": job_record, "sig": ""}, reporter)
+
+
+def verify_vote_slashing(evidence: VoteSlashing, *, work_check: Optional[WorkCheck] = None) -> bool:
     """True iff the evidence, on its own, proves ``evidence.offence`` by ``evidence.author_pub``.
 
     Trustless: both signatures are re-checked against the embedded key and the offence is
-    recomputed from the two records, so a forged, tampered or mislabelled record fails.
+    recomputed from the two records, so a forged, tampered or mislabelled record fails. False
+    work has one signed record; it verifies only with a ``work_check`` that re-executes the
+    embedded job.
     """
+    if getattr(evidence, "offence", None) == FALSE_WORK:
+        try:
+            att = Attestation(evidence.vote_a["record"], evidence.author_pub,
+                              evidence.vote_a["sig"])
+            job_record = evidence.vote_b["record"]
+        except (KeyError, TypeError):
+            return False
+        return (work_check is not None and _false_work_attestation(att.record, job_record)
+                and att.verify(author_field="attester")
+                and bool(work_check(job_record, att.record["job_digest"])))
     try:
         if evidence.offence not in _OFFENCES:
             return False

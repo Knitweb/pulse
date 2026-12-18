@@ -57,7 +57,9 @@ best-effort reconcile misses is still re-pulled by the periodic full sync.
 from __future__ import annotations
 
 import asyncio
+import math
 import random as _random_mod
+import time
 from typing import Callable
 from collections import deque
 
@@ -99,6 +101,12 @@ DEFAULT_DIFFUSE_MAX_MS = 10
 # independent of the total peer count.
 DEFAULT_AE_NEIGHBOURS = 8
 DEFAULT_AE_FANOUT = 3
+# #405: a peer whose dial timed out (silent: blackholed, hung, or partitioned without a
+# refusal) is skipped for at least PEER_BACKOFF_MIN_S seconds, doubling per consecutive timeout
+# up to PEER_BACKOFF_MAX_S. One answered request clears it. A refused connection fails
+# fast and costs nothing, so it is not backed off.
+PEER_BACKOFF_MIN_S = 1
+PEER_BACKOFF_MAX_S = 30
 
 __all__ = ["FabricNode", "FabricNodeError", "WEB_TOPIC"]
 
@@ -330,6 +338,13 @@ class FabricNode(BaseNode):
         # injectable for tests via ``_recon_seq``; never a wall-clock/random value,
         # so a replayed reconcile mints identical session ids.
         self._recon_seq = 0
+        # CIDs an in-flight inv-getdata is fetching: concurrent reconcile sessions
+        # (one per peer, see reconcile_tick) do not pull the same body twice.
+        self._pulling: set[str] = set()
+        # #405 silent-peer backoff: peer uri -> (consecutive timeouts, skip until).
+        # Carrier policy on a monotonic clock (injectable for tests); never hashed.
+        self._peer_backoff: dict[str, tuple[int, int]] = {}
+        self._peer_clock: Callable[[], float] = time.monotonic
         # Background reconcile loop handle (issue #60), opt-in like anti-entropy /
         # gossip; stop() cancels it.
         self._reconcile_task: "asyncio.Task | None" = None
@@ -647,15 +662,23 @@ class FabricNode(BaseNode):
         it directly. Per-peer transport faults are swallowed (an offline peer this
         cycle) so one bad peer never sinks the tick — the next tick retries and the
         anti-entropy backstop still converges that peer.
+
+        The peers are reconciled concurrently (#405), so a silent peer costs the
+        tick at most one dial deadline and never delays the others: a node that
+        restarts during a partition syncs from the peers it can reach at once.
+        :meth:`_pull_cids` keeps two sessions from fetching the same body.
         """
         targets = peers if peers is not None else list(self.peerbook.all().values())
-        fetched = 0
-        for peer in targets:
+
+        async def one(peer: PeerAddress) -> int:
             try:
-                fetched += await self.reconcile_with(peer)
+                return await self.reconcile_with(peer)
             except (OSError, FabricNodeError, WireError):
-                continue
-        return fetched
+                return 0
+
+        if len(targets) < 2:  # nothing to overlap: no task needed
+            return sum([await one(peer) for peer in targets])
+        return sum(await asyncio.gather(*(one(peer) for peer in targets)))
 
     async def reconcile_with(self, peer: PeerAddress) -> int:
         """Reconcile our CID set with ``peer`` and fetch ONLY the CIDs we lack.
@@ -719,9 +742,14 @@ class FabricNode(BaseNode):
         is rejected identically and a valid one keeps its exact CID. Returns the
         number of newly-woven records.
         """
+        cids = [c for c in cids if c not in self._pulling and c not in self._frames]
         if not cids:
             return 0
-        resp = await self._send(peer, {"kind": GETDATA, "cids": cids})
+        self._pulling.update(cids)
+        try:
+            resp = await self._send(peer, {"kind": GETDATA, "cids": cids})
+        finally:
+            self._pulling.difference_update(cids)
         kind = resp.get("kind")
         if kind == "error":
             raise FabricNodeError(f"{resp.get('code')}: {resp.get('message')}")
@@ -1087,7 +1115,28 @@ class FabricNode(BaseNode):
         # the receiver keys reputation on our proven node key, not our IP; the
         # proof rides in the stripped _relay_* envelope and never touches the
         # canonical frame bytes.
-        return await self.dialer.dial(peer, self._stamp_id_proof(msg))
+        #
+        # #405: a peer whose last dial timed out is skipped until its backoff ends,
+        # so reconcile, announce, gossip and sync all pass over a silent peer at
+        # once instead of each paying a dial deadline per call.
+        key = peer.uri()
+        now = self._peer_clock()
+        strikes, until = self._peer_backoff.get(key, (0, 0))
+        if now < until:
+            self.metrics.incr("dials_skipped")
+            raise FabricNodeError(
+                f"peer {key} timed out; backing off for {math.ceil(until - now)}s"
+            )
+        try:
+            resp = await self.dialer.dial(peer, self._stamp_id_proof(msg))
+        except TimeoutError:
+            self.metrics.incr("dial_timeouts")
+            pause = min(PEER_BACKOFF_MAX_S, PEER_BACKOFF_MIN_S << min(strikes, 16))
+            # Rounded up, so the skip lasts at least ``pause`` seconds.
+            self._peer_backoff[key] = (strikes + 1, math.ceil(self._peer_clock()) + pause)
+            raise
+        self._peer_backoff.pop(key, None)
+        return resp
 
     # -- catch-up sync ----------------------------------------------------
 

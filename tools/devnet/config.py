@@ -19,6 +19,7 @@ class DevnetConfig:
     autosave_s: float = 2.0
     reconcile_s: int = 1
     anti_entropy: bool = False
+    dial_timeout_s: int = 2
     plugins: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
@@ -29,8 +30,10 @@ class DevnetConfig:
             raise ValueError("relays must be in 0..2")
         if not 0 <= self.witness_quorum <= self.nodes:
             raise ValueError("witness_quorum must be in 0..nodes (0: supermajority)")
-        if self.attestations_required < 1 or self.reconcile_s < 1 or self.autosave_s <= 0:
-            raise ValueError("attestations_required, reconcile_s and autosave_s must be positive")
+        if (self.attestations_required < 1 or self.reconcile_s < 1 or self.autosave_s <= 0
+                or self.dial_timeout_s < 1):
+            raise ValueError("attestations_required, reconcile_s, autosave_s and "
+                             "dial_timeout_s must be positive")
 
     @property
     def names(self) -> list[str]:
