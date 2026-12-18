@@ -55,7 +55,7 @@ from .discovery import (
 from .owner import resolve_owner, resolve_person
 from .policing import police_equivocation_report
 from .reputation import Offense
-from .transport import PeerAddress, Transport
+from .transport import PeerAddress, Transport, parse_peer_uri
 from .wire import (
     WireError,
     attestation_from_record,
@@ -176,6 +176,9 @@ class AsyncioP2PNode(BaseNode):
         self.owner_of: dict[str, str] = {}
         # PLS address -> the (profile, delegation[, anchor]) it was resolved from (persistence).
         self.owner_records: dict[str, tuple] = {}
+        # Attester public key -> where to pay its fees (``pay_to`` of its attestations, #412).
+        self.fee_routes: dict[str, PeerAddress] = {}
+        self._fee_task: "asyncio.Task | None" = None
         # Valid attestations per pending subject (Knit id or issuance CID), one per attester key.
         self.attestations: dict[str, dict[str, Attestation]] = {}
         self.feeds: dict[str, Feed] = {}
@@ -826,6 +829,8 @@ class AsyncioP2PNode(BaseNode):
             msg["delegation"] = self.delegation
             if self.anchor is not None:
                 msg["anchor"] = self.anchor
+        if self.port:  # where a releasing treasury pays this node's attester fee
+            msg["pay_to"] = self.address.uri()
         reply = await self._roundtrip(peer, msg)
         if reply.get("kind") == "error":
             raise P2PError(f"{reply.get('code')}: {reply.get('message')}")
@@ -903,6 +908,12 @@ class AsyncioP2PNode(BaseNode):
             return self._error("unknown-owner", "the attester's owner is not known")
         if not att.verify(author_field="attester"):
             return self._error("bad-attestation", "attestation is not signed by its attester")
+        pay_to = msg.get("pay_to")
+        if isinstance(pay_to, str):
+            try:
+                self.fee_routes[att.author_pub] = parse_peer_uri(pay_to)
+            except ValueError:
+                pass
         status = self._keep(cid, att)
         kept = self.attestations[cid].values()
         if status == "pending" and treasury.release(cid, kept, self.owner_of) is not None:
@@ -912,7 +923,35 @@ class AsyncioP2PNode(BaseNode):
                 self.save_state()
             except (OSError, ValueError) as exc:
                 return self._error("persist-failed", str(exc))
+            if treasury.fees_owed and (self._fee_task is None or self._fee_task.done()):
+                self._fee_task = asyncio.get_running_loop().create_task(self.pay_attester_fees())
         return {"kind": "attestation-ack", "subject": cid, "status": status}
+
+    async def pay_attester_fees(self, timestamp: int | None = None) -> int:
+        """Send each owed attester fee (``treasury.fees_owed``) as a PLS Knit; return PLS-wei paid.
+
+        A fee goes to the attester's key through the ``pay_to`` address of its attestation.
+        Fees without a known address, or whose transfer fails, stay owed for a later call.
+        The attester's node credits the fee as pending, like any received Knit, until its
+        witnesses confirm this wallet's debit (docs/PLS_ECONOMICS.md, G6).
+        """
+        from ..token.mint import NATIVE  # deferred: token.mint imports p2p
+
+        treasury, paid = self.treasury, 0
+        if treasury is None:
+            return 0
+        ts = int(time.time()) if timestamp is None else timestamp
+        for pub in sorted(treasury.fees_owed):
+            route = self.fee_routes.get(pub)
+            if route is None:
+                continue
+            amount = treasury.fees_owed.pop(pub)  # taken before the await: no double payment
+            try:
+                await self.send_knit(route, pub, NATIVE, amount, ts)
+                paid += amount
+            except (P2PError, OSError, asyncio.TimeoutError):
+                treasury.fees_owed[pub] = treasury.fees_owed.get(pub, 0) + amount
+        return paid
 
     # -- checkpoints and finality -----------------------------------------
 

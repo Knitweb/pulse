@@ -383,6 +383,12 @@ def _env_int(environ, name: str) -> int | None:
 # below the compute cost of producing one byte (docs/PLS_ECONOMICS.md, R1).
 DEFAULT_MINT_UNIT_PRICE = 1
 
+# Share of a released reward, in basis points, that ``pulse node`` owes the k counted attesters
+# (#412). In tools/pls_sim.py a 10% fee releases all honest rewards without altruism when
+# attesters re-execute 5% of a job; a full recompilation (``attest_useful_work`` today) costs
+# more than the whole mint, so this fee rewards attesters but does not yet cover them.
+DEFAULT_ATTESTER_FEE_BPS = 1_000
+
 
 @dataclass(frozen=True)
 class NodeConfig:
@@ -403,6 +409,10 @@ class NodeConfig:
     * ``delegation`` (``--delegation``, ``PULSE_DELEGATION``): path to an owner-signed
       ``node-delegation`` (JSON) for the wallet's key. The daemon then signs its node
       profile, so its work attestations carry its owner.
+    * ``attester_fee_bps`` (``--attester-fee-bps``, ``PULSE_ATTESTER_FEE_BPS``; default
+      :data:`DEFAULT_ATTESTER_FEE_BPS`): share of each released reward owed to the k counted
+      attesters, one equal fee each. The daemon pays them as PLS Knits to the ``pay_to``
+      address their attestations carry (``AsyncioP2PNode.pay_attester_fees``). ``0`` pays none.
     * ``attester_committee`` (``--attester-committee``, ``PULSE_ATTESTER_COMMITTEE``; default
       off): m owners drawn per escrowed reward (``Treasury(committee_size=m)``). Only their
       attestations count, so the worker no longer picks its attesters. m must be at least
@@ -445,6 +455,7 @@ class NodeConfig:
     attestations_required: int = 1
     mint_unit_price: int = DEFAULT_MINT_UNIT_PRICE
     delegation: str | None = None
+    attester_fee_bps: int = DEFAULT_ATTESTER_FEE_BPS
     attester_committee: int | None = None
     personhood_scope: str | None = None
     personhood_verifiers: tuple[str, ...] = ()
@@ -482,6 +493,9 @@ class NodeConfig:
         price = self.mint_unit_price
         if not isinstance(price, int) or isinstance(price, bool) or price < 0:
             raise ValueError("mint_unit_price must be an integer >= 0")
+        fee = self.attester_fee_bps
+        if not isinstance(fee, int) or isinstance(fee, bool) or not 0 <= fee <= 10_000:
+            raise ValueError("attester_fee_bps must be an integer in [0, 10000]")
         m = self.attester_committee
         if m is not None and (not isinstance(m, int) or isinstance(m, bool) or m < k):
             raise ValueError("attester_committee must be an integer >= attestations_required")
@@ -532,6 +546,7 @@ class NodeConfig:
             "attestations_required": _env_int(environ, "PULSE_ATTESTATIONS_REQUIRED"),
             "mint_unit_price": _env_int(environ, "PULSE_MINT_UNIT_PRICE"),
             "delegation": environ.get("PULSE_DELEGATION") or None,
+            "attester_fee_bps": _env_int(environ, "PULSE_ATTESTER_FEE_BPS"),
             "attester_committee": _env_int(environ, "PULSE_ATTESTER_COMMITTEE"),
             "personhood_scope": environ.get("PULSE_PERSONHOOD_SCOPE") or None,
             "personhood_verifiers": tuple(
@@ -695,6 +710,7 @@ async def run_node(
         EmissionPolicy(unit_price=config.mint_unit_price),
         attestations_required=config.attestations_required,
         committee_size=config.attester_committee,
+        attester_fee_bps=config.attester_fee_bps,
     )
     gadget = None
     if config.checkpoints:
@@ -946,6 +962,9 @@ def _build_parser() -> argparse.ArgumentParser:
                         "(default 1; env PULSE_MINT_UNIT_PRICE)")
     n.add_argument("--delegation", default=None,
                    help="owner-signed node-delegation JSON for this wallet (env PULSE_DELEGATION)")
+    n.add_argument("--attester-fee-bps", type=int, default=None,
+                   help="basis points of a released reward owed to the attesters "
+                        "(default 1000; env PULSE_ATTESTER_FEE_BPS)")
     n.add_argument("--attester-committee", type=int, default=None,
                    help="owners drawn per escrowed reward; only they can release it "
                         "(default off; env PULSE_ATTESTER_COMMITTEE)")
@@ -1066,6 +1085,7 @@ def main(argv: list[str] | None = None) -> int:
                 attestations_required=args.attestations_required,
                 mint_unit_price=args.mint_unit_price,
                 delegation=args.delegation,
+                attester_fee_bps=args.attester_fee_bps,
                 attester_committee=args.attester_committee,
                 personhood_scope=args.personhood_scope,
                 personhood_verifiers=(tuple(args.personhood_verifier)
