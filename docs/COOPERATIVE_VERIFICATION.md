@@ -4,8 +4,9 @@ Code: `src/knitweb/fabric/coop.py` (verifier), `src/knitweb/fabric/equivocation.
 `src/knitweb/p2p/node.py` (wire), `src/knitweb/p2p/checkpoint_duty.py` (epoch step),
 `src/knitweb/fabric/node.py` (fabric ingest), `tools/coop_bench.py` (benchmark). Tests:
 `tests/property/test_coop_verification.py`, `tests/property/test_fabric_coop_ingest.py`,
-`tests/interop/test_p2p_coop.py`, `tests/interop/test_fabric_coop.py`,
-`tests/devnet/test_devnet_coop.py`. Issues #423 and #430, part of #400.
+`tests/property/test_coop_beacon.py`, `tests/interop/test_p2p_coop.py`,
+`tests/interop/test_fabric_coop.py`, `tests/devnet/test_devnet_coop.py`. Issues #423, #430 and
+#431, part of #400.
 
 Today every node fully checks every record: `FabricNode._ingest_signed` verifies one ECDSA
 signature per record, about 0.2 ms. With cooperative verification each node checks only its
@@ -122,8 +123,40 @@ In practice detection is correlated:
 - So a byzantine group that lies more than once is caught almost surely. The benchmark below
   shows this.
 
-A randomness beacon that the author cannot predict when signing would remove grinding. It is not
-in this version: the epoch checkpoints of #419 are predictable.
+### The beacon (#431)
+
+With a `committee` (in `pulse node`: the witness keys), a record's slot also depends on a beacon
+that nobody knows when the record is made. It works like this:
+
+    slot = sha256("knitweb-coop-slot:v2|" ‖ beacon[e] ‖ "|" ‖ cid) mod 4096
+
+Here `e` is the epoch in which this node first saw the record.
+
+- **Not the checkpoint CID.** Checkpoints are deterministic (an epoch marker, the parent, the
+  witness set), so anyone can compute a future checkpoint CID in advance. They cannot serve as the
+  beacon.
+- **Commit-reveal.** At epoch `t` every member signs one `coop-beacon` share (`share()`). It holds
+  a commit `H(secret[t+1])` and the reveal of `secret[t−2]`.
+  - A secret is `HMAC(key, epoch)`, so a restarted member still reveals what it committed to.
+  - A commit counts only if it arrives before its epoch begins at the receiver, and a reveal
+    only if it matches the commit.
+- **Every member is needed.** `beacon[e] = H(e, every member's secret)` exists only once all
+  members revealed. A member that withholds its secret cannot pick between beacons: it only
+  voids the beacon of that epoch, and then every node checks those records itself at
+  finalisation. That is safe, and the only cost is the savings.
+- **Waiting.** Until the beacon exists, a record stays `received` (spot checks still run). Then
+  its verifiers check it and attest in the next batch: the record is `sampled` about
+  `BEACON_DELAY + 1 = 3` epochs after it arrived. The finalisation self-check waits that long
+  too, or every node would check everything.
+- **Late records.** A record that arrives after the beacon of its epoch exists (a node whose
+  clock lags) is checked by the node itself: its author could have known the beacon.
+- **Ties.** Two nodes that saw a record in different epochs use different beacons, so they may
+  not count each other's attestations. Near epoch boundaries this costs a self-check at
+  finalisation and is never unsafe.
+
+With the beacon, a grinding author can grind only against the CID-only slot, which no longer
+decides anything, so its bad records land at random. Detection under grinding is then the
+random-placement figure above (see Measured).
 
 ## Using a record before it is final
 
@@ -223,6 +256,44 @@ checks shrink as an epoch holds more records: 1.8 % at 10000 records.
 With byzantine liars, all liars that lied once are caught and their share moves to the honest
 nodes, so the honest work tends to `r/H + s`.
 
+### With the beacon
+
+`python3 tools/coop_bench.py --byzantine-bps 0,3000 --beacon both` runs every scenario twice:
+once with slots from the CID alone (`CID`), once with the beacon (`beacon`). Every node is in the
+committee. The grinding author grinds against the CID-only slot, the only one it can compute.
+
+| N | f | bad records | seed | sig checks/node: before → after | ratio | share checks | caught by own checks (predicted) | bad records final anywhere |
+|---|---|---|---|---|---|---|---|---|
+| 10 | 0 % | random | CID | 2000 → 716 | 35.8 % | 0 | 100 % (100.0 %) | 0 of 36 |
+| 10 | 0 % | random | beacon | 2000 → 725 | 36.2 % | 9 | 100 % (100.0 %) | 0 of 36 |
+| 30 | 0 % | random | CID | 2000 → 348 | 17.4 % | 0 | 100 % (100.0 %) | 0 of 36 |
+| 30 | 0 % | random | beacon | 2000 → 376 | 18.8 % | 29 | 100 % (100.0 %) | 0 of 36 |
+| 100 | 0 % | random | CID | 2000 → 289 | 14.5 % | 0 | 100 % (100.0 %) | 0 of 36 |
+| 100 | 0 % | random | beacon | 2000 → 386 | 19.3 % | 99 | 100 % (100.0 %) | 0 of 36 |
+| 10 | 30 % | random | CID | 2000 → 973 | 48.6 % | 0 | 100 % (99.4 %) | 0 of 36 |
+| 10 | 30 % | random | beacon | 2000 → 991 | 49.5 % | 9 | 97 % (99.4 %) | 0 of 36 |
+| 10 | 30 % | grinding | CID | 2000 → 966 | 48.3 % | 0 | 28 % (30.2 %) | 0 of 36 |
+| 10 | 30 % | grinding | beacon | 2000 → 988 | 49.4 % | 9 | 100 % (99.4 %) | 0 of 36 |
+| 30 | 30 % | random | CID | 2000 → 494 | 24.7 % | 0 | 100 % (99.3 %) | 0 of 36 |
+| 30 | 30 % | random | beacon | 2000 → 533 | 26.7 % | 29 | 100 % (99.3 %) | 0 of 36 |
+| 30 | 30 % | grinding | CID | 2000 → 512 | 25.6 % | 0 | 69 % (65.9 %) | 0 of 36 |
+| 30 | 30 % | grinding | beacon | 2000 → 530 | 26.5 % | 29 | 100 % (99.3 %) | 0 of 36 |
+| 100 | 30 % | random | CID | 2000 → 439 | 22.0 % | 0 | 100 % (99.9 %) | 0 of 36 |
+| 100 | 30 % | random | beacon | 2000 → 543 | 27.1 % | 99 | 100 % (99.9 %) | 0 of 36 |
+| 100 | 30 % | grinding | CID | 2000 → 519 | 25.9 % | 0 | 100 % (97.2 %) | 0 of 36 |
+| 100 | 30 % | grinding | beacon | 2000 → 505 | 25.2 % | 99 | 100 % (99.9 %) | 0 of 36 |
+
+- **Detection under grinding.** At `f = 30 %`, records caught by own checks rise from 28 / 69 /
+  100 % to 100 / 100 / 100 % (`N = 10 / 30 / 100`), the random-placement rate. In both settings
+  no bad record became final.
+- **Cost.** Each epoch, every node checks `N − 1` beacon shares: 9 / 29 / 99 signatures, or
+  0.5 / 1.5 / 5 % of a 2000-record epoch. Batch and record checks are unchanged. A large web can
+  keep the committee smaller than the verifier set. The beacon stays safe as long as one member
+  is honest.
+- **Latency.** A record is `sampled` two epochs later than without the beacon: it waits
+  `BEACON_DELAY = 2` epochs for the beacon, then one batch round, as before
+  (`tests/interop/test_p2p_coop.py`).
+
 ## In a running fabric
 
 `FabricNode(coop=CoopVerifier(...))` routes ingest through the verifier (#430):
@@ -275,6 +346,12 @@ verifies (about 1240 of the 1693). That is the next target.
   `finalise()` scans every record each epoch.
 - **Live set.** The assignment needs a common view of the live set. A node whose view differs
   counts fewer attestations (slower, never less safe).
-- **Grinding.** A randomness beacon would remove it (see Risk).
+- **Beacon liveness.** One committee member that does not reveal voids every beacon: safe, but
+  each node then checks everything, as without cooperative verification. The next step is to
+  drop a member that committed and did not reveal, at the next finalised checkpoint.
+- **Beacon committee.** The committee is fixed by configuration. A member slashed for a false
+  attestation still holds its share of the beacon.
+- **Grinding without a committee.** `CoopVerifier(committee=None)` (the default, and the fabric
+  of #430 until #440) still assigns from the CID alone, which can be ground (see Risk).
 - **Signed rejections.** A signed "rejected" batch would spare the other nodes the check of a bad
   record that nobody attests. A false rejection is provable from the valid envelope.

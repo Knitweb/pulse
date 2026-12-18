@@ -147,15 +147,17 @@ class CheckpointDuty:
         return vote
 
     async def share_verification(self, now_ms: int) -> None:
-        """With a cooperative verifier (``p2p.coop``): stamp the epoch on arriving records, close
-        the window of records below the latest finalised checkpoint, and send each peer the
-        batch attestation of the records this daemon checked in the last epoch."""
+        """With a cooperative verifier (``p2p.coop``): stamp the epoch on arriving records, send
+        this epoch's beacon share first (its commit must arrive before the next epoch), close the
+        window of records below the latest finalised checkpoint, and send each peer the batch
+        attestation of the records this daemon checked in the last epoch."""
         coop = getattr(self.p2p, "coop", None)
         if coop is None:
             return
         coop.epoch = self.epoch_at(now_ms)
+        share = coop.share()
         coop.finalise(self.p2p.gadget.last_finalised.epoch)
-        for att in coop.flush():
+        for att in ([share] if share is not None else []) + coop.flush():
             for peer in list(self.p2p.checkpoint_peers):
                 await self._send(self.p2p.send_attestation(peer, att))
 

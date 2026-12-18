@@ -23,7 +23,7 @@ from ..fabric.checkpoint import (
     CheckpointWitness,
     FinalityGadget,
 )
-from ..fabric.coop import RECORDS_VERIFIED_KIND, CoopError, CoopVerifier
+from ..fabric.coop import BEACON_KIND, RECORDS_VERIFIED_KIND, CoopError, CoopVerifier
 from ..fabric.equivocation import (
     FALSE_ATTESTATION,
     FALSE_WORK,
@@ -922,7 +922,7 @@ class AsyncioP2PNode(BaseNode):
             return self._keep_debit_attestation(att)
         if kind == VOTE_KIND:
             return self._keep_checkpoint_vote(att, msg)
-        if kind == RECORDS_VERIFIED_KIND:
+        if kind in (RECORDS_VERIFIED_KIND, BEACON_KIND):
             return self._keep_records_verified(att)
         from ..token.mint import WORK_ATTESTATION_KIND  # deferred: token.mint imports p2p
 
@@ -1438,11 +1438,15 @@ class AsyncioP2PNode(BaseNode):
     # -- cooperative verification -----------------------------------------
 
     def _keep_records_verified(self, att: Attestation) -> dict:
-        """Hand a peer's ``records-verified`` batch to the cooperative verifier."""
+        """Hand a peer's ``records-verified`` batch or ``coop-beacon`` share to the cooperative
+        verifier."""
         if self.coop is None:
             return self._error("unknown-subject", "this node does not verify cooperatively")
         try:
-            status = self.coop.add_attestation(att)
+            if att.record.get("kind") == BEACON_KIND:
+                status = self.coop.add_share(att)
+            else:
+                status = self.coop.add_attestation(att)
         except CoopError as exc:
             return self._error("bad-attestation", str(exc))
         return {"kind": "attestation-ack", "subject": att.record.get("witness"), "status": status}

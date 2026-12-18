@@ -17,6 +17,14 @@ checkpoint is finalised. A bad record is **detected** when no honest node holds 
 record's slot lands on byzantine verifiers only (skipped when no slot has only byzantine
 verifiers, for example when ``B < r``).
 
+``--beacon`` adds the commit-reveal beacon (#431): every node is in the committee, records
+arrive in epoch 1 and get their slots from the beacon of epoch 1, which exists only once every
+member revealed (two epochs later). A grinding author can then only grind against the CID-only
+slot, so its bad records land at random. Byzantine members reveal like the others (withholding
+would only void the beacon, and every node would check everything). The run needs four rounds of
+shares for its one epoch of records; in steady state each epoch has one round (``N − 1`` share
+checks per node), so one round is counted.
+
 Signature checks and CID recomputes are exact counts; CPU time is ``time.process_time`` and
 varies by machine. Each node runs with its own verified-signature cache (``crypto._verified``),
 as it would in its own process, so one node's check never answers another's. ``python3 tools/coop_bench.py`` prints the table; ``--json`` the raw rows.
@@ -83,12 +91,12 @@ def baseline(records) -> dict:
     return {"sig_checks": len(records), "cids": len(records), "cpu_ms": cpu * 1000}
 
 
-def _byzantine_batches(priv, pub, assign, records, config) -> list[Attestation]:
+def _byzantine_batches(priv, pub, assign, records, config, beacon=None) -> list[Attestation]:
     """A lazy liar: attest every record assigned to this key without checking it."""
     address = crypto.address(pub)
     entries = sorted(
         coop.envelope_id(canonical.cid(rec), author, sig)
-        for author, rec, sig, _ in records if pub in assign(canonical.cid(rec))
+        for author, rec, sig, _ in records if pub in assign(canonical.cid(rec), beacon)
     )
     out = []
     for i in range(0, len(entries), config.batch_max):
@@ -99,7 +107,8 @@ def _byzantine_batches(priv, pub, assign, records, config) -> list[Attestation]:
 
 
 def run(n: int, byzantine_bps: int, *, m: int = 2000, bad_bps: int = 200, mode: str = "random",
-        config: coop.CoopConfig = coop.CoopConfig(), seed: int = 1) -> dict | None:
+        config: coop.CoopConfig = coop.CoopConfig(), seed: int = 1,
+        beacon: bool = False) -> dict | None:
     """One scenario; None in grinding mode when no slot has only byzantine verifiers."""
     keys = [_key(seed, f"node{i}") for i in range(n)]
     pubs = [pub for _, pub in keys]
@@ -117,9 +126,12 @@ def run(n: int, byzantine_bps: int, *, m: int = 2000, bad_bps: int = 200, mode: 
         grind = lambda cid: coop.slot_of(cid) in target  # noqa: E731
     records = make_records(seed, m, bad_bps, grind)
 
-    honest = {i: coop.CoopVerifier(keys[i][0], pubs, config,
+    committee = pubs if beacon else None
+    honest = {i: coop.CoopVerifier(keys[i][0], pubs, config, committee=committee,
                                    seed=hashlib.sha256(f"spot|{seed}|{i}".encode()).digest())
               for i in range(n) if i not in byz}
+    members = {i: coop.CoopVerifier(keys[i][0], pubs, config, committee=committee)
+               for i in byz} if beacon else {}   # byzantine keys only share
     cpu = {i: 0.0 for i in honest}
     caches = {i: OrderedDict() for i in honest}   # one verified-signature cache per node
 
@@ -132,16 +144,33 @@ def run(n: int, byzantine_bps: int, *, m: int = 2000, bad_bps: int = 200, mode: 
             cpu[i] += time.process_time() - start
             crypto._verified = saved
 
+    def epoch(t: int) -> None:                                   # beacon shares of epoch t
+        for node in (*honest.values(), *members.values()):
+            node.epoch = t
+        shares = [node.share() for node in (*honest.values(), *members.values())]
+        for att in shares:
+            for i, node in honest.items():
+                timed(i, node.add_share, att)
+
+    if beacon:
+        epoch(0)
+        epoch(1)
     for author, record, sig, _ in records:                       # 1. records arrive
         for i, node in honest.items():
             timed(i, node.receive, author, record, sig)
+    seed_of_epoch = None
+    if beacon:                                                   # their beacon, two epochs on
+        epoch(2)
+        epoch(1 + coop.BEACON_DELAY)
+        seed_of_epoch = next(iter(honest.values())).beacons[1]
     bad_eids = [coop.envelope_id(canonical.cid(rec), a, sig)
                 for a, rec, sig, is_bad in records if is_bad]
     direct = sum(1 for eid in bad_eids
                  if any(node.records[eid].checked is False for node in honest.values()))
     batches = []
     for i in byz:
-        batches += _byzantine_batches(keys[i][0], pubs[i], assign, records, config)
+        batches += _byzantine_batches(keys[i][0], pubs[i], assign, records, config,
+                                      seed_of_epoch)
     gossiped: set[int] = set()
     rounds = 0
     while True:                                                  # 2. batches and evidence
@@ -159,7 +188,11 @@ def run(n: int, byzantine_bps: int, *, m: int = 2000, bad_bps: int = 200, mode: 
                 timed(i, node.add_evidence, ev)
         batches = []
     for i, node in honest.items():                               # 3. checkpoint finalised
-        node.finalise(1)
+        if beacon:
+            node.epoch = 2 + coop.BEACON_DELAY + 1
+            node.finalise(node.epoch)
+        else:
+            node.finalise(1)
 
     bad = [canonical.cid(rec) for _, rec, _, is_bad in records if is_bad]
     good = [canonical.cid(rec) for _, rec, _, is_bad in records if not is_bad]
@@ -167,9 +200,12 @@ def run(n: int, byzantine_bps: int, *, m: int = 2000, bad_bps: int = 200, mode: 
                  if any(node.status(cid).state == coop.FINAL for node in honest.values()))
     final_good = sum(1 for cid in good
                      if all(node.status(cid).state == coop.FINAL for node in honest.values()))
+    rounds_of_shares = 2 + coop.BEACON_DELAY if beacon else 1
     per_node = [
         {"sig_checks": node.stats["record_checks"] + node.stats["batch_checks"]
-         + 2 * node.stats["evidence_checks"], "record_checks": node.stats["record_checks"],
+         + 2 * node.stats["evidence_checks"] + node.stats["share_checks"] // rounds_of_shares,
+         "record_checks": node.stats["record_checks"],
+         "share_checks": node.stats["share_checks"] // rounds_of_shares,
          "batch_checks": node.stats["batch_checks"], "signs": node.stats["signs"],
          "cids": node.stats["cids"], "cpu_ms": cpu[i] * 1000}
         for i, node in honest.items()
@@ -177,9 +213,9 @@ def run(n: int, byzantine_bps: int, *, m: int = 2000, bad_bps: int = 200, mode: 
     before = baseline(records)
     mean = {k: sum(row[k] for row in per_node) / len(per_node) for k in per_node[0]}
     predicted = coop.undetected_risk(n, byzantine_bps, config.replication, config.spot_bps,
-                                     grinding=(mode == "grinding"))
+                                     grinding=(mode == "grinding" and not beacon))
     return {
-        "n": n, "byzantine": b, "mode": mode, "records": m, "bad": len(bad),
+        "n": n, "byzantine": b, "mode": mode, "beacon": beacon, "records": m, "bad": len(bad),
         "r": config.replication, "k": config.quorum, "s_bps": config.spot_bps,
         "before": before, "after_mean": mean,
         "after_max_sig_checks": max(row["sig_checks"] for row in per_node),
@@ -195,12 +231,13 @@ def run(n: int, byzantine_bps: int, *, m: int = 2000, bad_bps: int = 200, mode: 
 
 
 def _table(rows: list[dict]) -> str:
-    head = ("| N | byz | mode | sig checks/node before → after | ratio | target r/N+s | CPU ratio "
-            "| caught by own checks | predicted | not final (detected) | good final |")
-    lines = [head, "|" + "---|" * 11]
+    head = ("| N | byz | mode | seed | sig checks/node before → after | ratio | target r/N+s "
+            "| CPU ratio | caught by own checks | predicted | not final (detected) | good final |")
+    lines = [head, "|" + "---|" * 12]
     for row in rows:
         lines.append(
-            f"| {row['n']} | {row['byzantine']} | {row['mode']} | {row['before']['sig_checks']} → "
+            f"| {row['n']} | {row['byzantine']} | {row['mode']} | "
+            f"{'beacon' if row.get('beacon') else 'CID'} | {row['before']['sig_checks']} → "
             f"{row['after_mean']['sig_checks']:.0f} | {row['sig_ratio']:.1%} | "
             f"{row['target_ratio']:.1%} | {row['cpu_ratio']:.1%} | {row['direct']:.1%} | "
             f"{row['predicted_detection']:.2%} | {row['detected']:.1%} of {row['bad']} | "
@@ -216,15 +253,20 @@ def main(argv=None) -> int:
     ap.add_argument("--records", type=int, default=2000)
     ap.add_argument("--bad-bps", type=int, default=200)
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--beacon", choices=("off", "on", "both"), default="off",
+                    help="seed the slots with the commit-reveal beacon (#431)")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
+    beacons = {"off": (False,), "on": (True,), "both": (False, True)}[args.beacon]
     rows = []
     for f in (int(x) for x in args.byzantine_bps.split(",")):
         for n in (int(x) for x in args.nodes.split(",")):
             for mode in ("random", "grinding"):
-                row = run(n, f, m=args.records, bad_bps=args.bad_bps, mode=mode, seed=args.seed)
-                if row is not None:
-                    rows.append(row)
+                for beacon in beacons:
+                    row = run(n, f, m=args.records, bad_bps=args.bad_bps, mode=mode,
+                              seed=args.seed, beacon=beacon)
+                    if row is not None:
+                        rows.append(row)
     print(json.dumps(rows, indent=2) if args.json else _table(rows))
     return 0
 
