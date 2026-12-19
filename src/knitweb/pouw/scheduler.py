@@ -16,11 +16,34 @@ from __future__ import annotations
 import threading
 from contextlib import contextmanager
 
-__all__ = ["GpuScheduler", "SchedulerBusy"]
+__all__ = ["GpuScheduler", "SchedulerBusy", "dispatch_verification"]
 
 
 class SchedulerBusy(RuntimeError):
     """Raised when no compute slot is free and the caller asked not to block."""
+
+
+def dispatch_verification(job_class_name: str) -> str:
+    """Route a job class to the verification policy it settles under (#485).
+
+    ``GpuScheduler`` below is, and stays, a pure compute-slot semaphore — it has no
+    notion of job classes and nothing here gives it one. This free function is the
+    one small, additive seam a caller (``pouw.marketplace.Marketplace``) uses to
+    decide, right after acquiring a slot, whether a job takes the
+    :data:`~knitweb.pouw.job.VERIFICATION_UNIFORM` path (byte-reproducible
+    re-execution, e.g. ``synaptic-compile``) or the
+    :data:`~knitweb.pouw.job.VERIFICATION_SPLIT` path (deterministic re-check +
+    challenge window, e.g. ``distill``). It is a direct, pure lookup over the
+    job-class registry (``pouw.job`` / ``knitweb_knitfield``) — no new mechanism.
+
+    Raises ``KeyError`` if ``job_class_name`` is not registered.
+    """
+    # Imported lazily: this module stays "pure stdlib, no GPU/driver dependencies"
+    # at load time (its own docstring's invariant); only calling this function
+    # pulls in the job-class registry.
+    from .job import verification_policy
+
+    return verification_policy(job_class_name)
 
 
 class GpuScheduler:
