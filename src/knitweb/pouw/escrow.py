@@ -16,10 +16,11 @@ from dataclasses import dataclass
 from typing import Literal
 
 from ..ledger.node import AccountNode
-from .job import SynapticCompileJob, WorkProof, verify
+from .job import SynapticCompileJob, WorkProof, split_settles, verify
 
 __all__ = [
     "settle_on_verify",
+    "settle_on_split_verify",
     "ClaimRefund",
     "EscrowRelease",
     "EscrowState",
@@ -112,6 +113,35 @@ def settle_on_verify(
     verification (no payment occurs, so a bad spider earns nothing).
     """
     if not verify(job, proof):
+        return False
+    consumer.transfer_to(worker, "PLS", pulses, timestamp)
+    return True
+
+
+def settle_on_split_verify(
+    consumer: AccountNode,
+    worker: AccountNode,
+    pulses: int,
+    *,
+    deterministic_ok: bool,
+    window_closed: bool,
+    dispute_upheld: bool,
+    timestamp: int,
+) -> bool:
+    """Pay ``pulses`` (PLS) from ``consumer`` to ``worker`` iff ``split_settles()`` holds.
+
+    The split-verified (``distill``, IL-105) counterpart to :func:`settle_on_verify`:
+    work that is not byte-reproducible cannot be gated by re-execution (``pouw.job.verify``),
+    so it is gated by the conjunctive split policy instead — the deterministic structural
+    re-check (IL-106) AND a closed challenge window with no upheld dispute (IL-107). Like
+    :func:`settle_on_verify` this only **transfers** already-escrowed pulses (conservation-
+    preserving); it never mints. Returns True iff the payment happened.
+    """
+    if not split_settles(
+        deterministic_ok=deterministic_ok,
+        window_closed=window_closed,
+        dispute_upheld=dispute_upheld,
+    ):
         return False
     consumer.transfer_to(worker, "PLS", pulses, timestamp)
     return True
