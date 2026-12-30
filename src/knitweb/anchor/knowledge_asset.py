@@ -32,6 +32,12 @@ system record becomes a versioned, signed contribution via :func:`quantum_contri
 so an improved circuit (v2) supersedes the one it replaces (v1) in a chain anyone can
 audit — the quantum work and the knowledge-graph work are the same ledger.
 
+**Scope of the guarantee.** These checks defend against untrusted *data*: states,
+signatures and UALs that arrive from a publisher or peer. Whatever they contain, a forged
+or malformed state does not verify and is not stored, and verification never raises.
+Hostile *code* already running in the same process is out of scope here, as it is for
+the rest of the codebase.
+
 Everything on the committed path is integer/string only (canonical-CBOR determinism); no
 float ever enters an assertion. The in-process :class:`VersionedKnowledgeGraph` proves the
 full publish/resolve/verify loop today; a production backend POSTs the identical signed
@@ -226,10 +232,10 @@ def _rebuild(signed) -> "SignedKnowledgeAssetState | None":
     """
     if type(signed) is not SignedKnowledgeAssetState:
         return None
-    st = signed.state
-    if type(st) is not KnowledgeAssetState:
-        return None
     try:
+        st = signed.state               # an unset slot raises here -> not authentic
+        if type(st) is not KnowledgeAssetState:
+            return None
         fresh = KnowledgeAssetState(
             kind=st.kind, subject=st.subject, author=st.author, revision=st.revision,
             content_cid=st.content_cid, previous_assertion=st.previous_assertion,

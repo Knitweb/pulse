@@ -346,3 +346,22 @@ def test_objects_cannot_vouch_for_themselves():
         pass
     assert verify_chain(Shifty([v0])) is False
     assert verify_chain((v0,)) is True
+
+
+@pytest.mark.property
+def test_verification_never_raises_on_half_built_objects():
+    priv, author = _key()
+    g = VersionedKnowledgeGraph()
+    v0 = sign_state(priv, genesis("quantum-circuit", "name:bell", "c0", author, 1))
+
+    empty = object.__new__(SignedKnowledgeAssetState)          # no slot set at all
+    no_state = sign_state(priv, genesis("quantum-circuit", "name:x", "c", author, 1))
+    object.__delattr__(no_state, "state")
+    hollow = SignedKnowledgeAssetState(object.__new__(KnowledgeAssetState),
+                                       v0.author_pub, v0.sig)  # inner state unset
+    for bad in (empty, no_state, hollow):
+        assert bad.verify() is False
+        assert verify_chain([bad]) is False and verify_chain([v0, bad]) is False
+        with pytest.raises(ValueError):                        # refused, never a crash
+            g.publish(bad)
+    assert verify_chain([v0]) is True
