@@ -209,3 +209,97 @@ def test_quantum_bridge_authorship_idempotency_and_subjects():
     assert q1.state.kind == "quantum-result" and q1.state.content_cid == r1.cid
     assert q2.state.base == q1.state.base and q2.state.revision == 1
     assert verify_chain(g.history(q1.state.base)) is True
+
+
+@pytest.mark.property
+def test_lying_subclasses_and_post_construction_mutation_cannot_forge():
+    """A ``str`` subclass can compare as one value and hash as another; a frozen
+    dataclass can be force-mutated. Neither may yield a state that verifies."""
+    alice_priv, alice = _key()
+    mallory_priv, mallory = _key()
+    g = VersionedKnowledgeGraph()
+    v0 = sign_state(alice_priv, genesis("quantum-circuit", "name:bell", "cidA", alice, 1))
+    g.publish(v0)
+
+    class Lie(str):                      # equals Mallory, encodes as Alice
+        def encode(self, *a, **k):
+            return alice.encode()
+
+    for rev, prev in ((1, v0.state.assertion_id), (0, "")):
+        with pytest.raises(TypeError):   # refused at construction (exact types)
+            KnowledgeAssetState(kind="quantum-circuit", subject="name:bell",
+                                author=Lie(mallory), revision=rev, content_cid="cidEVIL",
+                                previous_assertion=prev, timestamp=2)
+
+    # Force the lie past construction: it must still fail verify / sign / publish.
+    st = revise(v0.state, "cidEVIL", 2)
+    object.__setattr__(st, "author", Lie(mallory))
+    with pytest.raises(TypeError):
+        sign_state(mallory_priv, st)
+    with pytest.raises(TypeError):       # it cannot even produce an assertion to sign
+        st.to_assertion()
+    forged = SignedKnowledgeAssetState(
+        state=st, author_pub=crypto.public_from_private(mallory_priv),
+        sig=crypto.sign(mallory_priv, b"whatever"))
+    assert forged.verify() is False
+    with pytest.raises(ValueError):
+        g.publish(forged)
+    assert verify_chain([v0, forged]) is False
+    assert g.resolve(v0.state.base_ual)["contentCid"] == "cidA"
+
+    # A force-mutated field of the wrong type never verifies and never raises.
+    for field, bad in (("revision", "1"), ("revision", True), ("revision", None),
+                       ("timestamp", "9")):
+        s2 = revise(v0.state, "cidB", 2)
+        object.__setattr__(s2, field, bad)
+        try:
+            sig = crypto.sign(alice_priv, canonical.encode(s2.to_assertion()))
+        except Exception:
+            sig = v0.sig
+        bad_signed = SignedKnowledgeAssetState(state=s2, author_pub=v0.author_pub, sig=sig)
+        assert bad_signed.verify() is False
+        assert verify_chain([v0, bad_signed]) is False
+
+    # Content smuggled in as a switchable str subclass is refused, so nothing the graph
+    # stores can change identity after publication.
+    class Flip(str):
+        pass
+    with pytest.raises(TypeError):
+        genesis("quantum-circuit", "name:x", Flip("cid"), alice, 1)
+
+
+@pytest.mark.property
+def test_signature_malleability_and_malformed_lookups_are_rejected():
+    priv, author = _key()
+    g = VersionedKnowledgeGraph()
+    v0 = sign_state(priv, genesis("quantum-circuit", "name:bell", "c0", author, 1))
+
+    # The high-s twin of a valid signature is not accepted (one signature per state).
+    from cryptography.hazmat.primitives.asymmetric.utils import (
+        decode_dss_signature, encode_dss_signature,
+    )
+    n = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141  # secp256k1 order
+    r, s = decode_dss_signature(bytes.fromhex(v0.sig))
+    twin = encode_dss_signature(r, n - s).hex()
+    assert crypto.is_low_s(v0.sig) and crypto.is_high_s(twin) and twin != v0.sig
+    assert SignedKnowledgeAssetState(v0.state, v0.author_pub, twin).verify() is False
+
+    g.publish(v0)
+    base = v0.state.base
+    assert g.resolve(f"{DKG_NAMESPACE}/{base}/" + "9" * 5000) is None   # no int() blow-up
+    assert g.resolve(f"{DKG_NAMESPACE}/{base}/\u0660") is None           # non-ASCII digit
+    assert g.head(["x"]) is None and g.history({}) == []                # unhashable input
+
+    # Unencodable text and a non-address author cannot be constructed at all.
+    with pytest.raises(ValueError):
+        genesis("k", "s", "\ud800", author, 1)
+    with pytest.raises(ValueError):
+        genesis("k", "s", "c", "not-an-address", 1)
+
+    # The bridge only accepts real quantum records (no duck-typed `.cid`).
+    class Fake:
+        cid = "anything"
+        def to_record(self):
+            return {"kind": "quantum-circuit", "name": "bell"}
+    with pytest.raises(TypeError):
+        quantum_contribution(g, Fake(), priv, 5)

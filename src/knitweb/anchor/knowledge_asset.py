@@ -64,12 +64,14 @@ _MAX_UINT = 2**64
 
 
 def _require_str(name: str, value: str) -> None:
-    if not isinstance(value, str):
+    # Exact type, not isinstance: a ``str`` subclass can override ``encode``/``__eq__``
+    # and so compare as one value while hashing as another.
+    if type(value) is not str:
         raise TypeError(f"{name} must be str")
 
 
 def _require_uint(name: str, value: int) -> None:
-    if not isinstance(value, int) or isinstance(value, bool):
+    if type(value) is not int:
         raise TypeError(f"{name} must be int")
     if not 0 <= value < _MAX_UINT:
         raise ValueError(f"{name} must be in [0, 2**64)")
@@ -119,17 +121,25 @@ class KnowledgeAssetState:
     timestamp: int
 
     def __post_init__(self) -> None:
+        self._validate()
+
+    def _validate(self) -> None:
+        """Check every invariant. Re-run by verifiers: ``__post_init__`` alone can be
+        bypassed (``object.__setattr__``), so nothing trusts construction-time checks."""
         _require_str("content_cid", self.content_cid)
         _require_str("previous_assertion", self.previous_assertion)
         _require_uint("revision", self.revision)
         _require_uint("timestamp", self.timestamp)
         base_id(self.kind, self.subject, self.author)  # validates the identity fields
+        if not crypto.is_valid_address(self.author):
+            raise ValueError("author must be a valid PLS address")
         if not self.content_cid:
             raise ValueError("content_cid must be non-empty")
         if self.revision == 0 and self.previous_assertion != "":
             raise ValueError("revision 0 must have no previous_assertion")
         if self.revision > 0 and not self.previous_assertion:
             raise ValueError("revision > 0 must name a previous_assertion")
+        canonical.encode(self.to_assertion())  # a state that exists is always encodable
 
     @property
     def base(self) -> str:
@@ -199,13 +209,17 @@ class SignedKnowledgeAssetState:
     sig: str           # DER signature (hex) over canonical.encode(state.to_assertion())
 
     def verify(self) -> bool:
-        """True iff the signing key *is* the asset's author and the signature checks."""
+        """True iff the state is well-formed, the signing key *is* the asset's author,
+        and the (low-s, hence non-malleable) signature checks. Never raises."""
         if type(self.state) is not KnowledgeAssetState:
             return False
-        if not isinstance(self.author_pub, str) or not isinstance(self.sig, str):
+        if type(self.author_pub) is not str or type(self.sig) is not str:
             return False
         try:
+            self.state._validate()
             if crypto.address(self.author_pub) != self.state.author:
+                return False
+            if not crypto.is_low_s(self.sig):
                 return False
             return crypto.verify(
                 self.author_pub, canonical.encode(self.state.to_assertion()), self.sig
@@ -216,6 +230,9 @@ class SignedKnowledgeAssetState:
 
 def sign_state(author_priv: str, state: KnowledgeAssetState) -> SignedKnowledgeAssetState:
     """Sign ``state`` with the author's key. Refuses to sign for a different author."""
+    if type(state) is not KnowledgeAssetState:
+        raise TypeError("sign_state requires a KnowledgeAssetState")
+    state._validate()
     pub = crypto.public_from_private(author_priv)
     if crypto.address(pub) != state.author:
         raise ValueError("signing key does not match the state's author")
@@ -305,17 +322,19 @@ class VersionedKnowledgeGraph:
 
     def head(self, base: str) -> SignedKnowledgeAssetState | None:
         """The latest signed state of the asset ``base`` (None if unknown)."""
-        chain = self._chains.get(base)
+        chain = self._chains.get(base) if type(base) is str else None
         return _copy(chain[-1]) if chain else None
 
     def history(self, base: str) -> list[SignedKnowledgeAssetState]:
         """Every signed state 0..head of the asset, in revision order (empty if unknown)."""
+        if type(base) is not str:
+            return []
         return [_copy(s) for s in self._chains.get(base, [])]
 
     def resolve_signed(self, asset_ual: str) -> SignedKnowledgeAssetState | None:
         """Resolve a version UAL to its state, or a base UAL to the head (None if unknown)."""
         prefix = f"{DKG_NAMESPACE}/"
-        if not isinstance(asset_ual, str) or not asset_ual.startswith(prefix):
+        if type(asset_ual) is not str or not asset_ual.startswith(prefix):
             return None
         parts = asset_ual[len(prefix):].split("/")
         chain = self._chains.get(parts[0])
@@ -323,7 +342,9 @@ class VersionedKnowledgeGraph:
             return None
         if len(parts) == 1:
             return _copy(chain[-1])
-        if len(parts) == 2 and parts[1].isdigit() and str(int(parts[1])) == parts[1]:
+        # ASCII digits only, canonical spelling, and short enough to be a uint64.
+        if (len(parts) == 2 and 0 < len(parts[1]) <= 20 and parts[1].isascii()
+                and parts[1].isdigit() and str(int(parts[1])) == parts[1]):
             rev = int(parts[1])
             if rev < len(chain):
                 return _copy(chain[rev])
@@ -349,7 +370,7 @@ def _default_subject(rec: dict) -> str:
     """
     kind = rec.get("kind", "")
     if kind == "quantum-circuit":
-        if rec.get("name"):
+        if type(rec.get("name")) is str and rec["name"]:
             return f"name:{rec['name']}"
         return f"cid:{rec['circuit_cid']}" if rec.get("circuit_cid") else ""
     if kind == "quantum-result":
@@ -368,10 +389,17 @@ def quantum_contribution(graph: VersionedKnowledgeGraph, record, author_priv: st
     ``QuantumSystemRecord``; ``author_priv`` signs the state, and its address is the
     asset's author. A record that names a *different* author is refused. The first
     contribution for a subject opens the asset at revision 0; a later one supersedes the
-    head. Contributing content identical to the head is idempotent (no new revision).
+    head. Contributing content identical to the *current head* is idempotent (no new
+    revision); returning to earlier content after a change is a new revision.
     Returns the signed state and its version UAL; the state's content is the record's
     own fabric CID, binding the lineage to the fabric record.
     """
+    # Lazy import: quantum imports the pouw registry; keep the anchor path light.
+    from ..quantum.records import (
+        QuantumCircuitRecord, QuantumResultRecord, QuantumSystemRecord,
+    )
+    if type(record) not in (QuantumCircuitRecord, QuantumResultRecord, QuantumSystemRecord):
+        raise TypeError("record must be a quantum circuit, result or system record")
     author = crypto.address(crypto.public_from_private(author_priv))
     rec = record.to_record()
     declared = rec.get("author", "")
