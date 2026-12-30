@@ -203,7 +203,9 @@ def canonical_signature(signature_hex: str) -> str:
     ``0 < r, s < n``; anything else raises ``ValueError``. A signature already in low-s form is
     returned unchanged. The result verifies against exactly the keys and messages the input does.
     """
-    if not isinstance(signature_hex, str) or _SIG_HEX_RE.fullmatch(signature_hex) is None:
+    # Exact ``str``: a subclass can override ``__eq__`` and so make the low-s/high-s comparison
+    # in :func:`is_low_s` / :func:`is_high_s` say whatever it likes about its own bytes.
+    if type(signature_hex) is not str or _SIG_HEX_RE.fullmatch(signature_hex) is None:
         raise ValueError("signature must be lowercase hex")
     der = bytes.fromhex(signature_hex)
     r, s = decode_dss_signature(der)          # ValueError for anything that is not DER
@@ -240,6 +242,10 @@ def signature_identity(signature_hex: str) -> str:
     try:
         return canonical_signature(signature_hex)
     except ValueError:
+        # A ``str`` subclass is reduced to its own text: as a dedup key it must not be able
+        # to hash or compare as some other signature.
+        if isinstance(signature_hex, str) and type(signature_hex) is not str:
+            return str.__str__(signature_hex)
         return signature_hex
 
 
