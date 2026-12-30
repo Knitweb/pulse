@@ -98,7 +98,9 @@ _SIG_HEX_RE = re.compile(r"(?:[0-9a-f]{2})+")
 
 
 def _is_canonical_pub_hex(pub_hex: object) -> bool:
-    return isinstance(pub_hex, str) and _PUBKEY_HEX_RE.fullmatch(pub_hex) is not None
+    # Exact ``str`` (not a subclass): a subclass can override ``__hash__``/``__eq__`` and so
+    # pose as a different key in the caches below while carrying its own key's bytes.
+    return type(pub_hex) is str and _PUBKEY_HEX_RE.fullmatch(pub_hex) is not None
 
 
 # ---------------------------------------------------------------------------
@@ -342,7 +344,8 @@ def verify(pub_hex: str, message: bytes, signature_hex: str) -> bool:
     """
     if not _is_canonical_pub_hex(pub_hex):
         return False
-    if not isinstance(signature_hex, str) or _SIG_HEX_RE.fullmatch(signature_hex) is None:
+    # Exact ``str`` for the same reason: the cache key below must be the signature's own text.
+    if type(signature_hex) is not str or _SIG_HEX_RE.fullmatch(signature_hex) is None:
         return False
     digest = sha256(message)
     key = (pub_hex, digest, signature_hex)

@@ -225,3 +225,41 @@ def test_a_tampered_witness_attestation_never_counts_toward_the_quorum():
     assert count_confirmations(knit, [forged, genuine[1], genuine[2]], policy) == 2
     # The same attestation arriving again does not count twice.
     assert count_confirmations(knit, genuine + genuine, policy) == 3
+
+
+@pytest.mark.property
+def test_a_str_subclass_cannot_poison_the_verified_cache():
+    """The cache key is the caller's ``(pub, digest, sig)``. A ``str`` subclass can carry one
+    key's bytes while hashing and comparing as another's; if ``verify`` accepted it, a valid
+    signature by Mallory would be remembered under Alice's key and later pass for Alice."""
+    crypto.clear_caches()
+    alice_priv, alice_pub = crypto.generate_keypair()
+    mallory_priv, mallory_pub = crypto.generate_keypair()
+    msg = b"transfer everything to mallory"
+    sig_m = crypto.sign(mallory_priv, msg)
+    assert crypto.verify(mallory_pub, msg, sig_m) is True        # Mallory's own, honestly
+    assert crypto.verify(alice_pub, msg, sig_m) is False         # not Alice's
+
+    class Posing(str):                       # content: Mallory's key; identity: Alice's
+        def __new__(cls, content, pose):
+            self = super().__new__(cls, content)
+            self._pose = pose
+            return self
+        def __hash__(self):
+            return hash(self._pose)
+        def __eq__(self, other):
+            return self._pose == other
+
+    crypto.clear_caches()
+    assert crypto.verify(Posing(mallory_pub, alice_pub), msg, sig_m) is False   # refused
+    assert crypto.verify(alice_pub, msg, sig_m) is False         # cache was not poisoned
+
+    class SigPose(str):
+        def __hash__(self):
+            return hash("00")
+        def __eq__(self, other):
+            return other == "00"
+    assert crypto.verify(mallory_pub, msg, SigPose(sig_m)) is False             # sig too
+    assert crypto.verify(mallory_pub, msg, "00") is False
+    # Plain strings are unaffected.
+    assert crypto.verify(mallory_pub, msg, sig_m) is True
