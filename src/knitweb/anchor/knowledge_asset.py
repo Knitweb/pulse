@@ -102,7 +102,7 @@ def base_id(kind: str, subject: str, author: str) -> str:
 # KnowledgeAssetState — one immutable revision in an asset's lineage
 # ---------------------------------------------------------------------------
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class KnowledgeAssetState:
     """One revision of a versioned Knowledge Asset.
 
@@ -200,7 +200,7 @@ def revise(previous: KnowledgeAssetState, content_cid: str,
 # Signed states — authorship that a third party can check
 # ---------------------------------------------------------------------------
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SignedKnowledgeAssetState:
     """A state plus the author's signature over its canonical assertion."""
 
@@ -211,21 +211,40 @@ class SignedKnowledgeAssetState:
     def verify(self) -> bool:
         """True iff the state is well-formed, the signing key *is* the asset's author,
         and the (low-s, hence non-malleable) signature checks. Never raises."""
-        if type(self.state) is not KnowledgeAssetState:
-            return False
-        if type(self.author_pub) is not str or type(self.sig) is not str:
-            return False
-        try:
-            self.state._validate()
-            if crypto.address(self.author_pub) != self.state.author:
-                return False
-            if not crypto.is_low_s(self.sig):
-                return False
-            return crypto.verify(
-                self.author_pub, canonical.encode(self.state.to_assertion()), self.sig
-            )
-        except Exception:
-            return False
+        return _rebuild(self) is not None
+
+
+def _rebuild(signed) -> "SignedKnowledgeAssetState | None":
+    """Return a fresh, verified copy of ``signed`` built from its bare field values —
+    or None if it is not an authentic signed state.
+
+    This is the single trust boundary. Nothing here calls a method on the caller's
+    objects: the state is reconstructed field by field (re-running every invariant),
+    and the signature is checked against the assertion of that fresh object. So an
+    object whose methods or attributes were tampered with cannot vouch for itself,
+    and what the graph stores never aliases anything a caller holds.
+    """
+    if type(signed) is not SignedKnowledgeAssetState:
+        return None
+    st = signed.state
+    if type(st) is not KnowledgeAssetState:
+        return None
+    try:
+        fresh = KnowledgeAssetState(
+            kind=st.kind, subject=st.subject, author=st.author, revision=st.revision,
+            content_cid=st.content_cid, previous_assertion=st.previous_assertion,
+            timestamp=st.timestamp,
+        )
+        pub, sig = signed.author_pub, signed.sig
+        if type(pub) is not str or type(sig) is not str:
+            return None
+        if crypto.address(pub) != fresh.author or not crypto.is_low_s(sig):
+            return None
+        if not crypto.verify(pub, canonical.encode(fresh.to_assertion()), sig):
+            return None
+        return SignedKnowledgeAssetState(state=fresh, author_pub=pub, sig=sig)
+    except Exception:
+        return None
 
 
 def sign_state(author_priv: str, state: KnowledgeAssetState) -> SignedKnowledgeAssetState:
@@ -258,11 +277,12 @@ def verify_chain(states: list[SignedKnowledgeAssetState]) -> bool:
     ``assertion_id``; timestamps never go backwards. Order of the input does not matter.
     Never raises on malformed input — returns False.
     """
-    if not isinstance(states, (list, tuple)) or not states:
+    if type(states) not in (list, tuple) or not states:
         return False
-    if any(type(s) is not SignedKnowledgeAssetState or not s.verify() for s in states):
+    rebuilt = [_rebuild(s) for s in tuple(states)]     # one snapshot, verified copies
+    if any(r is None for r in rebuilt):
         return False
-    ordered = sorted(states, key=lambda s: s.state.revision)
+    ordered = sorted(rebuilt, key=lambda r: r.state.revision)
     first = ordered[0].state
     if first.revision != 0 or first.previous_assertion != "":
         return False
@@ -299,9 +319,10 @@ class VersionedKnowledgeGraph:
         """Append a signed state to its asset's chain; return its version UAL."""
         if type(signed) is not SignedKnowledgeAssetState:
             raise TypeError("publish requires a SignedKnowledgeAssetState")
-        if not signed.verify():
+        fresh = _rebuild(signed)       # verified copy; the caller's object is not used again
+        if fresh is None:
             raise ValueError("state is not signed by the asset's author")
-        state = signed.state
+        state = fresh.state
         chain = self._chains.get(state.base)
         if chain is None:
             if state.revision != 0:
@@ -316,7 +337,7 @@ class VersionedKnowledgeGraph:
                 raise ValueError("previousAssertion must link to the current head")
             if state.timestamp < head.timestamp:
                 raise ValueError("timestamp must not precede the current head")
-        self._chains.setdefault(state.base, []).append(_copy(signed))
+        self._chains.setdefault(state.base, []).append(fresh)
         # The key is derived here from the state's own committed fields.
         return f"{DKG_NAMESPACE}/{state.base}/{state.revision}"
 

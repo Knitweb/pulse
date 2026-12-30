@@ -303,3 +303,46 @@ def test_signature_malleability_and_malformed_lookups_are_rejected():
             return {"kind": "quantum-circuit", "name": "bell"}
     with pytest.raises(TypeError):
         quantum_contribution(g, Fake(), priv, 5)
+
+
+@pytest.mark.property
+def test_objects_cannot_vouch_for_themselves():
+    """The graph and verify_chain never trust a caller object's own methods: there is
+    no instance dict to plant a fake ``verify``/``to_assertion`` in, and authenticity is
+    decided from bare field values on a rebuilt copy."""
+    alice_priv, alice = _key()
+    mallory_priv, _ = _key()
+    g = VersionedKnowledgeGraph()
+    v0 = sign_state(alice_priv, genesis("quantum-circuit", "name:bell", "cidA", alice, 1))
+    g.publish(v0)
+
+    evil = SignedKnowledgeAssetState(revise(v0.state, "cidEVIL", 2),
+                                     crypto.public_from_private(mallory_priv), "00")
+    for target, name in ((evil, "verify"), (evil.state, "to_assertion"),
+                         (evil.state, "_validate"), (evil.state, "base")):
+        with pytest.raises(AttributeError):          # slots: nothing can be shadowed
+            object.__setattr__(target, name, lambda *a: True)
+    assert not hasattr(evil, "__dict__") and not hasattr(evil.state, "__dict__")
+
+    with pytest.raises(ValueError):                  # extend Alice's asset: refused
+        g.publish(evil)
+    squat = SignedKnowledgeAssetState(genesis("k", "s", "squat", alice, 1),
+                                      crypto.public_from_private(mallory_priv), "00")
+    with pytest.raises(ValueError):                  # squat a fresh asset: refused
+        VersionedKnowledgeGraph().publish(squat)
+    assert verify_chain([v0, evil]) is False
+    assert g.head(v0.state.base).state.content_cid == "cidA"
+    assert verify_chain(g.history(v0.state.base)) is True   # what is stored verifies
+
+    # A state altered after signing is not what was signed -> refused, chain intact.
+    v1 = sign_state(alice_priv, revise(v0.state, "cidB", 2))
+    object.__setattr__(v1.state, "content_cid", "cidEVIL")
+    assert v1.verify() is False
+    with pytest.raises(ValueError):
+        g.publish(v1)
+
+    # verify_chain takes a plain list/tuple only — no iterable that changes between passes.
+    class Shifty(list):
+        pass
+    assert verify_chain(Shifty([v0])) is False
+    assert verify_chain((v0,)) is True
