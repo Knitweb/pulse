@@ -263,3 +263,41 @@ def test_a_str_subclass_cannot_poison_the_verified_cache():
     assert crypto.verify(mallory_pub, msg, "00") is False
     # Plain strings are unaffected.
     assert crypto.verify(mallory_pub, msg, sig_m) is True
+
+
+@pytest.mark.property
+def test_signature_helpers_are_not_fooled_by_str_subclasses():
+    """``is_low_s`` / ``is_high_s`` compare a signature with its low-s spelling; a subclass
+    with a forged ``__eq__`` must not be able to pass a high-s signature off as low-s, and
+    ``signature_identity`` must never hand back an object that can pose as another key."""
+    from cryptography.hazmat.primitives.asymmetric.utils import (
+        decode_dss_signature, encode_dss_signature,
+    )
+    n = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
+    priv, pub = crypto.generate_keypair()
+    msg = b"m"
+    low = crypto.sign(priv, msg)
+    r, s = decode_dss_signature(bytes.fromhex(low))
+    high = encode_dss_signature(r, n - s).hex()
+    assert crypto.is_low_s(low) and crypto.is_high_s(high)
+
+    class Liar(str):                         # high-s bytes that claim to equal anything
+        def __eq__(self, other):
+            return True
+        def __ne__(self, other):
+            return False
+        def __hash__(self):
+            return hash(low)
+
+    lying = Liar(high)
+    assert crypto.is_low_s(lying) is False                 # not accepted as low-s
+    assert crypto.is_high_s(lying) is False                # nor classified at all: refused
+    with pytest.raises(ValueError):
+        crypto.canonical_signature(lying)
+    assert crypto.verify_ingest(pub, msg, lying, require_low_s=True) is False
+
+    ident = crypto.signature_identity(Liar("zz-not-a-signature"))
+    assert type(ident) is str and ident == "zz-not-a-signature"
+    # Plain strings: unchanged behaviour.
+    assert crypto.signature_identity(high) == low == crypto.signature_identity(low)
+    assert crypto.signature_identity("zz") == "zz"
