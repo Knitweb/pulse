@@ -46,6 +46,7 @@ assertion to a DKG node and keeps the same UAL contract.
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass, replace
 
 from ..core import canonical, crypto
@@ -61,6 +62,8 @@ __all__ = [
     "verify_chain",
     "VersionedKnowledgeGraph",
     "quantum_contribution",
+    "checkpoint_contribution",
+    "verify_checkpoint_contribution",
     "DKG_NAMESPACE",
 ]
 
@@ -320,6 +323,9 @@ class VersionedKnowledgeGraph:
 
     def __init__(self) -> None:
         self._chains: dict[str, list[SignedKnowledgeAssetState]] = {}   # base -> states
+        # The head check and the append are one step: without the lock two threads could
+        # both extend the same head and leave an asset with two revisions of one number.
+        self._lock = threading.Lock()
 
     def publish(self, signed: SignedKnowledgeAssetState) -> str:
         """Append a signed state to its asset's chain; return its version UAL."""
@@ -329,34 +335,44 @@ class VersionedKnowledgeGraph:
         if fresh is None:
             raise ValueError("state is not signed by the asset's author")
         state = fresh.state
-        chain = self._chains.get(state.base)
-        if chain is None:
-            if state.revision != 0:
-                raise ValueError("first state of an asset must be revision 0")
-        else:
-            head = chain[-1].state
-            if state.revision != head.revision + 1:
-                raise ValueError(
-                    f"revision must be {head.revision + 1}, got {state.revision}"
-                )
-            if state.previous_assertion != head.assertion_id:
-                raise ValueError("previousAssertion must link to the current head")
-            if state.timestamp < head.timestamp:
-                raise ValueError("timestamp must not precede the current head")
-        self._chains.setdefault(state.base, []).append(fresh)
+        with self._lock:
+            chain = self._chains.get(state.base)
+            if chain is None:
+                if state.revision != 0:
+                    raise ValueError("first state of an asset must be revision 0")
+            else:
+                head = chain[-1].state
+                if state.revision != head.revision + 1:
+                    raise ValueError(
+                        f"revision must be {head.revision + 1}, got {state.revision}"
+                    )
+                if state.previous_assertion != head.assertion_id:
+                    raise ValueError("previousAssertion must link to the current head")
+                if state.timestamp < head.timestamp:
+                    raise ValueError("timestamp must not precede the current head")
+            self._chains.setdefault(state.base, []).append(fresh)
         # The key is derived here from the state's own committed fields.
         return f"{DKG_NAMESPACE}/{state.base}/{state.revision}"
 
+    def assets(self) -> list[str]:
+        """The ``base`` of every asset the graph holds, sorted."""
+        with self._lock:
+            return sorted(self._chains)
+
     def head(self, base: str) -> SignedKnowledgeAssetState | None:
         """The latest signed state of the asset ``base`` (None if unknown)."""
-        chain = self._chains.get(base) if type(base) is str else None
-        return _copy(chain[-1]) if chain else None
+        if type(base) is not str:
+            return None
+        with self._lock:
+            chain = self._chains.get(base)
+            return _copy(chain[-1]) if chain else None
 
     def history(self, base: str) -> list[SignedKnowledgeAssetState]:
         """Every signed state 0..head of the asset, in revision order (empty if unknown)."""
         if type(base) is not str:
             return []
-        return [_copy(s) for s in self._chains.get(base, [])]
+        with self._lock:
+            return [_copy(s) for s in self._chains.get(base, [])]
 
     def resolve_signed(self, asset_ual: str) -> SignedKnowledgeAssetState | None:
         """Resolve a version UAL to its state, or a base UAL to the head (None if unknown)."""
@@ -364,17 +380,18 @@ class VersionedKnowledgeGraph:
         if type(asset_ual) is not str or not asset_ual.startswith(prefix):
             return None
         parts = asset_ual[len(prefix):].split("/")
-        chain = self._chains.get(parts[0])
-        if not chain:
-            return None
-        if len(parts) == 1:
-            return _copy(chain[-1])
-        # ASCII digits only, canonical spelling, and short enough to be a uint64.
-        if (len(parts) == 2 and 0 < len(parts[1]) <= 20 and parts[1].isascii()
-                and parts[1].isdigit() and str(int(parts[1])) == parts[1]):
-            rev = int(parts[1])
-            if rev < len(chain):
-                return _copy(chain[rev])
+        with self._lock:
+            chain = self._chains.get(parts[0])
+            if not chain:
+                return None
+            if len(parts) == 1:
+                return _copy(chain[-1])
+            # ASCII digits only, canonical spelling, and short enough to be a uint64.
+            if (len(parts) == 2 and 0 < len(parts[1]) <= 20 and parts[1].isascii()
+                    and parts[1].isdigit() and str(int(parts[1])) == parts[1]):
+                rev = int(parts[1])
+                if rev < len(chain):
+                    return _copy(chain[rev])
         return None
 
     def resolve(self, asset_ual: str) -> dict | None:
@@ -447,3 +464,62 @@ def quantum_contribution(graph: VersionedKnowledgeGraph, record, author_priv: st
     )
     signed = sign_state(author_priv, state)
     return signed, graph.publish(signed)
+
+
+# ---------------------------------------------------------------------------
+# Checkpoint bridge — the fabric's own state as a versioned Knowledge Asset
+# ---------------------------------------------------------------------------
+
+CHECKPOINT_KIND = "fabric-checkpoint"
+
+
+def checkpoint_contribution(graph: VersionedKnowledgeGraph, checkpoint, notary_priv: str,
+                            timestamp: int, subject: str = "fabric"
+                            ) -> tuple[SignedKnowledgeAssetState, str]:
+    """Publish a fabric checkpoint as the notary's next versioned DKG contribution.
+
+    :class:`~knitweb.anchor.origintrail.OriginTrailAnchorBackend` anchors each root as an
+    unrelated, flat asset. Here successive checkpoints of one fabric are revisions of *one*
+    asset, so the graph holds the fabric's state history as a single signed lineage:
+    revision *N* supersedes *N−1*, and the base UAL always resolves to the latest
+    anchored state.
+
+    The state's content is the checkpoint's own CID, which commits its epoch, beat,
+    ``state_root`` and node/edge counts. ``subject`` names the fabric being anchored (one
+    notary can anchor several). Re-anchoring the checkpoint at the head is idempotent.
+    """
+    from ..fabric.items import FabricCheckpoint   # lazy: keep the anchor path light
+
+    if type(checkpoint) is not FabricCheckpoint:
+        raise TypeError("checkpoint must be a FabricCheckpoint")
+    author = crypto.address(crypto.public_from_private(notary_priv))
+    content_cid = checkpoint.cid
+    head = graph.head(base_id(CHECKPOINT_KIND, subject, author))
+    if head is not None and head.state.content_cid == content_cid:
+        return head, head.state.version_ual
+    state = (
+        genesis(CHECKPOINT_KIND, subject, content_cid, author, timestamp)
+        if head is None
+        else revise(head.state, content_cid, timestamp)
+    )
+    signed = sign_state(notary_priv, state)
+    return signed, graph.publish(signed)
+
+
+def verify_checkpoint_contribution(signed, checkpoint) -> bool:
+    """True iff ``signed`` is an authentic checkpoint state that commits *this* checkpoint.
+
+    The offline check an auditor runs: the state is signed by its author, is of the
+    checkpoint kind, and its content is exactly the CID of ``checkpoint`` — so it cannot
+    be re-pointed at a different root, epoch or beat. Never raises.
+    """
+    from ..fabric.items import FabricCheckpoint
+
+    fresh = _rebuild(signed)
+    if fresh is None or type(checkpoint) is not FabricCheckpoint:
+        return False
+    try:
+        return (fresh.state.kind == CHECKPOINT_KIND
+                and fresh.state.content_cid == checkpoint.cid)
+    except Exception:
+        return False
