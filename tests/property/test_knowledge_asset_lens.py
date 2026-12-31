@@ -64,6 +64,15 @@ def test_checkpoints_of_one_fabric_form_one_versioned_asset():
     assert verify_checkpoint_contribution(s1, cp2) is False          # cannot be re-pointed
     assert verify_checkpoint_contribution(s2, cp2) is True
     assert verify_checkpoint_contribution("junk", cp1) is False
+    # "Authentic" means signed by its own author; binding to a notary/fabric is explicit.
+    other_priv, other_notary = _key()
+    imposter, _ = checkpoint_contribution(VersionedKnowledgeGraph(), cp1, other_priv, 200)
+    assert verify_checkpoint_contribution(imposter, cp1) is True
+    assert verify_checkpoint_contribution(imposter, cp1, notary=notary) is False
+    assert verify_checkpoint_contribution(s1, cp1, notary=notary) is True
+    assert verify_checkpoint_contribution(s1, cp1, notary=notary, subject="fabric") is True
+    assert verify_checkpoint_contribution(s1, cp1, subject="other-fabric") is False
+    assert verify_checkpoint_contribution(s1, cp1, notary=7) is False
     assert verify_checkpoint_contribution(s1, {"not": "a checkpoint"}) is False
 
     # A second fabric anchored by the same notary is a separate asset.
@@ -101,12 +110,15 @@ def test_lens_answers_assets_history_and_verify():
     assert lens("assets author=pls1nobody")["count"] == 0
     assert lens(f"assets kind={CHECKPOINT_KIND} author={author}")["count"] == 1
 
-    # `asset`: base id and base UAL name the head; a version UAL pins its revision.
+    # `asset`: base id and base UAL name the head; a revision suffix pins that state,
+    # on a bare base id exactly as on a UAL.
     for ref in (base, v1.state.base_ual):
         got = lens(f"asset {ref}")
         assert got["state"]["revision"] == 1 and got["revisions"] == 2
         assert got["ual"] == ual2 and got["assertion_id"] == v2.state.assertion_id
     assert lens(f"asset {ual1}")["state"]["contentCid"] == v1.state.content_cid
+    assert lens(f"asset {base}/0")["ual"] == ual1
+    assert lens(f"asset {base}/1")["ual"] == ual2
 
     hist = lens(f"history {ual2}")           # any UAL of the asset names the asset
     assert hist["count"] == 2 and [s["state"]["revision"] for s in hist["states"]] == [0, 1]
@@ -127,7 +139,16 @@ def test_lens_never_raises_on_bad_queries():
     v, ual = quantum_contribution(
         g, QuantumCircuitRecord(circuit_cid="lcid:a", name="a", qubits=1), priv, 1)
     base = v.state.base
-    bad = ["", "   ", "nonsense", "asset", "asset a b", "history", "verify",
+    bu = v.state.base_ual
+    # A reference never degrades to "the head": a revision the asset lacks, extra path
+    # segments and non-canonical revisions are errors for every query head, whether the
+    # asset is named by its bare base id or by a UAL.
+    strict = [f"{head} {ref}" for head in ("asset", "history", "verify")
+              for ref in (f"{base}/7", f"{bu}/7", f"{base}/junk", f"{base}/0/0",
+                          f"{bu}/0/zz", f"{bu}/0/zz/1", f"{base}/00", f"{base}/+0",
+                          f"{base}/-1", f"{base}/", f"{bu}/", f"/{base}", f"{base}//0",
+                          f"{base}/\u0660", f"{base}/{'9' * 30}")]
+    bad = strict + ["", "   ", "nonsense", "asset", "asset a b", "history", "verify",
            "asset unknown-base", f"asset {v.state.base_ual}/7", f"asset {ual}/0",
            "assets kind", "assets kind=", "assets colour=red", "assets =x",
            f"history did:dkg:knitweb/{'9' * 5000}", "asset did:dkg:knitweb/"]
@@ -139,6 +160,11 @@ def test_lens_never_raises_on_bad_queries():
     assert "error" in query_graph(None, "assets")
     assert "error" in query_graph(object(), f"asset {base}")
     assert query_graph(g, "ASSETS")["count"] == 1          # head word is case-insensitive
+    # An existing revision is accepted by every head, on either spelling.
+    for ref in (f"{base}/0", f"{bu}/0"):
+        assert query_graph(g, f"asset {ref}")["state"]["revision"] == 0
+        assert query_graph(g, f"history {ref}")["count"] == 1
+        assert query_graph(g, f"verify {ref}")["verified"] is True
 
 
 @pytest.mark.property

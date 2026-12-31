@@ -9,8 +9,11 @@ Wire it into an app with ``App.set_lens(build_lens(graph))`` and ``/interpret`` 
     history <base | UAL>                 every state, revision 0 … head
     verify  <base | UAL>                 re-check the whole lineage, signatures included
 
-An asset is named either by its ``base`` (a content id) or by any of its UALs; a version
-UAL (``…/<revision>``) pins that one state for ``asset``.
+An asset is named by its ``base`` (a content id) or by its base UAL, optionally followed
+by ``/<revision>``. With a revision, ``asset`` returns that one state; ``history`` and
+``verify`` always cover the whole asset, and require a named revision to exist. A
+reference that is malformed, or names a revision the asset does not have, is an error —
+it never quietly falls back to the head.
 
 The lens never mutates the graph and never raises: a malformed or unknown query returns
 ``{"error": …}``. Every answer is built from fresh copies, so a caller cannot reach what
@@ -30,10 +33,25 @@ _PREFIX = f"{DKG_NAMESPACE}/"
 _FILTERS = ("kind", "author")
 
 
-def _base_of(ref: str) -> str:
-    """The asset ``base`` named by a base id, a base UAL or a version UAL."""
+def _parse_ref(ref: str) -> "tuple[str, int | None] | None":
+    """Split an asset reference into ``(base, revision)``; None if it is malformed.
+
+    Accepted spellings, and nothing else: ``<base>``, ``<base>/<revision>``, and either
+    of those behind the UAL prefix. The revision must be ASCII digits in canonical form
+    (no sign, no leading zero) and fit a uint64. Extra path segments, empty segments and
+    any other suffix are malformed — a reference never quietly degrades to "the head".
+    """
     body = ref[len(_PREFIX):] if ref.startswith(_PREFIX) else ref
-    return body.split("/", 1)[0]
+    parts = body.split("/")
+    if not parts[0] or len(parts) > 2:
+        return None
+    if len(parts) == 1:
+        return parts[0], None
+    rev = parts[1]
+    if not (0 < len(rev) <= 20 and rev.isascii() and rev.isdigit()
+            and str(int(rev)) == rev):
+        return None
+    return parts[0], int(rev)
 
 
 def _summary(graph: VersionedKnowledgeGraph, base: str) -> dict | None:
@@ -81,17 +99,19 @@ def _query(graph: VersionedKnowledgeGraph, query: str) -> dict:
     if head_word in ("asset", "history", "verify"):
         if len(args) != 1:
             return {"error": f"{head_word} takes exactly one asset reference"}
-        ref = args[0]
-        base = _base_of(ref)
-        chain = graph.history(base)
+        parsed = _parse_ref(args[0])
+        if parsed is None:
+            return {"error": "malformed asset reference"}
+        base, rev = parsed
+        chain = graph.history(base)          # one consistent snapshot of the asset
         if not chain:
             return {"error": "unknown asset"}
+        if rev is not None and rev >= len(chain):
+            return {"error": "unknown revision"}
 
         if head_word == "asset":
-            # A version UAL pins its own state; anything else names the head.
-            signed = graph.resolve_signed(ref) if ref.startswith(_PREFIX) else chain[-1]
-            if signed is None:
-                return {"error": "unknown revision"}
+            # A reference with a revision pins that state; without one it names the head.
+            signed = chain[rev] if rev is not None else chain[-1]
             return {
                 "ual": signed.state.version_ual,
                 "assertion_id": signed.state.assertion_id,

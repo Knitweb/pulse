@@ -62,6 +62,7 @@ __all__ = [
     "verify_chain",
     "VersionedKnowledgeGraph",
     "quantum_contribution",
+    "CHECKPOINT_KIND",
     "checkpoint_contribution",
     "verify_checkpoint_contribution",
     "DKG_NAMESPACE",
@@ -487,6 +488,11 @@ def checkpoint_contribution(graph: VersionedKnowledgeGraph, checkpoint, notary_p
     The state's content is the checkpoint's own CID, which commits its epoch, beat,
     ``state_root`` and node/edge counts. ``subject`` names the fabric being anchored (one
     notary can anchor several). Re-anchoring the checkpoint at the head is idempotent.
+
+    One notary key is expected to anchor from one place at a time. If two callers race
+    with the same key, the graph still keeps a single valid chain: one publish wins and
+    the other raises ``ValueError`` (it does not silently succeed), so the caller can
+    re-read the head and decide.
     """
     from ..fabric.items import FabricCheckpoint   # lazy: keep the anchor path light
 
@@ -506,12 +512,18 @@ def checkpoint_contribution(graph: VersionedKnowledgeGraph, checkpoint, notary_p
     return signed, graph.publish(signed)
 
 
-def verify_checkpoint_contribution(signed, checkpoint) -> bool:
+def verify_checkpoint_contribution(signed, checkpoint, notary: str | None = None,
+                                   subject: str | None = None) -> bool:
     """True iff ``signed`` is an authentic checkpoint state that commits *this* checkpoint.
 
-    The offline check an auditor runs: the state is signed by its author, is of the
+    The offline check an auditor runs: the state is signed by its own author, is of the
     checkpoint kind, and its content is exactly the CID of ``checkpoint`` — so it cannot
-    be re-pointed at a different root, epoch or beat. Never raises.
+    be re-pointed at a different root, epoch or beat.
+
+    Authentic means "signed by whoever the state names as author", which anyone can be.
+    To check that it was anchored by a *particular* notary, pass that notary's address as
+    ``notary``; to check which fabric it speaks for, pass ``subject``. Without them the
+    caller must compare ``signed.state.author`` / ``.subject`` itself. Never raises.
     """
     from ..fabric.items import FabricCheckpoint
 
@@ -519,7 +531,13 @@ def verify_checkpoint_contribution(signed, checkpoint) -> bool:
     if fresh is None or type(checkpoint) is not FabricCheckpoint:
         return False
     try:
-        return (fresh.state.kind == CHECKPOINT_KIND
-                and fresh.state.content_cid == checkpoint.cid)
+        st = fresh.state
+        if st.kind != CHECKPOINT_KIND or st.content_cid != checkpoint.cid:
+            return False
+        if notary is not None and (type(notary) is not str or st.author != notary):
+            return False
+        if subject is not None and (type(subject) is not str or st.subject != subject):
+            return False
+        return True
     except Exception:
         return False
