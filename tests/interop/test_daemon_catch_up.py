@@ -66,10 +66,23 @@ def test_a_restarted_witness_daemon_catches_up_and_votes_again(tmp_path):
             # It replays the chain it missed, checking each vote, then votes again.
             await _until(lambda: back.gadget.last_finalised.epoch >= f1)
             await _until(lambda: all(_voted_after(n.gadget, pubs[3], f1 + 1) for n in others))
-            first = {n.gadget.checkpoints[c].epoch: c for n in [*others, back]
-                     for c in n.gadget.finalised}
-            assert all(first[e] in n.gadget.finalised for n in [*others, back]
-                       for e in range(1, f1 + 1))
+            # Every checkpoint any of them finalised up to f1 is finalised by all four.
+            # Finalised epochs need not be contiguous: a justified checkpoint is finalised
+            # only by a quorum link to its *direct child*, so an epoch with no such link —
+            # typically the first few, before all four daemons are voting, or one whose
+            # quorum landed late — has no finalised checkpoint on any node. Agreement is checked
+            # over the epochs that were finalised, and awaited, since the votes that
+            # finalise a checkpoint on one node reach the others a moment later.
+            nodes = [*others, back]
+
+            def agreed() -> bool:
+                first = {n.gadget.checkpoints[c].epoch: c for n in nodes
+                         for c in n.gadget.finalised}
+                upto = [e for e in first if 1 <= e <= f1]
+                return bool(upto) and all(first[e] in n.gadget.finalised
+                                          for n in nodes for e in upto)
+
+            await _until(agreed)
             assert all(not d[0].gadget.evidence for d in daemons)
         finally:
             for d in daemons:
