@@ -180,8 +180,8 @@ def verify_revision(head, state, proof) -> bool:
             kind=state.kind, subject=state.subject, author=state.author,
             revision=state.revision, content_cid=state.content_cid,
             previous_assertion=state.previous_assertion, timestamp=state.timestamp)
-        # The leaf already commits to kind, subject and author, so a state of another
-        # asset could not match the root anyway; this is the cheap, explicit refusal.
+        # Load-bearing: an author can hand-sign a head for asset Y that carries asset
+        # X's root. The Merkle proof would then pass for X's states; only this refuses.
         if st.base != fresh.base:
             return False
         return merkle_log.verify_inclusion(st.revision, fresh.size, _leaf(st), path,
@@ -209,6 +209,8 @@ def verify_extension(old_head, new_head, proof) -> bool:
     path = _raw_path(proof)
     if a is None or b is None or path is None:
         return False
+    # Load-bearing, for the same reason as in verify_revision: roots can be reused
+    # across an author's assets, so "same asset" must be checked, not inferred.
     if (a.kind, a.subject, a.author_pub) != (b.kind, b.subject, b.author_pub):
         return False
     return merkle_log.verify_consistency(a.size, b.size, bytes.fromhex(a.root),

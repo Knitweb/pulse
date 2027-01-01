@@ -210,3 +210,32 @@ def test_a_rewritten_history_cannot_be_passed_off_as_growth_and_is_provable():
     assert not check_head_conflict(a, sign_head(priv, other))             # another asset
     priv2, author2 = _key()
     assert not check_head_conflict(a, sign_head(priv2, _chain(priv2, author2, 9)))
+
+
+def test_a_root_reused_across_an_authors_assets_proves_nothing():
+    # A malicious author hand-signs a head for asset Y that carries asset X's root. Every
+    # hash in X's proofs then matches — only the explicit same-asset checks refuse.
+    priv, author = _key()
+    x_chain = _chain(priv, author, 9, subject="name:x")
+    x_head = sign_head(priv, x_chain)
+    pub = x_head.author_pub
+
+    def y_head_with(root: str, size: int) -> SignedAssetHead:
+        msg = canonical.encode({"ns": knowledge_proof.NAMESPACE, "kind": x_head.kind,
+                                "subject": "name:y", "author": pub, "size": size,
+                                "root": root})
+        sig = crypto.canonical_signature(crypto.sign(priv, msg))
+        return SignedAssetHead(x_head.kind, "name:y", pub, size, root, sig)
+
+    y_head = y_head_with(x_head.root, 9)
+    assert verify_head(y_head) and y_head.base != x_head.base
+    proof = prove_revision(x_chain, 4)
+    assert verify_revision(x_head, x_chain[4].state, proof)
+    assert not verify_revision(y_head, x_chain[4].state, proof)        # X's state is not in Y
+
+    x5 = sign_head(priv, x_chain[:5])
+    growth = prove_extension(x_chain, 5)
+    assert verify_extension(x5, x_head, growth)
+    assert not verify_extension(x5, y_head, growth)                    # Y does not extend X
+    assert not verify_extension(y_head_with(x5.root, 5), x_head, growth)
+    assert not check_head_conflict(x_head, y_head_with("11" * 32, 9))  # different assets
