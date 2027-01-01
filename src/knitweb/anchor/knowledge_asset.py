@@ -61,6 +61,8 @@ __all__ = [
     "sign_state",
     "verify_chain",
     "VersionedKnowledgeGraph",
+    "MAX_PAGE",
+    "MAX_FIELD_CHARS",
     "quantum_contribution",
     "CHECKPOINT_KIND",
     "checkpoint_contribution",
@@ -73,11 +75,18 @@ __all__ = [
 _MAX_UINT = 2**64
 
 
+MAX_FIELD_CHARS = 1024   # the longest kind, subject, author or content id a state may carry
+
+
 def _require_str(name: str, value: str) -> None:
     # Exact type, not isinstance: a ``str`` subclass can override ``encode``/``__eq__``
     # and so compare as one value while hashing as another.
     if type(value) is not str:
         raise TypeError(f"{name} must be str")
+    # Identity and content fields are names and content ids, not payloads. Bounding them
+    # bounds every row, page and proof that carries a state.
+    if len(value) > MAX_FIELD_CHARS:
+        raise ValueError(f"{name} is longer than {MAX_FIELD_CHARS} characters")
 
 
 def _require_uint(name: str, value: int) -> None:
@@ -310,6 +319,11 @@ def _copy(signed: SignedKnowledgeAssetState) -> SignedKnowledgeAssetState:
     return replace(signed, state=replace(signed.state))
 
 
+_SHARDS = 64            # lock stripes; a power of two
+MAX_PAGE = 1000         # the most rows one listing call returns
+_SCAN_PER_ROW = 64      # a filtered page examines at most limit * this many candidates
+
+
 class VersionedKnowledgeGraph:
     """An append-only store of signed, versioned Knowledge-Asset states.
 
@@ -318,29 +332,50 @@ class VersionedKnowledgeGraph:
     gaps, foreign authors and unsigned states are all rejected, so the graph never holds
     two conflicting heads for one asset. Reads return fresh copies: nothing a caller does
     to a returned value can alter what the graph holds.
+
+    Built to be shared by very many publishers and readers at once:
+
+    * **Striped locks.** Assets are spread over ``_SHARDS`` independent stripes, so a
+      writer only ever contends with writers of the same stripe, and no read holds a
+      lock for longer than one asset.
+    * **Verification outside every lock.** The signature check is the expensive part of
+      a publish and needs no shared state; :meth:`publish_many` can hand it to a pool of
+      processes.
+    * **Bounded reads.** :meth:`page` lists assets a page at a time from append-only
+      indexes (all, by kind, by author) in publication order, so the cost of a listing
+      depends on the page, never on how many assets the graph holds.
     """
 
     target = "origintrail"
 
     def __init__(self) -> None:
-        self._chains: dict[str, list[SignedKnowledgeAssetState]] = {}   # base -> states
-        # The head check and the append are one step: without the lock two threads could
-        # both extend the same head and leave an asset with two revisions of one number.
-        self._lock = threading.Lock()
+        # base -> states; one dict and one lock per stripe. The head check and the append
+        # are one step under the stripe's lock: without it two threads could both extend
+        # the same head and leave an asset with two revisions of one number.
+        self._stripes: list[dict[str, list[SignedKnowledgeAssetState]]] = [
+            {} for _ in range(_SHARDS)]
+        self._locks = [threading.Lock() for _ in range(_SHARDS)]
+        # Append-only indexes, in publication order. An asset's kind, subject and author
+        # never change (they are its identity), so a row is written once, at genesis.
+        self._index_lock = threading.Lock()
+        self._order: list[str] = []
+        self._by_kind: dict[str, list[str]] = {}
+        self._by_author: dict[str, list[str]] = {}
+        self._meta: dict[str, tuple[str, str, str]] = {}      # base -> kind, subject, author
 
-    def publish(self, signed: SignedKnowledgeAssetState) -> str:
-        """Append a signed state to its asset's chain; return its version UAL."""
-        if type(signed) is not SignedKnowledgeAssetState:
-            raise TypeError("publish requires a SignedKnowledgeAssetState")
-        fresh = _rebuild(signed)       # verified copy; the caller's object is not used again
-        if fresh is None:
-            raise ValueError("state is not signed by the asset's author")
+    def _stripe(self, base: str) -> int:
+        return hash(base) & (_SHARDS - 1)
+
+    def _append(self, fresh: SignedKnowledgeAssetState, base: str) -> str:
+        """Append an already-verified state; return its version UAL."""
         state = fresh.state
-        with self._lock:
-            chain = self._chains.get(state.base)
+        i = self._stripe(base)
+        with self._locks[i]:
+            chain = self._stripes[i].get(base)
             if chain is None:
                 if state.revision != 0:
                     raise ValueError("first state of an asset must be revision 0")
+                self._stripes[i][base] = [fresh]
             else:
                 head = chain[-1].state
                 if state.revision != head.revision + 1:
@@ -351,29 +386,178 @@ class VersionedKnowledgeGraph:
                     raise ValueError("previousAssertion must link to the current head")
                 if state.timestamp < head.timestamp:
                     raise ValueError("timestamp must not precede the current head")
-            self._chains.setdefault(state.base, []).append(fresh)
+                chain.append(fresh)
+        if state.revision == 0:
+            with self._index_lock:
+                self._meta[base] = (state.kind, state.subject, state.author)
+                self._order.append(base)
+                self._by_kind.setdefault(state.kind, []).append(base)
+                self._by_author.setdefault(state.author, []).append(base)
         # The key is derived here from the state's own committed fields.
-        return f"{DKG_NAMESPACE}/{state.base}/{state.revision}"
+        return f"{DKG_NAMESPACE}/{base}/{state.revision}"
+
+    def publish(self, signed: SignedKnowledgeAssetState) -> str:
+        """Append a signed state to its asset's chain; return its version UAL."""
+        if type(signed) is not SignedKnowledgeAssetState:
+            raise TypeError("publish requires a SignedKnowledgeAssetState")
+        fresh = _rebuild(signed)       # verified copy; the caller's object is not used again
+        if fresh is None:
+            raise ValueError("state is not signed by the asset's author")
+        return self._append(fresh, fresh.state.base)
+
+    def publish_many(self, states, executor=None) -> list:
+        """Publish a batch; return one result per input, in order.
+
+        Each result is the version UAL, or the ``ValueError``/``TypeError`` that
+        :meth:`publish` would have raised for that state — one bad state does not stop
+        the rest. States of one asset are applied in the order given.
+
+        Verifying signatures is the whole cost of a publish and needs no shared state.
+        Pass a ``concurrent.futures`` executor (a ``ProcessPoolExecutor`` to use several
+        cores) and the batch is verified there; only the appends happen here.
+        """
+        batch = list(states)
+        # Only well-typed states are sent to the executor: anything else is refused here,
+        # so an object a process pool cannot pickle costs one result, not the whole batch.
+        good = [i for i, s in enumerate(batch) if type(s) is SignedKnowledgeAssetState]
+        if executor is None:
+            verified = [_rebuild(batch[i]) for i in good]
+        else:
+            chunk = max(1, len(good) // 64)
+            verified = list(executor.map(_rebuild, [batch[i] for i in good], chunksize=chunk))
+        if len(verified) != len(good):
+            raise RuntimeError("executor returned a different number of results")
+        fresh_at = dict(zip(good, verified))
+        out: list = []
+        for i in range(len(batch)):
+            try:
+                if i not in fresh_at:
+                    raise TypeError("publish requires a SignedKnowledgeAssetState")
+                fresh = fresh_at[i]
+                # What comes back from the pool is checked again for shape, so a broken
+                # worker can at worst cause a refusal, never a stored unverified state.
+                if type(fresh) is not SignedKnowledgeAssetState:
+                    raise ValueError("state is not signed by the asset's author")
+                out.append(self._append(fresh, fresh.state.base))
+            except (TypeError, ValueError) as exc:
+                out.append(exc)
+        return out
+
+    # -- listing ---------------------------------------------------------------------
+
+    @staticmethod
+    def _check_filters(kind, author) -> None:
+        for name, value in (("kind", kind), ("author", author)):
+            if value is not None and type(value) is not str:
+                raise TypeError(f"{name} filter must be a str")
+
+    def count(self, kind: "str | None" = None, author: "str | None" = None) -> "int | None":
+        """How many assets match; None when both filters are set (not indexed together)."""
+        self._check_filters(kind, author)
+        with self._index_lock:
+            if kind is None and author is None:
+                return len(self._order)
+            if kind is not None and author is not None:
+                return None
+            index = self._by_kind.get(kind) if kind is not None else self._by_author.get(author)
+            return len(index) if index else 0
+
+    def page(self, kind: "str | None" = None, author: "str | None" = None,
+             after: int = 0, limit: int = 100) -> "tuple[list[dict], int | None]":
+        """One page of assets in publication order: ``(rows, next_cursor)``.
+
+        ``after`` is 0 for the first page and otherwise the cursor a previous call
+        returned; ``next_cursor`` is None when there is nothing more. The work done is
+        bounded by ``limit`` whatever the size of the graph: with both filters set a page
+        may come back short (even empty) with a cursor to continue from.
+
+        A cursor is a position in the index its filters select, so it is only meaningful
+        with the same filters. The index for a given pair of filters is always the same
+        one and only ever grows at its end, so a walk that follows cursors returns every
+        matching asset that existed when it started exactly once, whatever is published
+        meanwhile.
+        """
+        self._check_filters(kind, author)
+        if type(after) is not int or after < 0:
+            raise ValueError("after must be a cursor returned by page()")
+        if type(limit) is not int or not 1 <= limit <= MAX_PAGE:
+            raise ValueError(f"limit must be an int in [1, {MAX_PAGE}]")
+        with self._index_lock:
+            if author is not None:
+                # With both filters the author's index is walked and filtered by kind.
+                # The choice must not depend on the indexes' sizes: those change as
+                # others publish, and a cursor is a position in one particular index.
+                index = self._by_author.get(author, ())
+                other = ("kind", kind) if kind is not None else None
+            elif kind is not None:
+                index, other = self._by_kind.get(kind, ()), None
+            else:
+                index, other = self._order, None
+            total = len(index)
+            window = limit if other is None else limit * _SCAN_PER_ROW
+            candidates = index[after:after + window]
+            picked: list[tuple[str, tuple[str, str, str]]] = []
+            consumed = 0
+            for base in candidates:
+                consumed += 1
+                meta = self._meta[base]
+                if other is not None and meta[0] != other[1]:
+                    continue
+                picked.append((base, meta))
+                if len(picked) == limit:
+                    break
+        rows = []
+        for base, (k, subject, a) in picked:
+            i = self._stripe(base)
+            with self._locks[i]:
+                head_revision = len(self._stripes[i][base]) - 1
+            rows.append({"base": base, "kind": k, "subject": subject, "author": a,
+                         "head_revision": head_revision,
+                         "ual": f"{DKG_NAMESPACE}/{base}"})
+        position = after + consumed
+        return rows, (position if position < total else None)
 
     def assets(self) -> list[str]:
-        """The ``base`` of every asset the graph holds, sorted."""
-        with self._lock:
-            return sorted(self._chains)
+        """The ``base`` of every asset, sorted. Unbounded — prefer :meth:`page`."""
+        with self._index_lock:
+            snapshot = list(self._order)
+        return sorted(snapshot)
+
+    # -- point reads -----------------------------------------------------------------
+
+    def length(self, base: str) -> int:
+        """How many revisions the asset ``base`` has (0 if unknown)."""
+        if type(base) is not str:
+            return 0
+        i = self._stripe(base)
+        with self._locks[i]:
+            return len(self._stripes[i].get(base, ()))
 
     def head(self, base: str) -> SignedKnowledgeAssetState | None:
         """The latest signed state of the asset ``base`` (None if unknown)."""
         if type(base) is not str:
             return None
-        with self._lock:
-            chain = self._chains.get(base)
-            return _copy(chain[-1]) if chain else None
+        i = self._stripe(base)
+        with self._locks[i]:
+            chain = self._stripes[i].get(base)
+            head = chain[-1] if chain else None
+        return _copy(head) if head is not None else None
 
-    def history(self, base: str) -> list[SignedKnowledgeAssetState]:
-        """Every signed state 0..head of the asset, in revision order (empty if unknown)."""
+    def history(self, base: str, start: int = 0,
+                limit: "int | None" = None) -> list[SignedKnowledgeAssetState]:
+        """Signed states of the asset in revision order, from ``start``, at most ``limit``
+        of them (default: all). Empty if the asset is unknown."""
         if type(base) is not str:
             return []
-        with self._lock:
-            return [_copy(s) for s in self._chains.get(base, [])]
+        if type(start) is not int or start < 0:
+            raise ValueError("start must be a non-negative int")
+        if limit is not None and (type(limit) is not int or limit < 0):
+            raise ValueError("limit must be a non-negative int or None")
+        i = self._stripe(base)
+        with self._locks[i]:
+            chain = self._stripes[i].get(base, ())
+            part = chain[start:] if limit is None else chain[start:start + limit]
+        return [_copy(s) for s in part]       # stored states are immutable: copy unlocked
 
     def resolve_signed(self, asset_ual: str) -> SignedKnowledgeAssetState | None:
         """Resolve a version UAL to its state, or a base UAL to the head (None if unknown)."""
@@ -381,19 +565,21 @@ class VersionedKnowledgeGraph:
         if type(asset_ual) is not str or not asset_ual.startswith(prefix):
             return None
         parts = asset_ual[len(prefix):].split("/")
-        with self._lock:
-            chain = self._chains.get(parts[0])
+        i = self._stripe(parts[0])
+        found = None
+        with self._locks[i]:
+            chain = self._stripes[i].get(parts[0])
             if not chain:
                 return None
             if len(parts) == 1:
-                return _copy(chain[-1])
+                found = chain[-1]
             # ASCII digits only, canonical spelling, and short enough to be a uint64.
-            if (len(parts) == 2 and 0 < len(parts[1]) <= 20 and parts[1].isascii()
+            elif (len(parts) == 2 and 0 < len(parts[1]) <= 20 and parts[1].isascii()
                     and parts[1].isdigit() and str(int(parts[1])) == parts[1]):
                 rev = int(parts[1])
                 if rev < len(chain):
-                    return _copy(chain[rev])
-        return None
+                    found = chain[rev]
+        return _copy(found) if found is not None else None
 
     def resolve(self, asset_ual: str) -> dict | None:
         """The assertion for a version UAL, or the head's for a base UAL (a fresh dict)."""
