@@ -96,11 +96,20 @@ def _checked(head) -> "SignedAssetHead | None":
 
 
 def _log_of(history) -> "tuple[merkle_log.MerkleLog, list] | None":
-    """The Merkle log over a *verified* history, plus the verified states."""
+    """The Merkle log over a *verified* history, plus its states in revision order.
+
+    ``verify_chain`` accepts a chain in any order, and a history read back from a store
+    or a peer need not arrive sorted. Leaf *i* must be revision *i* whatever order the
+    caller used — otherwise one honest history would yield several roots, and two heads
+    over it would look like equivocation. So the log is always built by revision.
+    """
     if type(history) not in (list, tuple) or not history:
         return None
     states = list(history)
     if not verify_chain(states):
+        return None
+    states.sort(key=lambda signed: signed.state.revision)
+    if [signed.state.revision for signed in states] != list(range(len(states))):
         return None
     log = merkle_log.MerkleLog()
     for signed in states:
@@ -109,7 +118,7 @@ def _log_of(history) -> "tuple[merkle_log.MerkleLog, list] | None":
 
 
 def sign_head(author_priv: str, history) -> SignedAssetHead:
-    """Sign a head over ``history`` (an asset's full, verified chain, oldest first)."""
+    """Sign a head over ``history``: an asset's full, verified chain, in any order."""
     built = _log_of(history)
     if built is None:
         raise ValueError("history is not a verified, non-empty asset chain")
@@ -171,6 +180,8 @@ def verify_revision(head, state, proof) -> bool:
             kind=state.kind, subject=state.subject, author=state.author,
             revision=state.revision, content_cid=state.content_cid,
             previous_assertion=state.previous_assertion, timestamp=state.timestamp)
+        # The leaf already commits to kind, subject and author, so a state of another
+        # asset could not match the root anyway; this is the cheap, explicit refusal.
         if st.base != fresh.base:
             return False
         return merkle_log.verify_inclusion(st.revision, fresh.size, _leaf(st), path,

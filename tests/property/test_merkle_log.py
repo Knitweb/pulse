@@ -167,6 +167,58 @@ def test_the_size_is_bound_by_the_root_not_by_the_inclusion_proof():
     # ...which is why a root is only ever trusted together with its size: against the
     # real root of each claimed size, only the true size verifies.
     assert [n for n in range(1, 9) if verify_inclusion(0, n, leaf, path, log.root(n))] == [8]
+    # With a wrong size the index is not bound either, and an inner node passes as a leaf.
+    two = MerkleLog()
+    two.extend([b"a", b"b"])
+    assert verify_inclusion(1, 2, two.leaf(1), two.inclusion_proof(1), two.root())
+    assert verify_inclusion(2, 3, two.leaf(1), two.inclusion_proof(1), two.root())
+    inner = node_hash(log.leaf(0), log.leaf(1))
+    assert verify_inclusion(0, 4, inner, path[1:], root8)
+    # At the true size, exhaustively: a proof is good for one leaf at one index only, and
+    # no inner node of the tree verifies as a leaf under any suffix of any real path.
+    big = _big()
+    for n in range(1, 34):
+        root = big.root(n)
+        hashes = [big.leaf(i) for i in range(n)]
+        inner, level = [], hashes
+        while len(level) > 1:                           # every complete inner node
+            level = [node_hash(level[k], level[k + 1]) for k in range(0, len(level) - 1, 2)]
+            inner.extend(level)
+        for i in range(n):
+            path = big.inclusion_proof(i, n)
+            assert [j for j in range(n)
+                    if verify_inclusion(j, n, hashes[i], path, root)] == [i]
+            for cut in range(1, len(path) + 1):
+                for node in inner:
+                    assert not any(verify_inclusion(j, n, node, path[cut:], root)
+                                   for j in range(n))
+
+
+def _big() -> MerkleLog:
+    log = MerkleLog()
+    log.extend(bytes([i, i ^ 0x5A]) for i in range(33))
+    return log
+
+
+def test_the_bounds_checks_in_the_verifier_are_load_bearing():
+    leaf, other = leaf_hash(b"x"), leaf_hash(b"y")
+    assert verify_inclusion(0, 1, leaf, [], leaf)
+    assert not verify_inclusion(1, 1, leaf, [], leaf)                 # index >= size
+    assert not verify_inclusion(0, 1, leaf, [other], node_hash(other, leaf))   # path too long
+    assert not verify_inclusion(0, True, leaf, [], leaf)              # a bool is not a size
+    assert not verify_inclusion(False, 1, leaf, [], leaf)
+    assert not verify_consistency(True, 1, leaf, leaf, [])
+    assert verify_consistency(0, 0, EMPTY_ROOT, EMPTY_ROOT, [])
+    assert not verify_consistency(0, 0, other, other, [])             # the empty tree has one root
+
+
+def test_extend_appends_everything_or_nothing():
+    log = _log(3)
+    before = log.root()
+    with pytest.raises(TypeError, match="bytes"):
+        log.extend([b"d", 5, b"e"])
+    assert log.size == 3 and log.root() == before
+    assert log.extend(iter([b"d", b"e"])) == 5
 
 
 def test_a_rewritten_history_has_no_consistency_proof():

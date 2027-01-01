@@ -10,7 +10,8 @@ from knitweb.anchor.knowledge_asset import genesis, revise, sign_state
 from knitweb.anchor.knowledge_proof import (SignedAssetHead, check_head_conflict,
                                             prove_extension, prove_revision, sign_head,
                                             verify_extension, verify_head, verify_revision)
-from knitweb.core import crypto
+from knitweb.anchor import knowledge_proof
+from knitweb.core import canonical, crypto
 
 
 def _key():
@@ -47,6 +48,54 @@ def test_one_signed_head_proves_every_revision_with_log_n_hashes():
     old = sign_head(priv, chain[:20])
     assert verify_revision(old, chain[7].state, prove_revision(chain, 7, 20))
     assert not verify_revision(old, chain[25].state, prove_revision(chain, 25))
+
+
+def test_the_order_a_history_arrives_in_never_changes_the_head():
+    # A history read back from a store or a peer need not be sorted, and verify_chain
+    # accepts any order. One honest history must still have exactly one root — otherwise
+    # an honest author would sign evidence of their own "equivocation".
+    import random
+    priv, author = _key()
+    chain = _chain(priv, author, 13)
+    head = sign_head(priv, chain)
+    rng = random.Random(493)
+    for _ in range(25):
+        shuffled = chain[:]
+        rng.shuffle(shuffled)
+        again = sign_head(priv, shuffled)
+        assert (again.root, again.size) == (head.root, head.size)
+        assert not check_head_conflict(head, again)
+        assert prove_revision(shuffled, 4) == prove_revision(chain, 4)
+        assert prove_extension(shuffled, 5) == prove_extension(chain, 5)
+        assert verify_revision(again, chain[4].state, prove_revision(shuffled, 4))
+    assert sign_head(priv, tuple(reversed(chain))).root == head.root
+    assert verify_extension(sign_head(priv, chain[:5]), sign_head(priv, chain[::-1]),
+                            prove_extension(chain[::-1], 5))
+
+
+def test_a_head_is_namespaced_and_its_root_has_one_spelling():
+    priv, author = _key()
+    chain = _chain(priv, author, 5)
+    head = sign_head(priv, chain)
+    pub = head.author_pub
+
+    def signed(message: bytes, **fields) -> SignedAssetHead:
+        sig = crypto.canonical_signature(crypto.sign(priv, message))
+        return dataclasses.replace(head, sig=sig, **fields)
+
+    body = {"kind": head.kind, "subject": head.subject, "author": pub,
+            "size": head.size, "root": head.root}
+    # The author's signature over the same fields WITHOUT the namespace is not a head,
+    # so nothing else the author signs can be replayed as one.
+    assert not verify_head(signed(canonical.encode(body)))
+    assert verify_head(signed(canonical.encode({"ns": knowledge_proof.NAMESPACE, **body})))
+    # A state's signature is not a head signature, and the reverse.
+    assert not verify_head(dataclasses.replace(head, sig=chain[-1].sig))
+    # Even a root the author really signed in upper case is refused: one spelling only.
+    upper = head.root.upper()
+    assert upper != head.root
+    msg = canonical.encode({"ns": knowledge_proof.NAMESPACE, **body, "root": upper})
+    assert not verify_head(signed(msg, root=upper))
 
 
 def test_a_proof_is_good_for_exactly_one_state_of_one_asset():

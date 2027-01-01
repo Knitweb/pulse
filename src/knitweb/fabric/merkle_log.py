@@ -24,14 +24,17 @@ It is additive: nothing that is already hashed or signed changes. Hashes are raw
 
 The verifiers never raise: any malformed argument is simply ``False``.
 
-**A root and its size travel together.** As in RFC 6962, an inclusion proof binds the
-leaf, its index and the root — and the size only as far as it shapes the path. The same
-path can verify under the same root for a few neighbouring sizes (index 0 under the root
-of 8 entries also verifies for claimed sizes 5, 6 and 7). That is harmless exactly when
-``root`` and ``size`` come from one authenticated statement — a signed head that names
-both, as Certificate Transparency's signed tree head does and as
-``anchor.knowledge_proof.SignedAssetHead`` does. Never take the size from the party
-supplying the proof.
+**A root is only meaningful together with its size.** As in RFC 6962, the verifier
+walks the path as the claimed ``size`` and ``index`` dictate; it proves a statement about
+the tree *of that size*. Given the true size, a proof verifies for exactly one leaf at
+exactly one index. Given a wrong size under the same root, none of that holds: index 0
+under the root of 8 entries also verifies for claimed sizes 5, 6 and 7; leaf 1 of a
+2-entry tree verifies as index 2 of size 3; and an inner node can be passed off as a
+leaf with a shortened path. So ``root`` and ``size`` must come from one authenticated
+statement — a signed head naming both, as Certificate Transparency's signed tree head
+does and as ``anchor.knowledge_proof.SignedAssetHead`` does — and the leaf hash should be
+recomputed from the entry, not accepted. Never take the size from whoever supplies the
+proof.
 """
 
 from __future__ import annotations
@@ -108,8 +111,11 @@ class MerkleLog:
         return len(levels[0]) - 1
 
     def extend(self, entries) -> int:
-        """Append every entry; return the new size."""
-        for data in entries:
+        """Append every entry, or none of them; return the new size."""
+        batch = list(entries)
+        if any(type(data) is not bytes for data in batch):
+            raise TypeError("a log entry is bytes")
+        for data in batch:
             self.append(data)
         return self.size
 
@@ -238,6 +244,8 @@ def verify_consistency(first: int, second: int, first_root: bytes, second_root: 
     if first > second:
         return False
     if first == second:
+        if first == 0 and first_root != EMPTY_ROOT:
+            return False
         return not path and first_root == second_root
     if first == 0:
         # Every tree extends the empty tree; the only valid proof is the empty one.
