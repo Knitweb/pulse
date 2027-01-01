@@ -62,6 +62,7 @@ __all__ = [
     "verify_chain",
     "VersionedKnowledgeGraph",
     "MAX_PAGE",
+    "MAX_FIELD_CHARS",
     "quantum_contribution",
     "CHECKPOINT_KIND",
     "checkpoint_contribution",
@@ -74,11 +75,18 @@ __all__ = [
 _MAX_UINT = 2**64
 
 
+MAX_FIELD_CHARS = 1024   # the longest kind, subject, author or content id a state may carry
+
+
 def _require_str(name: str, value: str) -> None:
     # Exact type, not isinstance: a ``str`` subclass can override ``encode``/``__eq__``
     # and so compare as one value while hashing as another.
     if type(value) is not str:
         raise TypeError(f"{name} must be str")
+    # Identity and content fields are names and content ids, not payloads. Bounding them
+    # bounds every row, page and proof that carries a state.
+    if len(value) > MAX_FIELD_CHARS:
+        raise ValueError(f"{name} is longer than {MAX_FIELD_CHARS} characters")
 
 
 def _require_uint(name: str, value: int) -> None:
@@ -409,16 +417,23 @@ class VersionedKnowledgeGraph:
         cores) and the batch is verified there; only the appends happen here.
         """
         batch = list(states)
+        # Only well-typed states are sent to the executor: anything else is refused here,
+        # so an object a process pool cannot pickle costs one result, not the whole batch.
+        good = [i for i, s in enumerate(batch) if type(s) is SignedKnowledgeAssetState]
         if executor is None:
-            verified = [_rebuild(s) for s in batch]
+            verified = [_rebuild(batch[i]) for i in good]
         else:
-            chunk = max(1, len(batch) // 64)
-            verified = list(executor.map(_rebuild, batch, chunksize=chunk))
+            chunk = max(1, len(good) // 64)
+            verified = list(executor.map(_rebuild, [batch[i] for i in good], chunksize=chunk))
+        if len(verified) != len(good):
+            raise RuntimeError("executor returned a different number of results")
+        fresh_at = dict(zip(good, verified))
         out: list = []
-        for original, fresh in zip(batch, verified):
+        for i in range(len(batch)):
             try:
-                if type(original) is not SignedKnowledgeAssetState:
+                if i not in fresh_at:
                     raise TypeError("publish requires a SignedKnowledgeAssetState")
+                fresh = fresh_at[i]
                 # What comes back from the pool is checked again for shape, so a broken
                 # worker can at worst cause a refusal, never a stored unverified state.
                 if type(fresh) is not SignedKnowledgeAssetState:
@@ -430,8 +445,15 @@ class VersionedKnowledgeGraph:
 
     # -- listing ---------------------------------------------------------------------
 
+    @staticmethod
+    def _check_filters(kind, author) -> None:
+        for name, value in (("kind", kind), ("author", author)):
+            if value is not None and type(value) is not str:
+                raise TypeError(f"{name} filter must be a str")
+
     def count(self, kind: "str | None" = None, author: "str | None" = None) -> "int | None":
         """How many assets match; None when both filters are set (not indexed together)."""
+        self._check_filters(kind, author)
         with self._index_lock:
             if kind is None and author is None:
                 return len(self._order)
@@ -448,22 +470,27 @@ class VersionedKnowledgeGraph:
         returned; ``next_cursor`` is None when there is nothing more. The work done is
         bounded by ``limit`` whatever the size of the graph: with both filters set a page
         may come back short (even empty) with a cursor to continue from.
+
+        A cursor is a position in the index its filters select, so it is only meaningful
+        with the same filters. The index for a given pair of filters is always the same
+        one and only ever grows at its end, so a walk that follows cursors returns every
+        matching asset that existed when it started exactly once, whatever is published
+        meanwhile.
         """
-        for name, value in (("kind", kind), ("author", author)):
-            if value is not None and type(value) is not str:
-                raise TypeError(f"{name} filter must be a str")
+        self._check_filters(kind, author)
         if type(after) is not int or after < 0:
             raise ValueError("after must be a cursor returned by page()")
         if type(limit) is not int or not 1 <= limit <= MAX_PAGE:
             raise ValueError(f"limit must be an int in [1, {MAX_PAGE}]")
         with self._index_lock:
-            if kind is not None and author is not None:
-                a, b = self._by_kind.get(kind, ()), self._by_author.get(author, ())
-                index, other = (a, ("author", author)) if len(a) <= len(b) else (b, ("kind", kind))
+            if author is not None:
+                # With both filters the author's index is walked and filtered by kind.
+                # The choice must not depend on the indexes' sizes: those change as
+                # others publish, and a cursor is a position in one particular index.
+                index = self._by_author.get(author, ())
+                other = ("kind", kind) if kind is not None else None
             elif kind is not None:
                 index, other = self._by_kind.get(kind, ()), None
-            elif author is not None:
-                index, other = self._by_author.get(author, ()), None
             else:
                 index, other = self._order, None
             total = len(index)
@@ -474,7 +501,7 @@ class VersionedKnowledgeGraph:
             for base in candidates:
                 consumed += 1
                 meta = self._meta[base]
-                if other is not None and meta[0 if other[0] == "kind" else 2] != other[1]:
+                if other is not None and meta[0] != other[1]:
                     continue
                 picked.append((base, meta))
                 if len(picked) == limit:

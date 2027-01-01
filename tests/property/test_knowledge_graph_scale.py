@@ -79,8 +79,11 @@ def test_pages_cover_every_asset_once_in_publication_order():
                 dict(after=-1), dict(after=None), dict(after=1.0)):
         with pytest.raises(ValueError, match="limit must be|after must be"):
             g.page(**bad)
-    with pytest.raises(TypeError, match="filter must be a str"):
-        g.page(kind=5)
+    for bad in (dict(kind=5), dict(author=[]), dict(kind="k", author=b"a")):
+        with pytest.raises(TypeError, match="filter must be a str"):
+            g.page(**bad)
+        with pytest.raises(TypeError, match="filter must be a str"):
+            g.count(**bad)
 
 
 def test_a_selective_double_filter_does_bounded_work_per_page():
@@ -90,8 +93,8 @@ def test_a_selective_double_filter_does_bounded_work_per_page():
     _fill(g, priv, author, 300)                              # 300 notes by one author
     circuits = _fill(g, priv2, author2, 70, kind="quantum-circuit", prefix="q")
     notes = _fill(g, priv2, author2, 90, prefix="z")         # then 70 circuits + 90 notes
-    # kind=agent-note & author=author2 walks the smaller index (author2: 160 rows, the 70
-    # circuits first). One call examines at most limit * 64 candidates, so the first page
+    # kind=agent-note & author=author2 walks author2's index (160 rows, the 70 circuits
+    # first). One call examines at most limit * 64 candidates, so the first page
     # comes back empty WITH a cursor, instead of scanning on without bound.
     rows, cursor = g.page(kind="agent-note", author=author2, limit=1)
     assert rows == [] and cursor == 64
@@ -242,3 +245,96 @@ def test_publish_many_verifies_in_other_processes_with_the_same_results():
     assert isinstance(pooled[7], ValueError) and there.count() == 40 == here.count()
     assert there.page(limit=MAX_PAGE)[0] == here.page(limit=MAX_PAGE)[0]
     assert verify_chain(there.history(states[3].base))
+
+
+def test_a_double_filter_walk_is_stable_while_others_publish():
+    # The cursor is a position in ONE index. If the index were chosen by size, another
+    # publisher could change the choice between two pages and the walk would skip or
+    # repeat assets. It is always the author's index, whatever the sizes are.
+    priv_a, a = _key()
+    priv_b, b = _key()
+
+    def put(g, priv, author, kind, name):
+        s = sign_state(priv, genesis(kind, f"name:{name}", "c", author, 1))
+        g.publish(s)
+        return s.state.base
+
+    # Skip: kind K starts smaller than author A's index, then grows past it mid-walk.
+    g = VersionedKnowledgeGraph()
+    for i in range(3):
+        put(g, priv_b, b, "K", f"bk{i}")
+    x1, x2 = put(g, priv_a, a, "K", "x1"), put(g, priv_a, a, "K", "x2")
+    for i in range(4):
+        put(g, priv_a, a, "J", f"aj{i}")
+    rows, cursor = g.page(kind="K", author=a, limit=1)
+    assert [r["base"] for r in rows] == [x1]
+    for i in range(2):
+        put(g, priv_b, b, "K", f"late{i}")
+    seen = [x1]
+    while cursor is not None:
+        rows, cursor = g.page(kind="K", author=a, limit=1, after=cursor)
+        seen += [r["base"] for r in rows]
+    assert seen == [x1, x2]
+
+    # Repeat: the author's index starts smaller, then kind K grows mid-walk.
+    g = VersionedKnowledgeGraph()
+    for i in range(2):
+        put(g, priv_a, a, "J", f"aj{i}")
+    want = [put(g, priv_a, a, "K", f"x{i}") for i in range(3)]
+    rows, cursor = g.page(kind="K", author=a, limit=1)
+    seen = [r["base"] for r in rows]
+    for i in range(3):
+        put(g, priv_b, b, "K", f"late{i}")
+    while cursor is not None:
+        rows, cursor = g.page(kind="K", author=a, limit=1, after=cursor)
+        seen += [r["base"] for r in rows]
+    assert seen == want
+
+    # Under live publishers: every asset that existed before a walk is returned once.
+    g = VersionedKnowledgeGraph()
+    before = [put(g, priv_a, a, "K" if i % 2 else "J", f"p{i}") for i in range(40)]
+    want = [base for i, base in enumerate(before) if i % 2]
+    extra = [sign_state(priv_b, genesis("K", f"name:n{i}", "c", b, 1)) for i in range(150)]
+    extra += [sign_state(priv_a, genesis("K", f"name:m{i}", "c", a, 1)) for i in range(60)]
+    stop = threading.Event()
+
+    def publisher():
+        for s in extra:
+            g.publish(s)
+        stop.set()
+
+    t = threading.Thread(target=publisher)
+    t.start()
+    walks = 0
+    while not stop.is_set() or walks < 3:
+        rows, _ = _walk(g, kind="K", author=a, limit=3)
+        got = [r["base"] for r in rows]
+        assert len(got) == len(set(got))                       # nothing repeated
+        assert [x for x in got if x in set(want)] == want      # nothing missed, in order
+        walks += 1
+    t.join()
+
+
+def test_a_batch_survives_an_item_a_process_pool_cannot_pickle():
+    priv, author = _key()
+    good = [sign_state(priv, genesis("agent-note", f"name:k{i}", "c", author, 1))
+            for i in range(3)]
+    batch = [good[0], lambda: None, good[1], threading.Lock(), good[2], None]
+    here, there = VersionedKnowledgeGraph(), VersionedKnowledgeGraph()
+    local = here.publish_many(batch)
+    with ProcessPoolExecutor(2, mp_context=multiprocessing.get_context("spawn")) as pool:
+        pooled = there.publish_many(batch, executor=pool)
+    assert [type(x) for x in pooled] == [str, TypeError, str, TypeError, str, TypeError]
+    assert [str(x) for x in pooled] == [str(x) for x in local]
+    assert there.count() == 3 == here.count()
+
+
+def test_state_fields_are_bounded_so_every_row_is():
+    _, author = _key()
+    ok = "s" * ka.MAX_FIELD_CHARS
+    genesis("agent-note", ok, ok, author, 1)
+    for field in ("kind", "subject", "content_cid"):
+        args = {"kind": "k", "subject": "s", "content_cid": "c"}
+        args[field] = "x" * (ka.MAX_FIELD_CHARS + 1)
+        with pytest.raises(ValueError, match="longer than"):
+            genesis(args["kind"], args["subject"], args["content_cid"], author, 1)
