@@ -1,0 +1,14 @@
+Knitweb
+Copyright the Knitweb contributors. Licensed under the Apache License, Version 2.0.
+
+This product includes test data derived from the following Apache-2.0 projects:
+
+  Certificate Transparency (https://github.com/google/certificate-transparency)
+  and transparency-dev/merkle (https://github.com/transparency-dev/merkle),
+  Copyright Google LLC and the respective authors.
+
+  tests/property/test_merkle_log.py uses their published SHA-256 Merkle tree
+  known-answer vectors (leaf inputs, roots, audit paths and consistency proofs) to
+  check that src/knitweb/fabric/merkle_log.py conforms to RFC 6962. No source code
+  from those projects is included; the implementation follows the algorithms as
+  specified in RFC 6962 section 2.1 and RFC 9162 section 2.1.
