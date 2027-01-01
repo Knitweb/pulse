@@ -3,11 +3,17 @@
 The graph holds signed, versioned Knowledge Assets; this module makes them *askable*.
 Wire it into an app with ``App.set_lens(build_lens(graph))`` and ``/interpret`` answers::
 
-    assets                               every asset: identity, head revision, UAL
+    assets                               a page of assets: identity, head revision, UAL
     assets kind=quantum-circuit          filter by kind and/or author (author=pls1…)
+    assets limit=500 after=<cursor>      page size (default 100, at most 1000) and cursor
     asset   <base | UAL>                 the head state of one asset
-    history <base | UAL>                 every state, revision 0 … head
+    history <base | UAL> [limit= after=] a page of states, from revision ``after``
     verify  <base | UAL>                 re-check the whole lineage, signatures included
+
+Every answer is bounded. Listings come a page at a time, in publication order, with a
+``next`` cursor to pass back as ``after`` (absent on the last page) — so the cost of a
+query depends on the page asked for, not on how many assets or revisions exist. ``verify``
+checks every signature and therefore refuses lineages longer than ``MAX_VERIFY``.
 
 An asset is named by its ``base`` (a content id) or by its base UAL, optionally followed
 by ``/<revision>``. With a revision, ``asset`` returns that one state; ``history`` and
@@ -25,12 +31,43 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from .knowledge_asset import DKG_NAMESPACE, VersionedKnowledgeGraph, verify_chain
+from .knowledge_asset import MAX_PAGE, DKG_NAMESPACE, VersionedKnowledgeGraph, verify_chain
 
-__all__ = ["build_lens", "query_graph"]
+__all__ = ["build_lens", "query_graph", "DEFAULT_PAGE", "MAX_VERIFY"]
 
 _PREFIX = f"{DKG_NAMESPACE}/"
 _FILTERS = ("kind", "author")
+DEFAULT_PAGE = 100
+MAX_VERIFY = 10_000      # the longest lineage ``verify`` will re-check in one query
+
+
+def _uint(text: str) -> "int | None":
+    """A canonical ASCII non-negative integer that fits a uint64, else None."""
+    if not (0 < len(text) <= 20 and text.isascii() and text.isdigit()
+            and str(int(text)) == text):
+        return None
+    return int(text)
+
+
+def _options(tokens, allowed) -> "dict[str, str] | str":
+    """Parse ``key=value`` tokens; return the map, or an error message."""
+    out: dict[str, str] = {}
+    for tok in tokens:
+        key, sep, val = tok.partition("=")
+        if not sep or key not in allowed or not val or key in out:
+            return f"unknown filter: {tok}"
+        out[key] = val
+    return out
+
+
+def _paging(opts: dict) -> "tuple[int, int] | str":
+    limit = _uint(opts["limit"]) if "limit" in opts else DEFAULT_PAGE
+    after = _uint(opts["after"]) if "after" in opts else 0
+    if limit is None or not 1 <= limit <= MAX_PAGE:
+        return f"limit must be 1..{MAX_PAGE}"
+    if after is None:
+        return "after must be a cursor from a previous answer"
+    return limit, after
 
 
 def _parse_ref(ref: str) -> "tuple[str, int | None] | None":
@@ -54,21 +91,6 @@ def _parse_ref(ref: str) -> "tuple[str, int | None] | None":
     return parts[0], int(rev)
 
 
-def _summary(graph: VersionedKnowledgeGraph, base: str) -> dict | None:
-    head = graph.head(base)
-    if head is None:
-        return None
-    st = head.state
-    return {
-        "base": st.base,
-        "kind": st.kind,
-        "subject": st.subject,
-        "author": st.author,
-        "head_revision": st.revision,
-        "ual": st.base_ual,
-    }
-
-
 def query_graph(graph: VersionedKnowledgeGraph, query: str) -> dict:
     """Answer one structured query against ``graph``. Never raises."""
     try:
@@ -86,41 +108,57 @@ def _query(graph: VersionedKnowledgeGraph, query: str) -> dict:
     head_word, args = parts[0].lower(), parts[1:]
 
     if head_word == "assets":
-        wanted: dict[str, str] = {}
-        for tok in args:
-            key, sep, val = tok.partition("=")
-            if not sep or key not in _FILTERS or not val:
-                return {"error": f"unknown filter: {tok}"}
-            wanted[key] = val
-        rows = [r for r in (_summary(graph, b) for b in graph.assets()) if r is not None]
-        rows = [r for r in rows if all(r[k] == v for k, v in wanted.items())]
-        return {"assets": rows, "count": len(rows)}
+        opts = _options(args, _FILTERS + ("limit", "after"))
+        if type(opts) is str:
+            return {"error": opts}
+        paging = _paging(opts)
+        if type(paging) is str:
+            return {"error": paging}
+        limit, after = paging
+        kind, author = opts.get("kind"), opts.get("author")
+        rows, cursor = graph.page(kind=kind, author=author, after=after, limit=limit)
+        answer = {"assets": rows, "count": len(rows), "total": graph.count(kind, author)}
+        if cursor is not None:
+            answer["next"] = cursor
+        return answer
 
     if head_word in ("asset", "history", "verify"):
-        if len(args) != 1:
+        if not args:
             return {"error": f"{head_word} takes exactly one asset reference"}
+        extra = _options(args[1:], ("limit", "after") if head_word == "history" else ())
+        if type(extra) is str:
+            return {"error": f"{head_word} takes exactly one asset reference"
+                    if head_word != "history" else extra}
         parsed = _parse_ref(args[0])
         if parsed is None:
             return {"error": "malformed asset reference"}
         base, rev = parsed
-        chain = graph.history(base)          # one consistent snapshot of the asset
-        if not chain:
+        # Assets only grow, so a length read once stays a valid lower bound for the
+        # point reads that follow; no query copies a whole lineage to answer about one state.
+        revisions = graph.length(base)
+        if not revisions:
             return {"error": "unknown asset"}
-        if rev is not None and rev >= len(chain):
+        if rev is not None and rev >= revisions:
             return {"error": "unknown revision"}
 
         if head_word == "asset":
             # A reference with a revision pins that state; without one it names the head.
-            signed = chain[rev] if rev is not None else chain[-1]
+            at = rev if rev is not None else revisions - 1
+            signed = graph.resolve_signed(f"{_PREFIX}{base}/{at}")
             return {
                 "ual": signed.state.version_ual,
                 "assertion_id": signed.state.assertion_id,
                 "state": signed.state.to_assertion(),
-                "revisions": len(chain),
+                "revisions": revisions,
             }
 
         if head_word == "history":
-            return {
+            paging = _paging(extra)
+            if type(paging) is str:
+                return {"error": paging}
+            limit, after = paging
+            chain = graph.history(base, start=after, limit=limit)
+            answer = {
                 "base": base,
                 "states": [
                     {"ual": s.state.version_ual, "assertion_id": s.state.assertion_id,
@@ -128,8 +166,15 @@ def _query(graph: VersionedKnowledgeGraph, query: str) -> dict:
                     for s in chain
                 ],
                 "count": len(chain),
+                "revisions": revisions,
             }
+            if after + len(chain) < revisions:
+                answer["next"] = after + len(chain)
+            return answer
 
+        if revisions > MAX_VERIFY:
+            return {"error": f"lineage longer than {MAX_VERIFY} revisions: verify it offline"}
+        chain = graph.history(base)
         return {"base": base, "verified": verify_chain(chain), "revisions": len(chain)}
 
     return {"error": f"unknown query head: {head_word}"}

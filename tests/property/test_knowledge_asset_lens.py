@@ -88,7 +88,7 @@ def test_lens_answers_assets_history_and_verify():
     priv, author = _key()
     g = VersionedKnowledgeGraph()
     lens = build_lens(g)
-    assert lens("assets") == {"assets": [], "count": 0}
+    assert lens("assets") == {"assets": [], "count": 0, "total": 0}
 
     c1 = QuantumCircuitRecord(circuit_cid="lcid:bell-v1", name="bell", qubits=2, depth=3)
     c2 = QuantumCircuitRecord(circuit_cid="lcid:bell-v2", name="bell", qubits=2, depth=2)
