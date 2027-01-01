@@ -288,3 +288,46 @@ def test_verifiers_never_raise_and_the_log_rejects_bad_arguments():
     with pytest.raises(ValueError, match="first must satisfy"):
         log.consistency_proof(9, 8)
     assert log.size == 8 and log.root() == ROOTS[8]     # nothing above changed the log
+
+
+def _walk_only(first: int, second: int, path: list[bytes]) -> tuple[bytes, bytes, int]:
+    """The hash walk of the consistency verifier with none of its bounds checks: the two
+    roots it would end on, and what is left of ``sn``. Lets a test build inputs whose
+    hashes all line up, so that only a bounds check can refuse them."""
+    fn, sn = first - 1, second - 1
+    while fn & 1:
+        fn >>= 1
+        sn >>= 1
+    fr = sr = path[0]
+    for c in path[1:]:
+        if fn & 1 or fn == sn:
+            fr, sr = node_hash(c, fr), node_hash(c, sr)
+            if not fn & 1:
+                while fn and not fn & 1:
+                    fn >>= 1
+                    sn >>= 1
+        else:
+            sr = node_hash(sr, c)
+        fn >>= 1
+        sn >>= 1
+    return fr, sr, sn
+
+
+def test_the_bounds_checks_in_the_consistency_verifier_are_load_bearing():
+    a, b, c, d = (leaf_hash(x) for x in (b"a", b"b", b"c", b"d"))
+
+    # A path that stops early: every hash matches, but the walk has not reached the root
+    # (sn != 0). first=1 is a power of two, so the verifier prepends first_root itself.
+    fr, sr, sn = _walk_only(1, 3, [a, b])
+    assert fr == a and sn != 0
+    assert not verify_consistency(1, 3, a, sr, [b])
+
+    # A path that runs on past the root: the hashes match and sn ends at 0 anyway.
+    fr, sr, sn = _walk_only(3, 4, [a, b, c, d])
+    assert sn == 0
+    assert not verify_consistency(3, 4, fr, sr, [a, b, c, d])
+
+    # Sizes the wrong way round: "the 3-entry tree is a prefix of the 1-entry tree".
+    fr, sr, sn = _walk_only(3, 1, [a])
+    assert sn == 0 and fr == sr == a
+    assert not verify_consistency(3, 1, fr, sr, [a])
